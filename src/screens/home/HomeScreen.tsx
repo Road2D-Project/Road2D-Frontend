@@ -15,7 +15,6 @@ import {
   RefreshControl,
   Modal,
   TextInput,
-  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -25,6 +24,9 @@ import type { HomeScreenNavigationProp } from '../../types/navigation';
 import { useTripStore } from '../../store/useTripStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import tripService from '../../services/api/tripService';
+import friendService from '../../services/api/friendService';
+import groupService from '../../services/api/groupService';
+import { runtimeHiddenTripIds, runtimeArchivedTripIds } from '../../services/storage/runtimeCache';
 
 // ─── Theme Colors ─────────────────────────────────────────────────────────────
 const C = {
@@ -68,12 +70,12 @@ const HomeScreen = () => {
 
   // Trips from Backend Store
   const trips = useTripStore((s) => s.trips);
-  const activeTripId = useTripStore((s) => s.activeTripId);
   const fetchTrips = useTripStore((s) => s.fetchTrips);
   const tripsLoading = useTripStore((s) => s.loading);
   const hasFetched = useTripStore((s) => s.hasFetched);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
 
   // FAB Menu animation
   const [isFabMenuVisible, setIsFabMenuVisible] = useState(false);
@@ -83,6 +85,9 @@ const HomeScreen = () => {
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inputInviteCode, setInputInviteCode] = useState('');
   const [joiningTrip, setJoiningTrip] = useState(false);
+
+  // History Menu Modal (Dấu 3 chấm: Đã đi, Đã ẩn, Lưu trữ)
+  const [showHistoryMenuModal, setShowHistoryMenuModal] = useState(false);
 
   // Custom styled alert modal theo phong cách ScanQR
   const [homeAlertModal, setHomeAlertModal] = useState<{
@@ -102,7 +107,19 @@ const HomeScreen = () => {
   // Auto fetch when screen gains focus
   useFocusEffect(
     useCallback(() => {
+      let active = true;
       fetchTrips();
+      Promise.all([
+        tripService.listMyTripInvitations().catch(() => []),
+        friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
+        groupService.listMyGroupInvitations().catch(() => []),
+      ]).then(([tInvs, fReqs, gInvs]) => {
+        if (!active) return;
+        setHasUnreadNotifications(tInvs.length + fReqs.length + gInvs.length > 0);
+      });
+      return () => {
+        active = false;
+      };
     }, [fetchTrips])
   );
 
@@ -139,14 +156,30 @@ const HomeScreen = () => {
       setShowInviteModal(false);
       setInputInviteCode('');
       fetchTrips();
-      setHomeAlertModal({
-        visible: true,
-        type: 'success',
-        title: 'Thành công',
-        message: `Bạn đã tham gia chuyến đi "${joinedTrip.name}"!`,
-        primaryBtnText: 'Xem chi tiết',
-        onPrimaryPress: () => navigation.navigate('TripDetails', { tripId: joinedTrip.id }),
-      });
+      const isPending =
+        joinedTrip.isPendingJoinRequest ||
+        (joinedTrip as any)?.membershipStatus === 'pending' ||
+        (joinedTrip as any)?.status === 'pending';
+
+      if (isPending) {
+        setHomeAlertModal({
+          visible: true,
+          type: 'notice',
+          title: 'Đã gửi yêu cầu tham gia!',
+          message: `Yêu cầu tham gia chuyến đi "${joinedTrip.name || 'Road2D'}" đã được gửi tới Trưởng đoàn. Bạn sẽ vào được chuyến đi ngay sau khi được duyệt.`,
+        });
+      } else {
+        setHomeAlertModal({
+          visible: true,
+          type: 'success',
+          title: 'Thành công',
+          message: `Bạn đã tham gia chuyến đi "${joinedTrip.name}"!`,
+          primaryBtnText: joinedTrip.id ? 'Xem chi tiết' : undefined,
+          onPrimaryPress: joinedTrip.id
+            ? () => navigation.navigate('TripDetails', { tripId: joinedTrip.id })
+            : undefined,
+        });
+      }
     } catch (err: any) {
       const errorMsg = String(err?.response?.data?.message || err?.response?.data?.error || '');
       if (err?.response?.status === 409 || errorMsg.includes('already a trip member')) {
@@ -239,13 +272,21 @@ const HomeScreen = () => {
     });
   }, [trips]);
 
-  // COMPLETED: Chuyến đã đi
+  // COMPLETED: Chuyến đã đi (không tính chuyến bị ẩn hoặc lưu trữ)
   const pastTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'COMPLETED';
+      return s === 'COMPLETED' && !runtimeHiddenTripIds.has(t.id) && !runtimeArchivedTripIds.has(t.id);
     });
-  }, [trips]);
+  }, [trips, showHistoryMenuModal]);
+
+  const hiddenTripsCount = useMemo(() => {
+    return trips.filter((t) => runtimeHiddenTripIds.has(t.id)).length;
+  }, [trips, showHistoryMenuModal]);
+
+  const archivedTripsCount = useMemo(() => {
+    return trips.filter((t) => runtimeArchivedTripIds.has(t.id)).length;
+  }, [trips, showHistoryMenuModal]);
 
   const [searchUpcoming, setSearchUpcoming] = useState('');
 
@@ -283,9 +324,25 @@ const HomeScreen = () => {
             <Text style={styles.greeting}>Xin chào,</Text>
             <Text style={styles.name}>{displayName}</Text>
           </View>
-          <View style={styles.avatarContainer}>
-            <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
-            <View style={styles.onlineBadge} />
+          <View style={styles.headerRightActions}>
+            {/* Chuông thông báo to bằng avatar, nằm ngay bên trái avatar, chuyển sang page Notification riêng */}
+            <TouchableOpacity
+              style={styles.notificationBtn}
+              activeOpacity={0.8}
+              onPress={() => navigation.navigate('Notification')}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            >
+              <Ionicons name="notifications-outline" size={24} color={C.heading} />
+              {hasUnreadNotifications && <View style={styles.notificationBadge} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.avatarContainer}
+              activeOpacity={0.8}
+              onPress={() => navigation.navigate('TabProfile')}
+            >
+              <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -322,11 +379,6 @@ const HomeScreen = () => {
             </View>
 
             <View style={styles.statusRow}>
-              <MaterialCommunityIcons
-                name={activeTrip ? 'target' : 'clock-outline'}
-                size={14}
-                color={activeTrip ? '#B7D9CA' : '#FFE0B2'}
-              />
               <View
                 style={[
                   styles.greenDotStatus,
@@ -334,7 +386,7 @@ const HomeScreen = () => {
                 ]}
               />
               <Text style={[styles.statusText, !activeTrip && { color: '#FFE0B2' }]}>
-                {activeTrip ? 'ĐANG DIỄN RA' : 'HÀNH TRÌNH TIẾP THEO'}
+                {activeTrip ? 'Đang diễn ra' : 'Hành trình tiếp theo'}
               </Text>
             </View>
 
@@ -371,7 +423,12 @@ const HomeScreen = () => {
             </View>
 
             <View style={styles.continueBtn}>
-              <Text style={styles.continueBtnText}>
+              <Text
+                style={styles.continueBtnText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
                 {activeTrip ? 'Vào chuyến đi ' : 'Xem chi tiết chuyến đi '}
               </Text>
               <Feather name="arrow-right" size={18} color="#FFF" />
@@ -392,7 +449,14 @@ const HomeScreen = () => {
               onPress={() => navigation.navigate('CreateTrip')}
             >
               <Feather name="plus" size={18} color="#FFF" style={{ marginRight: 6 }} />
-              <Text style={styles.emptyCreateBtnText}>Tạo chuyến đi mới</Text>
+              <Text
+                style={styles.emptyCreateBtnText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
+                Tạo chuyến đi mới
+              </Text>
             </TouchableOpacity>
           </View>
         )}
@@ -422,7 +486,7 @@ const HomeScreen = () => {
         {otherActiveTrips.length > 0 && (
           <View style={{ marginBottom: 12 }}>
             <View style={[styles.sectionHeader, { marginTop: 4, marginBottom: 8 }]}>
-              <Text style={[styles.sectionTitle, { color: C.primary }]}>CHUYẾN ĐI ĐANG DIỄN RA KHÁC</Text>
+              <Text style={[styles.sectionTitle, { color: C.primary }]}>Chuyến đi đang diễn ra khác</Text>
             </View>
             {otherActiveTrips.map((trip) => (
               <TouchableOpacity
@@ -480,15 +544,24 @@ const HomeScreen = () => {
 
         {/* ── CHUYẾN ĐI SẮP TỚI ── */}
         <View style={[styles.sectionHeader, { marginTop: 6 }]}>
-          <Text style={styles.sectionTitle}>CHUYẾN ĐI SẮP TỚI</Text>
-          <TouchableOpacity
-            style={styles.historyBtn}
-            onPress={() => navigation.navigate('TripHistory')}
-            activeOpacity={0.7}
-          >
-            <Feather name="clock" size={13.5} color={C.primary} style={{ marginRight: 5 }} />
-            <Text style={styles.seeAll}>Lịch sử ({pastTrips.length})</Text>
-          </TouchableOpacity>
+          <Text style={styles.sectionTitle}>Chuyến đi sắp tới</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <TouchableOpacity
+              onPress={() => navigation.navigate('AllUpcomingTrips')}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.seeAll}>Xem tất cả</Text>
+            </TouchableOpacity>
+            {/* Nút dấu 3 chấm: Chuyến đi đã đi, Chuyến đi đã ẩn, Chuyến đi lưu trữ */}
+            <TouchableOpacity
+              style={styles.moreOptionsBtn}
+              onPress={() => setShowHistoryMenuModal(true)}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="ellipsis-horizontal" size={20} color={C.primary} />
+            </TouchableOpacity>
+          </View>
         </View>
 
         {tripsLoading && trips.length === 0 ? (
@@ -768,6 +841,102 @@ const HomeScreen = () => {
           </View>
         </View>
       </Modal>
+
+      {/* ── MODAL LỰA CHỌN CHUYẾN ĐI (MENU 3 CHẤM) ── */}
+      <Modal
+        visible={showHistoryMenuModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowHistoryMenuModal(false)}
+      >
+        <TouchableOpacity
+          style={styles.popupOverlay}
+          activeOpacity={1}
+          onPress={() => setShowHistoryMenuModal(false)}
+        >
+          <TouchableWithoutFeedback>
+            <View style={styles.historyMenuBox}>
+              <View style={styles.modalHeaderRow}>
+                <Text style={styles.modalHeaderTitle}>Tùy chọn chuyến đi</Text>
+                <TouchableOpacity
+                  onPress={() => setShowHistoryMenuModal(false)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons name="close" size={22} color="#8D7A71" />
+                </TouchableOpacity>
+              </View>
+
+              {/* Mục 1: Chuyến đi đã đi (fetch backend) */}
+              <TouchableOpacity
+                style={styles.menuActionBtn}
+                onPress={() => {
+                  setShowHistoryMenuModal(false);
+                  navigation.navigate('TripHistory', { initialTab: 'completed' });
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
+                  Chuyến đi đã đi
+                </Text>
+                <View style={styles.menuActionBadge}>
+                  <Text style={styles.menuActionBadgeText} numberOfLines={1} allowFontScaling={false}>
+                    {pastTrips.length}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Mục 2: Chuyến đi đã ẩn */}
+              <TouchableOpacity
+                style={styles.menuActionBtn}
+                onPress={() => {
+                  setShowHistoryMenuModal(false);
+                  navigation.navigate('TripHistory', { initialTab: 'hidden' });
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
+                  Chuyến đi đã ẩn
+                </Text>
+                <View style={[styles.menuActionBadge, { backgroundColor: '#F0E6DE' }]}>
+                  <Text style={[styles.menuActionBadgeText, { color: C.sub }]} numberOfLines={1} allowFontScaling={false}>
+                    {hiddenTripsCount}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Mục 3: Chuyến đi lưu trữ */}
+              <TouchableOpacity
+                style={styles.menuActionBtn}
+                onPress={() => {
+                  setShowHistoryMenuModal(false);
+                  navigation.navigate('TripHistory', { initialTab: 'archived' });
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
+                  Chuyến đi lưu trữ
+                </Text>
+                <View style={[styles.menuActionBadge, { backgroundColor: '#F0E6DE' }]}>
+                  <Text style={[styles.menuActionBadgeText, { color: C.sub }]} numberOfLines={1} allowFontScaling={false}>
+                    {archivedTripsCount}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Nút Đóng dày dặn */}
+              <TouchableOpacity
+                style={styles.menuCloseBtn}
+                onPress={() => setShowHistoryMenuModal(false)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.menuCloseBtnText} numberOfLines={1} allowFontScaling={false}>
+                  Đóng
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableWithoutFeedback>
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -801,23 +970,44 @@ const styles = StyleSheet.create({
   avatarContainer: {
     position: 'relative',
   },
+  headerRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  notificationBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: C.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 10,
+    shadowColor: '#5D3A29',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+    position: 'relative',
+  },
+  notificationBadge: {
+    position: 'absolute',
+    top: 13,
+    right: 14,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: '#E53935',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
   avatarImage: {
     width: 52,
     height: 52,
     borderRadius: 26,
     borderWidth: 1.5,
     borderColor: C.border,
-  },
-  onlineBadge: {
-    position: 'absolute',
-    bottom: 0,
-    right: 2,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: C.success,
-    borderWidth: 2,
-    borderColor: C.bg,
   },
 
   // Active / Featured Card
@@ -900,7 +1090,9 @@ const styles = StyleSheet.create({
   continueBtn: {
     backgroundColor: C.primary,
     borderRadius: 12,
-    height: 48,
+    minHeight: 48,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -909,6 +1101,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
+    includeFontPadding: false,
   },
 
   // Empty Welcome Card
@@ -977,17 +1170,96 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: C.primaryDark,
   },
-  historyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  moreOptionsBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#FAF5EE',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
     borderWidth: 1,
     borderColor: C.borderLight,
-    flexShrink: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
     marginRight: 4,
+  },
+  // Modal Overlays & Menu Styles
+  popupOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 22,
+  },
+  historyMenuBox: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    elevation: 8,
+    borderWidth: 1,
+    borderColor: C.borderLight,
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 14,
+    marginBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F5ECE3',
+  },
+  modalHeaderTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: C.heading,
+  },
+  menuActionBtn: {
+    height: 50,
+    backgroundColor: '#FAF5EE',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 10,
+  },
+  menuActionBtnText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.heading,
+  },
+  menuActionBadge: {
+    backgroundColor: C.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  menuActionBadgeText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  menuCloseBtn: {
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: C.borderLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  menuCloseBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: C.sub,
   },
   homeSearchContainer: {
     flexDirection: 'row',
@@ -1044,52 +1316,6 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     paddingHorizontal: 12,
   },
-  emptyPastBox: {
-    backgroundColor: C.card,
-    borderRadius: 14,
-    paddingVertical: 20,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: C.borderLight,
-    marginBottom: 16,
-  },
-  emptyPastIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FAF5EE',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  emptyPastTitle: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: C.heading,
-    marginBottom: 4,
-  },
-  emptyPastSub: {
-    fontSize: 12,
-    color: C.sub,
-    textAlign: 'center',
-    lineHeight: 16,
-    paddingHorizontal: 8,
-  },
-  completedTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#5D3A29',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  completedTagText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#FFF',
-    letterSpacing: 0.5,
-  },
   upcomingCard: {
     borderRadius: 14,
     padding: 18,
@@ -1126,18 +1352,6 @@ const styles = StyleSheet.create({
   dateText: {
     fontSize: 12,
     color: '#EAEAEA',
-  },
-  planStatusBadge: {
-    backgroundColor: 'rgba(255, 152, 0, 0.9)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  planStatusBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#FFF',
-    letterSpacing: 0.5,
   },
   upcomingBottomRow: {
     flexDirection: 'row',

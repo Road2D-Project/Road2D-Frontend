@@ -12,8 +12,10 @@ import {
   Platform,
   StatusBar,
   Modal,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import type { RootStackParamList, ConversationScreenNavigationProp } from '../../types/navigation';
@@ -37,7 +39,7 @@ const MOCK_CONVERSATIONS: Record<string, Message[]> = {
     { id: 'm1', sender: 'them', senderName: 'Tuấn Đạt', text: 'Mọi người chuẩn bị áo ấm nhé! Sáng mai tập kết lúc 5h tại ngã tư Kim Mã.', time: '10:30', type: 'text' },
     { id: 'm2', sender: 'me', text: 'OK anh! Em mang thêm bạt dã ngoại được không?', time: '10:32', type: 'text' },
     { id: 'm3', sender: 'them', senderName: 'Tuấn Đạt', text: 'Được chứ, đỉnh núi gió lạnh lắm, có thêm bạt tốt hơn!', time: '10:33', type: 'text' },
-    { id: 'm4', sender: 'them', senderName: 'Tuấn Đạt', text: '📍 Điểm tập kết: Ngã tư Kim Mã - Liễu Giai', time: '10:34', type: 'location' },
+    { id: 'm4', sender: 'them', senderName: 'Tuấn Đạt', text: 'Điểm tập kết: Ngã tư Kim Mã - Liễu Giai', time: '10:34', type: 'location' },
     { id: 'm5', sender: 'me', text: 'Dạ, em đã đánh dấu rồi. Ai còn thiếu đồ camping thì ib em, em có thể cho mượn thêm 1 túi ngủ.', time: '10:38', type: 'text' },
     {
       id: 'm-img1',
@@ -76,9 +78,16 @@ const MOCK_CONVERSATIONS: Record<string, Message[]> = {
     { id: 'm4', sender: 'me', text: 'Xin 1 slot ôm! Mình có thể đóng quỹ bao nhiêu?', time: 'Hôm qua', type: 'text' },
     { id: 'm5', sender: 'them', text: 'Minh Trang: Mình xin 1 slot ôm.', time: 'Hôm qua', type: 'text' },
   ],
+  '3': [
+    { id: 'm1', sender: 'them', senderName: 'Tuấn Đạt', text: 'Oke bro, mình sẽ ghé qua điểm tập kết lúc 5 giờ sáng nhé.', time: '08:15', type: 'text' },
+    { id: 'm2', sender: 'me', text: 'Nhớ mang theo bộ đàm và áo phản quang nha!', time: '08:17', type: 'text' },
+  ],
+  '4': [
+    { id: 'm1', sender: 'them', senderName: 'Thu Hà', text: 'Chị tìm được chỗ camp rồi nhé, sẽ share link vị trí cho đoàn!', time: 'T2', type: 'text' },
+    { id: 'm2', sender: 'me', text: 'Tuyệt vời chị ơi!', time: 'T2', type: 'text' },
+  ],
 };
 
-const AVATAR_ME = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80';
 const AVATAR_THEM_1 = 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80';
 const AVATAR_THEM_2 = 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80';
 
@@ -92,7 +101,7 @@ const THEM_AVATARS: Record<string, string> = {
 const ConversationScreen = () => {
   const navigation = useNavigation<ConversationScreenNavigationProp>();
   const route = useRoute<ConversationRouteProp>();
-  const { chatId, chatName } = route.params;
+  const { chatId, chatName, isDirect, memberCount } = route.params;
   const scrollRef = useRef<ScrollView>(null);
 
   const [messages, setMessages] = useState<Message[]>(
@@ -101,6 +110,35 @@ const ConversationScreen = () => {
   const [inputText, setInputText] = useState('');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const themAvatar = THEM_AVATARS[chatId] ?? AVATAR_THEM_1;
+
+  const isDirectChat = isDirect ?? (chatId === '3' || chatId === '4');
+  const headerSubtitle = isDirectChat
+    ? 'Trực tuyến · Đang hoạt động'
+    : `${memberCount || 3} thành viên · Đang hoạt động`;
+
+  const handleQuickShareLocation = () => {
+    const msg: Message = {
+      id: Date.now().toString(),
+      sender: 'me',
+      text: 'Đã chia sẻ vị trí trực tiếp: Điểm tập kết đoàn trên bản đồ Road2D',
+      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      type: 'location',
+    };
+    setMessages((prev) => [...prev, msg]);
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+  };
+
+  const handleQuickCreatePoll = () => {
+    const msg: Message = {
+      id: Date.now().toString(),
+      sender: 'me',
+      text: 'Bình chọn nhanh: Đoàn mình dừng nghỉ ăn trưa ở trạm tiếp theo lúc 11:30 nhé? (Bấm trả lời để biểu quyết)',
+      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      type: 'text',
+    };
+    setMessages((prev) => [...prev, msg]);
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+  };
 
   const sendMessage = () => {
     if (!inputText.trim()) return;
@@ -117,7 +155,29 @@ const ConversationScreen = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
   };
 
-  const handleQuickSendImage = () => {
+  const handleQuickSendImage = async () => {
+    try {
+      const pickedResult = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.85,
+      });
+      if (!pickedResult.canceled && pickedResult.assets?.[0]?.uri) {
+        const msg: Message = {
+          id: Date.now().toString(),
+          sender: 'me',
+          text: inputText.trim() || undefined,
+          time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          type: 'image',
+          imageUrl: pickedResult.assets[0].uri,
+        };
+        setMessages((prev) => [...prev, msg]);
+        if (inputText.trim()) setInputText('');
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+        return;
+      }
+    } catch {
+      // Fallback sample image below if picker unavailable
+    }
     const sampleImages = [
       {
         url: 'https://images.unsplash.com/photo-1568853118939-f9f257ceeeeb?q=80&w=800',
@@ -166,7 +226,7 @@ const ConversationScreen = () => {
           {isLocation ? (
             <View style={styles.locationBubble}>
               <Ionicons name="location" size={16} color={colors.primary} />
-              <Text style={styles.locationBubbleText}>{msg.text?.replace('📍 ', '')}</Text>
+              <Text style={styles.locationBubbleText}>{msg.text}</Text>
             </View>
           ) : isImage && msg.imageUrl ? (
             <View style={styles.imageMessageWrap}>
@@ -204,9 +264,21 @@ const ConversationScreen = () => {
         </TouchableOpacity>
         <View style={styles.headerInfo}>
           <Text style={styles.headerTitle} numberOfLines={1}>{chatName}</Text>
-          <Text style={styles.headerSub}>3 thành viên · Đang hoạt động</Text>
+          <Text style={styles.headerSub}>{headerSubtitle}</Text>
         </View>
-        <TouchableOpacity style={styles.headerAction}>
+        <TouchableOpacity
+          style={styles.headerAction}
+          onPress={() =>
+            Alert.alert('Tuỳ chọn cuộc trò chuyện', `Hội thoại: ${chatName}`, [
+              {
+                text: 'Xoá lịch sử tạm thời',
+                style: 'destructive',
+                onPress: () => setMessages([]),
+              },
+              { text: 'Đóng', style: 'cancel' },
+            ])
+          }
+        >
           <Ionicons name="ellipsis-horizontal" size={22} color={colors.textPrimary} />
         </TouchableOpacity>
       </View>
@@ -236,11 +308,11 @@ const ConversationScreen = () => {
 
         {/* Quick actions */}
         <View style={styles.quickActions}>
-          <TouchableOpacity style={styles.quickBtn}>
+          <TouchableOpacity style={styles.quickBtn} onPress={handleQuickShareLocation}>
             <Ionicons name="location-outline" size={18} color={colors.primary} />
             <Text style={styles.quickBtnText}>Chia sẻ vị trí</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.quickBtn}>
+          <TouchableOpacity style={styles.quickBtn} onPress={handleQuickCreatePoll}>
             <Ionicons name="stats-chart-outline" size={18} color={colors.primary} />
             <Text style={styles.quickBtnText}>Tạo bình chọn</Text>
           </TouchableOpacity>

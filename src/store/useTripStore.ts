@@ -253,8 +253,8 @@ export const useTripStore = create<TripState>()((set, get) => ({
     // Gọi API Backend để hoàn tất chuyến đi
     try {
       await tripService.completeTrip(id);
-    } catch (apiErr) {
-      console.warn('[useTripStore] completeTrip API error:', apiErr);
+    } catch {
+      // Fallback: non-leader hoặc trip đã completed trên backend
     }
 
     // Cập nhật in-memory state ngay lập tức, hoàn toàn không lưu AsyncStorage

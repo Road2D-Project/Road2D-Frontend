@@ -1,17 +1,13 @@
 /**
- * tripService.ts — API chuyến đi.
- *
- * USE_MOCK=true  → đọc/ghi `mockDb` trong RAM (mất khi reload app).
- * USE_MOCK=false → gọi API thật. (TODO BACKEND: xác nhận endpoint + shape response)
+ * tripService.ts — API chuyến đi đầy đủ khớp 100% với Road2D-Backend (module/trip/controller/TripController.go).
  */
 import apiClient from './index';
 import planningService from './planningService';
 import { USE_MOCK } from '../../config/env';
 import { useAuthStore } from '../../store/useAuthStore';
-import { MOCK_CURRENT_USER } from '../../mocks/mockData';
-import { MOCK_FRIENDS } from '../../mocks/mockData';
+import { MOCK_CURRENT_USER, MOCK_FRIENDS } from '../../mocks/mockData';
 import { mockDb, delay } from '../../mocks/mockStore';
-import type { CreateTripPayload, Trip } from '../../types';
+import type { CreateTripPayload, Trip, TripMember } from '../../types';
 
 const genInviteCode = () =>
   'R2D-' + Math.random().toString(36).slice(2, 7).toUpperCase();
@@ -20,7 +16,7 @@ export function generateUUID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     try {
       return crypto.randomUUID();
-    } catch {}
+    } catch { }
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
@@ -46,7 +42,6 @@ export function resolveTripDistance(b: any): number {
   if (rawDist > 500) return Math.round(rawDist / 1000);
   if (rawDist > 0) return Math.round(rawDist * 10) / 10;
 
-  // 1. Trích xuất chính xác quãng đường lưu trong note [dist:xxx] từ lúc tạo trip
   if (b.note) {
     const match = String(b.note).match(/\[dist:([\d.]+)\]/);
     if (match && match[1]) {
@@ -55,7 +50,6 @@ export function resolveTripDistance(b: any): number {
     }
   }
 
-  // 2. Khớp theo danh mục lộ trình nếu là trip cũ trong DB
   const nameLower = String(b.name || '').toLowerCase();
   for (const [key, dist] of Object.entries(ROUTE_CATALOG_DISTANCES)) {
     if (nameLower.includes(key)) {
@@ -63,12 +57,11 @@ export function resolveTripDistance(b: any): number {
     }
   }
 
-  // 3. Fallback cho trip cũ tạo trước khi có tag để không bị 0km
   if (b.id) {
     let hash = 0;
     const str = String(b.name || b.id);
     for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) & 0xffffffff;
-    return Math.abs(hash % 40) + 12; // 12km - 52km
+    return Math.abs(hash % 40) + 12;
   }
 
   return 0;
@@ -81,6 +74,25 @@ export function cleanNote(noteStr?: string): string {
     .replace(/\s*\[tier:[a-z]+\]/g, '')
     .replace(/\s*\[days:\d+\]/g, '')
     .trim();
+}
+
+function mapBackendMemberToFrontend(m: any): TripMember {
+  const displayName = m.nickname || m.username || m.name || m.userId || 'Thành viên';
+  const rawRole = String(m.role || 'member').toUpperCase();
+  return {
+    userId: m.userId,
+    name: displayName,
+    username: m.username,
+    avatar:
+      m.avatar ||
+      m.avatarUrl ||
+      `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`,
+    role: (rawRole === 'LEADER' || rawRole === 'ADMIN' ? rawRole : 'MEMBER') as any,
+    nickname: m.nickname,
+    assignedBranchId: m.assignedBranchId || undefined,
+    status: m.status,
+    accepted: m.status === 'active' || m.status === 'ACTIVE' || m.membershipStatus === 'active',
+  };
 }
 
 function mapBackendTripToFrontend(b: any): Trip {
@@ -100,11 +112,11 @@ function mapBackendTripToFrontend(b: any): Trip {
   }
 
   return {
-    id: b.id,
-    name: b.name,
-    routeId: b.id,
-    routeName: b.name,
-    distanceKm: distanceKm,
+    id: b.id || b.tripId || '',
+    name: b.name || b.tripName || 'Chuyến đi Road2D',
+    routeId: b.id || b.tripId || '',
+    routeName: b.name || b.tripName || 'Chuyến đi Road2D',
+    distanceKm,
     status: (b.status?.toUpperCase() || 'PLANNING') as any,
     tripType: customTier,
     startAt: b.startTime || b.createdTime || new Date().toISOString(),
@@ -115,70 +127,77 @@ function mapBackendTripToFrontend(b: any): Trip {
     isPublic: !!b.visibility,
     note: cleanNote(b.note),
     inviteCode: b.inviteToken || '',
-    leaderId: b.ownerId,
+    leaderId: b.ownerId || '',
+    coverImage: b.imageUrl || b.coverImage || undefined,
     myRole: b.myRole,
+    createdAt: b.createdTime,
+    updatedAt: b.updatedTime,
     members: [],
   };
 }
 
+export interface JoinTripResult extends Trip {
+  isPendingJoinRequest?: boolean;
+  membershipStatus?: string;
+}
+
+export interface TripInvitationItem {
+  tripId: string;
+  tripName?: string;
+  userId: string;
+  username?: string;
+  nickname?: string;
+  role: string;
+  status: string;
+  invitorName?: string;
+  joinedAt?: string;
+}
+
 const tripService = {
-  /** GET /trips */
+  /** GET /v1/trips */
   getTrips: async (): Promise<Trip[]> => {
     if (USE_MOCK) {
       await delay(500);
       return [...mockDb.trips];
     }
-    try {
-      // GET /v1/trips -> trả về { trips: TripResponse[] }
-      const res = await apiClient.get<any>('/trips');
-      console.log('[Trip API] 📡 GET /v1/trips response:', res.data);
-      const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
-      const mapped = list.map(mapBackendTripToFrontend);
+    const res = await apiClient.get<any>('/trips');
+    const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
+    const mapped = list.map(mapBackendTripToFrontend);
 
-      // Cập nhật members thật và distance cache cho các trip
-      await Promise.allSettled(
-        mapped.map(async (t: Trip) => {
-          // Lấy danh sách thành viên thực tế
-          try {
-            const mRes = await apiClient.get<any>(`/trips/${t.id}/members`);
-            const mList = Array.isArray(mRes.data) ? mRes.data : (mRes.data?.members ?? []);
-            if (Array.isArray(mList) && mList.length > 0) {
-              t.members = mList.map((m: any) => ({
-                userId: m.userId,
-                name: m.nickname || m.username || m.name || m.userId,
-                avatar:
-                  m.avatar ||
-                  `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                    m.nickname || m.username || 'User'
-                  )}&background=CD8554&color=fff`,
-                role: (m.role?.toUpperCase() || 'RIDER') as any,
-                nickname: m.nickname,
-                status: m.status,
-                accepted: m.status === 'active' || m.membershipStatus === 'active',
-              }));
-            }
-          } catch {
-            // ignore
+    await Promise.allSettled(
+      mapped.map(async (t: Trip) => {
+        try {
+          const mRes = await apiClient.get<any>(`/trips/${t.id}/members`);
+          const mList = Array.isArray(mRes.data) ? mRes.data : (mRes.data?.members ?? []);
+          if (Array.isArray(mList) && mList.length > 0) {
+            t.members = mList.map(mapBackendMemberToFrontend);
           }
+        } catch {
+          // ignore
+        }
+      })
+    );
 
-
-        })
-      );
-
-      return mapped;
-    } catch (err: any) {
-      console.error('[Trip API Error] ❌ GET /v1/trips failed:', err?.response?.status, err?.response?.data || err?.message);
-      throw err;
-    }
+    return mapped;
   },
 
-  /** GET /trips/:id */
+  /** GET /v1/trips/public */
+  getPublicTrips: async (): Promise<Trip[]> => {
+    if (USE_MOCK) {
+      await delay(300);
+      return mockDb.trips.filter((t) => t.isPublic);
+    }
+    const res = await apiClient.get<any>('/trips/public');
+    const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
+    return list.map(mapBackendTripToFrontend);
+  },
+
+  /** GET /v1/trips/:id */
   getTripById: async (id: string): Promise<Trip | undefined> => {
     if (USE_MOCK) {
       await delay(300);
       return mockDb.trips.find((t) => t.id === id);
     }
-    // GET /v1/trips/:tripId
     const res = await apiClient.get<any>(`/trips/${id}`);
     const trip = mapBackendTripToFrontend(res.data);
 
@@ -188,32 +207,47 @@ const tripService = {
         ? membersRes.data
         : (membersRes.data?.members ?? []);
       if (Array.isArray(membersList)) {
-        trip.members = membersList.map((m: any) => ({
-          userId: m.userId,
-          name: m.nickname || m.username || m.name || m.userId,
-          avatar: m.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(m.nickname || m.username || 'User')}&background=CD8554&color=fff`,
-          role: (m.role?.toUpperCase() || 'RIDER') as any,
-          nickname: m.nickname,
-          status: m.status,
-          accepted: m.status === 'active' || m.membershipStatus === 'active',
-        }));
+        trip.members = membersList.map(mapBackendMemberToFrontend);
       }
     } catch {
-      // Bỏ qua nếu không lấy được members
+      // Bỏ qua nếu không lấy được members (ví dụ non-member xem public trip)
     }
-    // Lấy invite code nếu có quyền (leader/admin)
-    try {
-      const linkRes = await apiClient.post<any>(`/trips/${id}/invite-link`);
-      if (linkRes.data?.token) {
-        trip.inviteCode = linkRes.data.token;
+
+    const currentUserId = useAuthStore.getState().user?.id;
+    const isLeaderOrAdmin =
+      trip.leaderId === currentUserId ||
+      trip.myRole === 'leader' ||
+      trip.myRole === 'admin';
+
+    // Chỉ lấy invite link khi có quyền Leader hoặc Admin để tránh lỗi 403 trên mọi lần đọc
+    if (isLeaderOrAdmin) {
+      try {
+        const linkRes = await apiClient.post<any>(`/trips/${id}/invite-link`);
+        if (linkRes.data?.token) {
+          trip.inviteCode = linkRes.data.token;
+        }
+      } catch {
+        // Không có quyền lấy invite code hoặc lỗi
       }
-    } catch {
-      // Không có quyền lấy invite code hoặc lỗi
     }
     return trip;
   },
 
-  /** POST /trips */
+  /** POST /v1/trips/:tripId/invite-link?rotate=true|false */
+  createOrRotateInviteLink: async (tripId: string, rotate: boolean = false): Promise<string> => {
+    if (USE_MOCK) {
+      await delay(200);
+      return genInviteCode();
+    }
+    const res = await apiClient.post<any>(
+      `/trips/${tripId}/invite-link`,
+      null,
+      rotate ? { params: { rotate: 'true' } } : undefined
+    );
+    return res.data?.token || '';
+  },
+
+  /** POST /v1/trips */
   createTrip: async (payload: CreateTripPayload): Promise<Trip> => {
     if (USE_MOCK) {
       await delay(900);
@@ -237,7 +271,7 @@ const tripService = {
             userId: f.id,
             name: f.name,
             avatar: f.avatar,
-            role: 'RIDER' as const,
+            role: 'MEMBER' as const,
             accepted: false,
           })),
         ],
@@ -245,15 +279,13 @@ const tripService = {
       mockDb.trips.unshift(trip);
       return trip;
     }
-    // POST /v1/trips (CreateTripRequest)
-    const validUuidIds = payload.invitedUserIds?.filter((id) =>
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-    ) || [];
+
     const currentUserId = useAuthStore.getState().user?.id;
-    const isCurrentUuid = currentUserId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentUserId);
-    const memberUserIds = validUuidIds.length > 0 
-      ? validUuidIds 
-      : (isCurrentUuid ? [currentUserId] : []);
+    const validUuidIds = (payload.invitedUserIds || []).filter(
+      (id) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) &&
+        id !== currentUserId
+    );
 
     const distTag = payload.distanceKm ? ` [dist:${payload.distanceKm}]` : '';
     const tierTag = payload.tripType && payload.tripType !== 'bronze' ? ` [tier:${payload.tripType}]` : '';
@@ -262,12 +294,13 @@ const tripService = {
       idempotencyKey: payload.idempotencyKey || generateUUID(),
       name: payload.name,
       note: ((payload.note || '') + distTag + tierTag + daysTag).trim(),
-      // Backend Go chỉ hỗ trợ chính sách giới hạn thành viên cho 'bronze' (15 seats).
-      // Các hạng silver/gold chưa cấu hình policy nên bắt buộc gửi 'bronze' để không bị ErrTripTypePolicyUnset.
       tripType: 'bronze',
       visibility: !!payload.isPublic,
-      memberUserIds: memberUserIds.length > 0 ? memberUserIds : undefined,
+      memberUserIds: validUuidIds,
     };
+    if (payload.mainBranch) {
+      bePayload.mainBranch = payload.mainBranch;
+    }
     if (payload.startAt) {
       try {
         const startD = new Date(payload.startAt);
@@ -292,10 +325,8 @@ const tripService = {
     }
     if (payload.distanceKm) {
       trip.distanceKm = payload.distanceKm;
-
     }
 
-    // Lấy invite link token qua POST /v1/trips/:tripId/invite-link
     try {
       const linkRes = await apiClient.post<any>(`/trips/${res.data.id}/invite-link`);
       if (linkRes.data?.token) {
@@ -308,44 +339,250 @@ const tripService = {
     return trip;
   },
 
-  /** POST /trips/join/:token */
-  joinTrip: async (inviteCode: string): Promise<Trip> => {
+  /**
+   * PATCH /v1/trips/:tripId — Cập nhật thông tin chuyến đi (Trưởng đoàn / Quản trị viên)
+   */
+  updateTrip: async (
+    tripId: string,
+    payload: {
+      name?: string;
+      note?: string;
+      startTime?: string;
+      endTime?: string;
+      visibility?: boolean;
+      preserveMeta?: {
+        distanceKm?: number;
+        tripType?: string;
+        durationDays?: number;
+      };
+    }
+  ): Promise<Trip> => {
+    if (USE_MOCK) {
+      await delay(300);
+      const existing = mockDb.trips.find((t) => t.id === tripId);
+      if (existing) {
+        if (payload.name !== undefined) existing.name = payload.name;
+        if (payload.note !== undefined) existing.note = payload.note;
+        if (payload.startTime !== undefined) existing.startAt = payload.startTime;
+        if (payload.visibility !== undefined) existing.isPublic = payload.visibility;
+        return existing;
+      }
+      throw new Error('Không tìm thấy chuyến đi');
+    }
+    const { preserveMeta, ...restPayload } = payload;
+    if (restPayload.note !== undefined && preserveMeta) {
+      const distTag = preserveMeta.distanceKm && preserveMeta.distanceKm > 0 ? ` [dist:${preserveMeta.distanceKm}]` : '';
+      const tierTag =
+        preserveMeta.tripType && preserveMeta.tripType !== 'bronze'
+          ? ` [tier:${preserveMeta.tripType}]`
+          : '';
+      const daysTag =
+        preserveMeta.durationDays && preserveMeta.durationDays > 0
+          ? ` [days:${preserveMeta.durationDays}]`
+          : '';
+      restPayload.note = `${restPayload.note.trim()}${distTag}${tierTag}${daysTag}`.trim();
+    }
+    const res = await apiClient.patch<any>(`/trips/${tripId}`, restPayload);
+    return mapBackendTripToFrontend(res.data);
+  },
+
+  /**
+   * POST /v1/trips/:tripId/fork — Nhân bản chuyến đi
+   */
+  forkTrip: async (
+    tripId: string,
+    payload: {
+      name?: string;
+      note?: string;
+      startTime?: string;
+      endTime?: string;
+      visibility?: boolean;
+      excludeUserIds?: string[];
+    } = {}
+  ): Promise<Trip> => {
+    if (USE_MOCK) {
+      await delay(400);
+      const existing = mockDb.trips.find((t) => t.id === tripId);
+      const forked: Trip = {
+        ...(existing || mockDb.trips[0]),
+        id: 'trip_' + Date.now(),
+        name: payload.name || `${existing?.name || 'Chuyến đi'} (Bản sao)`,
+        status: 'PLANNING',
+      };
+      mockDb.trips.unshift(forked);
+      return forked;
+    }
+    const res = await apiClient.post<any>(`/trips/${tripId}/fork`, {
+      ...payload,
+      tripType: 'bronze',
+    });
+    return mapBackendTripToFrontend(res.data);
+  },
+
+  /**
+   * POST /v1/trips/:tripId/image?contentType=...
+   * POST /v1/trips/:tripId/image/confirm { path }
+   */
+  uploadTripImageFromUri: async (
+    tripId: string,
+    fileUri: string,
+    mimeType: string = 'image/jpeg'
+  ): Promise<string> => {
+    if (USE_MOCK) {
+      await delay(400);
+      return fileUri;
+    }
+    const contentType: 'image/jpeg' | 'image/png' | 'image/webp' =
+      mimeType === 'image/png'
+        ? 'image/png'
+        : mimeType === 'image/webp'
+          ? 'image/webp'
+          : 'image/jpeg';
+
+    const reqRes = await apiClient.post<{ url: string; path: string }>(
+      `/trips/${tripId}/image`,
+      null,
+      { params: { contentType } }
+    );
+    const { url: uploadUrl, path } = reqRes.data;
+
+    const fileRes = await fetch(fileUri);
+    const blob = await fileRes.blob();
+    const putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: blob,
+    });
+    if (!putRes.ok) {
+      throw new Error(`Upload trip image failed (${putRes.status})`);
+    }
+
+    const confirmRes = await apiClient.post<{ url: string }>(`/trips/${tripId}/image/confirm`, {
+      path,
+    });
+    return confirmRes.data?.url || fileUri;
+  },
+
+  /** DELETE /v1/trips/:tripId/image */
+  deleteTripImage: async (tripId: string): Promise<void> => {
+    if (USE_MOCK) return;
+    await apiClient.delete(`/trips/${tripId}/image`);
+  },
+
+  /**
+   * POST /v1/trips/join/:token
+   * Lưu ý: Backend trả về TripMemberResponse { tripId, tripName, userId, role, status: "pending" | "active" }.
+   * Nếu status === 'pending', user chưa là active member nên KHÔNG tự ý điều hướng thẳng vào TripDetails để tránh 403.
+   */
+  joinTrip: async (inviteCode: string): Promise<JoinTripResult> => {
     if (USE_MOCK) {
       await delay(700);
       const trip = mockDb.trips.find((t) => t.inviteCode === inviteCode.trim().toUpperCase());
       if (!trip) throw { response: { status: 404, data: { message: 'Mã mời không tồn tại.' } } };
       return trip;
     }
-    const token = inviteCode.includes('/') ? inviteCode.split('/').pop()! : inviteCode.trim();
+    const rawToken = inviteCode.includes('/') ? inviteCode.split('/').pop()! : inviteCode.trim();
+    const token = rawToken.split('?')[0].trim();
+
     try {
       const res = await apiClient.post<any>(`/trips/join/${token}`);
-      const tripId = res.data?.tripId || res.data?.id;
-      if (tripId) {
+      const memberData = res.data || {};
+      const tripId = memberData.tripId || memberData.id || '';
+      const tripName = memberData.tripName || memberData.name || 'Chuyến đi Road2D';
+      const membershipStatus = String(memberData.status || 'pending').toLowerCase();
+      const isPending = membershipStatus === 'pending';
+
+      if (!isPending && tripId) {
         try {
           const fullTrip = await tripService.getTripById(tripId);
-          if (fullTrip) return fullTrip;
+          if (fullTrip) {
+            return {
+              ...fullTrip,
+              isPendingJoinRequest: false,
+              membershipStatus,
+            };
+          }
         } catch {
-          // Fallback nếu không get được chi tiết
+          // fallback below
         }
       }
-      return mapBackendTripToFrontend(res.data);
+
+      const fallbackTrip = mapBackendTripToFrontend({
+        id: tripId,
+        name: tripName,
+        status: 'PLANNING',
+        tripType: 'bronze',
+        visibility: false,
+      });
+
+      return {
+        ...fallbackTrip,
+        id: tripId,
+        name: tripName,
+        myMembershipStatus: membershipStatus as any,
+        isPendingJoinRequest: isPending,
+        membershipStatus,
+      };
     } catch (err: any) {
       const errorMsg = String(err?.response?.data?.message || err?.response?.data?.error || '');
       if (err?.response?.status === 409 || errorMsg.includes('already a trip member')) {
-        // Cố gắng tìm trip trong danh sách trips đã tham gia của user
         try {
           const myTrips = await tripService.getTrips();
           const matched = myTrips.find((t) => t.inviteCode === token || t.id === token);
           if (matched) {
             (err as any).existingTrip = matched;
           }
-        } catch {}
+        } catch { }
       }
       throw err;
     }
   },
 
-  /** GET /trips/:id/join-requests */
+  /** GET /v1/trips/invitations — Danh sách lời mời tham gia chuyến đi của tôi */
+  listMyTripInvitations: async (): Promise<TripInvitationItem[]> => {
+    if (USE_MOCK) return [];
+    try {
+      const res = await apiClient.get<any>('/trips/invitations');
+      return Array.isArray(res.data) ? res.data : (res.data?.invitations ?? []);
+    } catch {
+      return [];
+    }
+  },
+
+  /** POST /v1/trips/:tripId/invitations?action=accept|reject */
+  respondTripInvitation: async (
+    tripId: string,
+    action: 'accept' | 'reject'
+  ): Promise<TripInvitationItem> => {
+    const res = await apiClient.post<TripInvitationItem>(
+      `/trips/${tripId}/invitations`,
+      null,
+      { params: { action } }
+    );
+    return res.data;
+  },
+
+  /** POST /v1/trips/:tripId/invite/:userId — Mời thêm thành viên vào chuyến đi đã tạo */
+  inviteTripMember: async (tripId: string, userId: string): Promise<any> => {
+    if (USE_MOCK) {
+      await delay(300);
+      return { tripId, userId, status: 'invited' };
+    }
+    const res = await apiClient.post(`/trips/${tripId}/invite/${userId}`);
+    return res.data;
+  },
+
+  /** PATCH /v1/trips/:tripId/members/:userId — Đổi biệt danh hoặc phân quyền admin/member */
+  updateTripMember: async (
+    tripId: string,
+    userId: string,
+    payload: { nickname?: string; role?: 'admin' | 'member' }
+  ): Promise<TripMember> => {
+    const res = await apiClient.patch<any>(`/trips/${tripId}/members/${userId}`, payload);
+    return mapBackendMemberToFrontend(res.data);
+  },
+
+  /** GET /v1/trips/:id/join-requests */
   getJoinRequests: async (id: string): Promise<any[]> => {
     if (USE_MOCK) return [];
     try {
@@ -356,15 +593,15 @@ const tripService = {
     }
   },
 
-  /** POST /trips/:id/join-requests/:userId?action=... */
+  /** POST /v1/trips/:id/join-requests/:userId?action=... */
   respondJoinRequest: async (tripId: string, userId: string, action: 'accept' | 'reject'): Promise<void> => {
     if (USE_MOCK) return;
-    await apiClient.post(`/trips/${tripId}/join-requests/${userId}`, { action }, {
+    await apiClient.post(`/trips/${tripId}/join-requests/${userId}`, null, {
       params: { action },
     });
   },
 
-  /** POST /trips/:id/leave */
+  /** POST /v1/trips/:id/leave */
   leaveTrip: async (id: string): Promise<void> => {
     if (USE_MOCK) {
       await delay(400);
@@ -374,7 +611,7 @@ const tripService = {
     await apiClient.post(`/trips/${id}/leave`);
   },
 
-  /** DELETE /trips/:id */
+  /** DELETE /v1/trips/:id */
   deleteTrip: async (id: string): Promise<void> => {
     if (USE_MOCK) {
       await delay(400);
@@ -384,36 +621,24 @@ const tripService = {
     await apiClient.delete(`/trips/${id}`);
   },
 
-  /** GET /trips/:id/members */
-  getTripMembers: async (id: string): Promise<any[]> => {
+  /** GET /v1/trips/:id/members */
+  getTripMembers: async (id: string): Promise<TripMember[]> => {
     if (USE_MOCK) return [];
     try {
       const res = await apiClient.get<any>(`/trips/${id}/members`);
       const list = Array.isArray(res.data) ? res.data : (res.data?.members ?? []);
-      return list.map((m: any) => ({
-        userId: m.userId,
-        name: m.nickname || m.username || m.name || 'Thành viên',
-        username: m.username,
-        avatar:
-          m.avatar ||
-          `https://ui-avatars.com/api/?name=${encodeURIComponent(
-            m.nickname || m.username || 'User'
-          )}&background=CD8554&color=fff`,
-        role: (m.role?.toUpperCase() || 'MEMBER') as any,
-        status: m.status,
-        accepted: m.status === 'ACTIVE' || (m.status as string) === 'active' || true,
-      }));
+      return list.map(mapBackendMemberToFrontend);
     } catch {
       return [];
     }
   },
 
-  /** DELETE /trips/:tripId/members/:userId - Kick member khỏi chuyến đi */
+  /** DELETE /v1/trips/:tripId/members/:userId - Kick member khỏi chuyến đi */
   kickMember: async (tripId: string, userId: string): Promise<void> => {
     await apiClient.delete(`/trips/${tripId}/members/${userId}`);
   },
 
-  /** PATCH /trips/:id/active - Leader kích hoạt chuyến đi bắt đầu tracking realtime */
+  /** PATCH /v1/trips/:id/active - Leader kích hoạt chuyến đi bắt đầu tracking realtime */
   startTrip: async (tripId: string): Promise<{ message: string }> => {
     if (USE_MOCK) {
       await delay(300);
@@ -432,7 +657,7 @@ const tripService = {
     }
   },
 
-  /** POST /trips/:id/complete - Leader xác nhận hoàn tất / kết thúc chuyến đi */
+  /** POST /v1/trips/:id/complete - Leader xác nhận hoàn tất / kết thúc chuyến đi */
   completeTrip: async (tripId: string): Promise<{ message: string }> => {
     if (USE_MOCK) {
       await delay(300);
@@ -451,21 +676,23 @@ const tripService = {
     }
   },
 
-  /**
-   * GET /trips/:tripId/draft - Lấy danh sách điểm nháp (inbox) của chuyến đi
-   */
+  /** GET /v1/trips/:tripId/draft - Lấy danh sách điểm nháp (inbox) của chuyến đi */
   getDraftDestinations: async (tripId: string): Promise<{ destinations: any[] }> => {
     if (USE_MOCK) {
       await delay(200);
       return { destinations: [] };
     }
     const res = await apiClient.get<{ destinations: any[] }>(`/trips/${tripId}/draft`);
-    return res.data;
+    return {
+      destinations: Array.isArray(res.data?.destinations)
+        ? res.data.destinations
+        : Array.isArray(res.data)
+          ? res.data
+          : [],
+    };
   },
 
-  /**
-   * POST /trips/:tripId/draft - Lưu destination vào draft inbox của chuyến đi
-   */
+  /** POST /v1/trips/:tripId/draft - Lưu destination vào draft inbox của chuyến đi */
   addDraftDestination: async (tripId: string, destinationId: string): Promise<any> => {
     if (USE_MOCK) {
       await delay(200);
@@ -477,10 +704,8 @@ const tripService = {
 
   /**
    * Lưu một địa điểm mới tìm kiếm (từ Goong place_id) vào draft của chuyến đi.
-   * Quy trình 3 bước chuẩn backend:
-   * 1. POST /planning/location { placeId } -> locationId
-   * 2. POST /planning/fork/{locationId} { name, stayOverTime: 0 } -> destinationId
-   * 3. POST /trips/{tripId}/draft { destinationId } -> lưu vào draft branch
+   * Nếu chuyến đi đang ACTIVE/STAY (Backend chặn POST /trips/:id/draft với 409),
+   * hàm vẫn ensureLocation + forkLocation thành công và trả về destination đã tạo để dùng ngay trên bản đồ.
    */
   saveDiscoveredPlaceToDraft: async (
     tripId: string,
@@ -491,25 +716,22 @@ const tripService = {
       await delay(200);
       return { success: true, placeId, placeName };
     }
+    const loc = await planningService.ensureLocation(placeId);
+    const dest = await planningService.forkLocation(loc.locationId, {
+      name: placeName || loc.name,
+      stayOverTime: 0,
+    });
     try {
-      // 1. Resolve placeId -> catalog locationId
-      const loc = await planningService.ensureLocation(placeId);
-      // 2. Fork location -> destination pin
-      const dest = await planningService.forkLocation(loc.locationId, {
-        name: placeName || loc.name,
-        stayOverTime: 0,
-      });
-      // 3. Park pin on trip's draft branch
       return await tripService.addDraftDestination(tripId, dest.destinationId);
     } catch (err: any) {
-      console.warn('[tripService] saveDiscoveredPlaceToDraft error:', err?.response?.data || err?.message || err);
+      if (err?.response?.status === 409) {
+        return { destinationId: dest.destinationId, locationId: loc.locationId, localOnly: true };
+      }
       throw err;
     }
   },
 
-  /**
-   * GET /trips/:tripId/graph - Lấy đồ thị đa nhánh đầy đủ của chuyến đi kèm trạm dừng & polyline
-   */
+  /** GET /v1/trips/:tripId/graph */
   getTripGraph: async (tripId: string): Promise<TripDetailResponse | null> => {
     if (USE_MOCK) {
       await delay(200);
@@ -518,17 +740,12 @@ const tripService = {
     try {
       const res = await apiClient.get<TripDetailResponse>(`/trips/${tripId}/graph`);
       return res.data;
-    } catch (err: any) {
-      console.warn('[tripService] getTripGraph error:', err?.response?.data || err?.message || err);
+    } catch {
       return null;
     }
   },
 
-  /**
-   * PUT /trips/:tripId/graph - Cập nhật đồ thị các nhánh (branches) của chuyến đi
-   * branches[0] là nhánh chính. Mỗi nhánh phụ tiếp theo bắt đầu bằng split destination ID và kết thúc bằng merge destination ID.
-   * openTail[i] = true nếu nhánh i kết thúc tự do (không nhập lại đường chính).
-   */
+  /** PUT /v1/trips/:tripId/graph */
   setTripGraph: async (
     tripId: string,
     branches: string[][],
@@ -545,9 +762,22 @@ const tripService = {
     return res.data;
   },
 
-  /**
-   * POST /trips/:tripId/travels - Tính toán tuyến đường (polyline, distance, duration) cho các nhánh đã lưu
-   */
+  /** POST /v1/trips/:tripId/compute — Xem trước nhánh pha trộn destinationId và locationId */
+  computeAdhocBranch: async (
+    tripId: string,
+    points: Array<{ destinationId?: string; locationId?: string }>
+  ): Promise<any> => {
+    const res = await apiClient.post(`/trips/${tripId}/compute`, { points });
+    return res.data;
+  },
+
+  /** GET /v1/trips/:tripId/travels */
+  getStoredTravels: async (tripId: string): Promise<any> => {
+    const res = await apiClient.get(`/trips/${tripId}/travels`);
+    return res.data;
+  },
+
+  /** POST /v1/trips/:tripId/travels */
   computeStoredTravels: async (tripId: string): Promise<any> => {
     if (USE_MOCK) {
       await delay(300);
@@ -557,9 +787,13 @@ const tripService = {
     return res.data;
   },
 
-  /**
-   * PUT /trips/:tripId/assign - Phân công thành viên vào nhánh hành trình cụ thể
-   */
+  /** POST /v1/trips/:tripId/travels/graph */
+  computeTravelGraph: async (tripId: string, branches: string[][]): Promise<any> => {
+    const res = await apiClient.post(`/trips/${tripId}/travels/graph`, { branches });
+    return res.data;
+  },
+
+  /** PUT /v1/trips/:tripId/assign */
   assignMemberToBranch: async (
     tripId: string,
     userId: string,
@@ -575,9 +809,7 @@ const tripService = {
     });
   },
 
-  /**
-   * PATCH /trips/:tripId/branches/:branchId - Cập nhật tên, mục đích và mã màu hex cho nhánh
-   */
+  /** PATCH /v1/trips/:tripId/branches/:branchId */
   updateBranchMetadata: async (
     tripId: string,
     branchId: string,
@@ -589,6 +821,36 @@ const tripService = {
     }
     const res = await apiClient.patch(`/trips/${tripId}/branches/${branchId}`, data);
     return res.data;
+  },
+
+  /** PATCH /v1/trips/:tripId/branches/:branchId/stops/:destinationId */
+  updateBranchStop: async (
+    tripId: string,
+    branchId: string,
+    destinationId: string,
+    data: { destinationId?: string; newDestinationId?: string; orderInBranch?: number }
+  ): Promise<any> => {
+    const body: { destinationId?: string; orderInBranch?: number } = {};
+    if (data.destinationId || data.newDestinationId) {
+      body.destinationId = data.destinationId || data.newDestinationId;
+    }
+    if (data.orderInBranch !== undefined) {
+      body.orderInBranch = data.orderInBranch;
+    }
+    const res = await apiClient.patch(
+      `/trips/${tripId}/branches/${branchId}/stops/${destinationId}`,
+      body
+    );
+    return res.data;
+  },
+
+  /** DELETE /v1/trips/:tripId/branches/:branchId/stops/:destinationId */
+  deleteBranchStop: async (
+    tripId: string,
+    branchId: string,
+    destinationId: string
+  ): Promise<void> => {
+    await apiClient.delete(`/trips/${tripId}/branches/${branchId}/stops/${destinationId}`);
   },
 };
 
@@ -619,7 +881,7 @@ export interface BackendBranchResponse {
   splitFromDestinationId?: string;
   mergeToDestinationId?: string;
   stops: BackendStopResponse[];
-  travels?: BackendTravelResponse[];
+  travels?: Array<BackendTravelResponse | null>;
 }
 
 export interface TripDetailResponse {
@@ -631,4 +893,3 @@ export interface TripDetailResponse {
 }
 
 export default tripService;
-

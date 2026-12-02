@@ -67,7 +67,12 @@ const ChatScreen = () => {
   const navigation = useNavigation<ChatScreenNavigationProp>();
 
   const openConversation = (chat: Chat) => {
-    navigation.navigate('Conversation', { chatId: chat.id, chatName: chat.name });
+    navigation.navigate('Conversation', {
+      chatId: chat.id,
+      chatName: chat.name,
+      isDirect: chat.type === 'direct',
+      memberCount: chat.type === 'direct' ? 2 : 5,
+    });
   };
 
   return (
@@ -82,10 +87,16 @@ const ChatScreen = () => {
         <View style={styles.quickActionsBox}>
           <Text style={styles.quickActionsTitle}>Thao tác nhanh cho chuyến đang diễn ra</Text>
           <View style={styles.qaRow}>
-            <TouchableOpacity style={styles.qaButton}>
+            <TouchableOpacity
+              style={styles.qaButton}
+              onPress={() => openConversation(CHATS[0])}
+            >
               <Text style={styles.qaBtnText}>Chia sẻ vị trí</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.qaButton}>
+            <TouchableOpacity
+              style={styles.qaButton}
+              onPress={() => openConversation(CHATS[0])}
+            >
               <Text style={styles.qaBtnText}>Tạo Bình chọn</Text>
             </TouchableOpacity>
           </View>
@@ -185,12 +196,10 @@ const styles = StyleSheet.create({
   qaBtnText: { fontSize: 13, fontWeight: '600', color: colors.primary },
 
   sectionLabel: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '800',
     color: colors.textSecondary,
     marginBottom: 10,
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
   },
 
   chatRow: {

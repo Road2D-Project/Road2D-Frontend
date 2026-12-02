@@ -29,7 +29,7 @@ import {
   Easing,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons, MaterialCommunityIcons, Feather } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import { WebView } from 'react-native-webview';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { CreateRouteScreenNavigationProp } from '../../types/navigation';
@@ -541,8 +541,8 @@ export const CreateRouteScreen: React.FC = () => {
         setStops((prev) => [...prev, { ...place, stayMinutes: 15 }]);
         Alert.alert('Đã thêm điểm dừng', place.name);
       }
-    } catch (err) {
-      console.warn('[CreateRouteScreen] Long press error:', err);
+    } catch {
+      // Bỏ qua lỗi reverse geocode khi giữ bản đồ
     }
   }, [phase, origin]);
 
@@ -671,7 +671,7 @@ export const CreateRouteScreen: React.FC = () => {
 
     const customRoute = {
       id: 'route_' + Date.now(),
-      name: `${origin?.name} → ${destination?.name}`,
+      name: route.params?.initialTripName || `${origin?.name} → ${destination?.name}`,
       distance: fmtDistance(totalDist),
       distanceM: totalDist,
       travelDurationS,
@@ -693,8 +693,12 @@ export const CreateRouteScreen: React.FC = () => {
       polylineCoords: results.flatMap((l) => l.coords),
     };
 
-    (navigation as any).navigate('CreateTrip', { customRoute });
-  }, [allWaypoints, origin, destination, stops, navigation]);
+    (navigation as any).navigate('CreateTrip', {
+      customRoute,
+      initialTripName: route.params?.initialTripName,
+      initialMembers: route.params?.initialMembers,
+    });
+  }, [allWaypoints, origin, destination, stops, navigation, route.params]);
 
   // ── CTA Helpers ──
   const getCtaLabel = () => {
@@ -737,7 +741,9 @@ export const CreateRouteScreen: React.FC = () => {
           activeOpacity={0.75}
         >
           <Ionicons name="swap-vertical" size={17} color={C.primary} style={{ marginRight: 4 }} />
-          <Text style={styles.swapBtnText}>Đảo chiều điểm đầu - cuối</Text>
+          <Text style={styles.swapBtnText} numberOfLines={1} allowFontScaling={false}>
+            Đảo chiều điểm đầu - cuối
+          </Text>
         </TouchableOpacity>
         <View style={styles.swapDividerLine} />
       </View>
@@ -1045,7 +1051,14 @@ export const CreateRouteScreen: React.FC = () => {
               <ActivityIndicator color="#FFF" />
             ) : (
               <>
-                <Text style={styles.ctaText}>{getCtaLabel()}</Text>
+                <Text
+                  style={styles.ctaText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                >
+                  {getCtaLabel()}
+                </Text>
                 {!ctaDisabled && (
                   <Ionicons
                     name={phase === 1 ? 'checkmark' : 'arrow-forward'}
@@ -1229,11 +1242,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     lineHeight: 16,
   },
-  divLine: {
-    height: 1,
-    backgroundColor: C.border,
-    marginVertical: 4,
-  },
   swapDividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1265,16 +1273,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: C.primary,
-  },
-  hintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 8,
-  },
-  hintText: {
-    fontSize: 12,
-    color: C.sub,
   },
   routeSummary: {
     flexDirection: 'row',
@@ -1394,14 +1392,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
   },
-  stopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F5EFE9',
-    gap: 10,
-  },
   stopBadge: {
     width: 22,
     height: 22,
@@ -1428,101 +1418,6 @@ const styles = StyleSheet.create({
     color: C.sub,
     marginTop: 1,
   },
-  metricStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FAF5EE',
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  metricItem: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 2,
-  },
-  metricVal: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: C.heading,
-  },
-  metricLbl: {
-    fontSize: 10,
-    color: C.sub,
-  },
-  metricDivider: {
-    width: 1,
-    height: 28,
-    backgroundColor: C.border,
-  },
-  routeRow: {
-    flexDirection: 'row',
-    marginBottom: 4,
-  },
-  routeLeft: {
-    alignItems: 'center',
-    width: 20,
-    marginRight: 10,
-    paddingTop: 3,
-  },
-  routeDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  routeConnector: {
-    width: 2,
-    flex: 1,
-    backgroundColor: C.border,
-    marginVertical: 3,
-    minHeight: 28,
-  },
-  routeInfo: {
-    flex: 1,
-    paddingBottom: 12,
-  },
-  routeLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: C.sub,
-    letterSpacing: 0.6,
-  },
-  routeName: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: C.heading,
-    marginTop: 1,
-  },
-  routeAddr: {
-    fontSize: 11,
-    color: C.sub,
-    marginTop: 1,
-  },
-  legInfo: {
-    fontSize: 11,
-    color: C.primary,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  editBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: C.primary,
-    marginTop: 12,
-  },
-  editBtnText: {
-    fontSize: 13,
-    color: C.primary,
-    fontWeight: '600',
-  },
   ctaBar: {
     paddingHorizontal: 20,
     paddingTop: 10,
@@ -1534,7 +1429,9 @@ const styles = StyleSheet.create({
   ctaBtn: {
     backgroundColor: C.primary,
     borderRadius: 14,
-    height: 50,
+    minHeight: 52,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1553,73 +1450,8 @@ const styles = StyleSheet.create({
     color: '#FFF',
     fontSize: 15,
     fontWeight: '700',
-  },
-  // Thẻ hiển thị trực tiếp thông số tuyến đường (Phase 0)
-  routeDirectCard: {
-    backgroundColor: C.card,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: C.border,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    marginTop: 10,
-    shadowColor: '#3E2723',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 2,
-  },
-  routeDirectLoadingWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 6,
-  },
-  routeDirectLoadingText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: C.sub,
-  },
-  routeDirectContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  routeDirectMetric: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  routeDirectIconCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#F5ECE3',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  routeDirectTextCol: {
-    flexShrink: 1,
-  },
-  routeDirectLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: C.sub,
-    letterSpacing: 0.4,
-  },
-  routeDirectValue: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: C.heading,
-    marginTop: 2,
-  },
-  routeDirectDivider: {
-    width: 1,
-    height: 30,
-    backgroundColor: C.border,
-    marginHorizontal: 10,
+    textAlign: 'center',
+    includeFontPadding: false,
   },
 });
 

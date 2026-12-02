@@ -25,17 +25,18 @@ import {
   ActivityIndicator,
   Modal,
   BackHandler,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import type { RootStackParamList, CreateTripScreenNavigationProp } from '../../types/navigation';
+import type { CreateTripScreenNavigationProp } from '../../types/navigation';
 import { useTripStore } from '../../store/useTripStore';
 import QRCode from 'react-native-qrcode-svg';
 import friendService, { FriendItem } from '../../services/api/friendService';
-import planningService, { RoutePreviewSummary } from '../../services/api/planningService';
+import planningService from '../../services/api/planningService';
 import tripService, { generateUUID } from '../../services/api/tripService';
+import goongMapService from '../../services/api/goongMapService';
 import { runtimeTripRouteCache } from '../../services/storage/runtimeCache';
 import CustomDateTimePickerModal from '../../components/common/CustomDateTimePickerModal';
 
@@ -154,12 +155,22 @@ const CreateTripScreen = () => {
     if (route.params?.customRoute) {
       const cr = route.params.customRoute;
       setSelectedRoute({ ...cr, isCustomRoute: true, isPastTrip: false });
-      if (!tripName) {
+      if (route.params?.initialTripName) {
+        setTripName(route.params.initialTripName);
+      } else if (!tripName) {
         setTripName(cr.name);
+      }
+      if (Array.isArray(route.params?.initialMembers) && route.params.initialMembers.length > 0) {
+        const memberIds = route.params.initialMembers
+          .map((m: any) => m.userId || m.id)
+          .filter((id: string) => !!id);
+        if (memberIds.length > 0) {
+          setSelectedFriends((prev) => Array.from(new Set([...prev, ...memberIds])));
+        }
       }
       setStep(0); // Luôn ở Bước 1 (Step 0) để hiển thị toàn bộ tóm tắt lộ trình vừa tạo
     }
-  }, [route.params?.customRoute]);
+  }, [route.params?.customRoute, route.params?.initialTripName, route.params?.initialMembers]);
 
   // Step 1 state
   const [tripName, setTripName] = useState('');
@@ -175,11 +186,8 @@ const CreateTripScreen = () => {
   const [departureDate, setDepartureDate] = useState<Date>(defaultDeparture);
   const [stayDays, setStayDays] = useState<number>(2); // Số ngày ở lại
   const [stayNights, setStayNights] = useState<number>(1); // Số đêm ở lại
-  const durationDays = stayDays;
   const [note, setNote] = useState('');
   const [isPublic, setIsPublic] = useState(true);
-  const [isRequireApproval, setIsRequireApproval] = useState(false);
-  const [maxMembers, setMaxMembers] = useState('15');
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [tripType, setTripType] = useState<TripTypeKey>('bronze');
 
@@ -194,35 +202,59 @@ const CreateTripScreen = () => {
     }
   }, [step, navigation]);
 
-  // Chọn từ chuyến đi cũ đã đi -> dẫn tới Bước 1 CreateRoute kèm dữ liệu có sẵn
-  const handleSelectPastTripToCreateRoute = (t: any) => {
+  // Chọn từ chuyến đi cũ đã đi -> tải graph thực tế từ Backend rồi dẫn tới Bước 1 CreateRoute
+  const handleSelectPastTripToCreateRoute = async (t: any) => {
     let originDetail = null;
     let destDetail = null;
     let stopWaypoints: any[] = [];
 
+    let graphStops: any[] = [];
     if (Array.isArray(t.waypoints) && t.waypoints.length >= 2) {
+      graphStops = t.waypoints;
+    } else if (t.id) {
+      try {
+        const graph = await tripService.getTripGraph(t.id);
+        const mainStops = graph?.branches?.[0]?.stops;
+        if (Array.isArray(mainStops) && mainStops.length >= 2) {
+          graphStops = mainStops.map((s) => ({
+            id: s.destinationId,
+            name: s.name,
+            lat: s.lat,
+            lng: s.lng,
+            stayMinutes: s.stayOverTime || 15,
+          }));
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (graphStops.length >= 2) {
       originDetail = {
-        place_id: t.waypoints[0].id || 'origin_' + t.id,
-        name: t.waypoints[0].name || 'Điểm xuất phát',
-        address: t.waypoints[0].name || '',
-        lat: t.waypoints[0].lat,
-        lng: t.waypoints[0].lng,
+        place_id: graphStops[0].place_id || graphStops[0].id || 'origin_' + t.id,
+        name: graphStops[0].name || 'Điểm xuất phát',
+        address: graphStops[0].name || '',
+        lat: graphStops[0].lat,
+        lng: graphStops[0].lng,
       };
       destDetail = {
-        place_id: t.waypoints[t.waypoints.length - 1].id || 'dest_' + t.id,
-        name: t.waypoints[t.waypoints.length - 1].name || 'Điểm đến',
-        address: t.waypoints[t.waypoints.length - 1].name || '',
-        lat: t.waypoints[t.waypoints.length - 1].lat,
-        lng: t.waypoints[t.waypoints.length - 1].lng,
+        place_id:
+          graphStops[graphStops.length - 1].place_id ||
+          graphStops[graphStops.length - 1].id ||
+          'dest_' + t.id,
+        name: graphStops[graphStops.length - 1].name || 'Điểm đến',
+        address: graphStops[graphStops.length - 1].name || '',
+        lat: graphStops[graphStops.length - 1].lat,
+        lng: graphStops[graphStops.length - 1].lng,
       };
-      if (t.waypoints.length > 2) {
-        stopWaypoints = t.waypoints.slice(1, -1).map((w: any, idx: number) => ({
-          place_id: w.id || `stop_${idx}`,
+      if (graphStops.length > 2) {
+        stopWaypoints = graphStops.slice(1, -1).map((w: any, idx: number) => ({
+          place_id: w.place_id || w.id || `stop_${idx}`,
           name: w.name || `Trạm dừng ${idx + 1}`,
           address: w.name || '',
           lat: w.lat,
           lng: w.lng,
-          stayMinutes: 15,
+          stayMinutes: w.stayMinutes || 15,
         }));
       }
     } else {
@@ -291,14 +323,6 @@ const CreateTripScreen = () => {
     return `${pad(d.getHours())}:${pad(d.getMinutes())} — ${dayName}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
   };
 
-  const DURATION_OPTIONS = [
-    { days: 1, label: '1 ngày', sub: 'Đi về trong ngày' },
-    { days: 2, label: '2N1Đ', sub: '2 ngày 1 đêm' },
-    { days: 3, label: '3N2Đ', sub: '3 ngày 2 đêm' },
-    { days: 4, label: '4N3Đ', sub: '4 ngày 3 đêm' },
-    { days: 5, label: '5N4Đ', sub: '5 ngày 4 đêm' },
-  ];
-
   // Step 2 state (Mời bạn bè)
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
   const [searchFriend, setSearchFriend] = useState('');
@@ -313,53 +337,6 @@ const CreateTripScreen = () => {
   const currentTripId = useTripStore((s: any) => s.currentTripId);
   const createTrip = useTripStore((s: any) => s.createTrip);
   const wizardIdempotencyKeyRef = React.useRef(generateUUID());
-
-  // Preview route via planning API (v1/planning/review / preview)
-  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
-  const [previewSummary, setPreviewSummary] = useState<RoutePreviewSummary | null>(null);
-  const [showPreviewModal, setShowPreviewModal] = useState(false);
-
-  const handlePreviewTripRoute = async (customRoute: any) => {
-    const origin = customRoute.origin || customRoute.waypoints?.[0];
-    const destination = customRoute.destination || customRoute.waypoints?.[customRoute.waypoints?.length - 1];
-    const waypoints = [
-      ...(origin ? [origin] : []),
-      ...(customRoute.stops || []),
-      ...(destination ? [destination] : []),
-    ];
-
-    if (waypoints.length < 2) {
-      Alert.alert('Chưa đủ điểm', 'Lộ trình cần ít nhất 2 điểm để xem trước đường đi.');
-      return;
-    }
-
-    setIsPreviewLoading(true);
-    try {
-      const summary = await planningService.previewRouteFromWaypoints(waypoints);
-      setPreviewSummary(summary);
-      setShowPreviewModal(true);
-    } catch {
-      // Fallback hiển thị dữ liệu sẵn có từ customRoute
-      setPreviewSummary({
-        locations: waypoints.map((w, idx) => ({
-          locationId: String(idx),
-          name: w.name,
-          lat: w.lat,
-          lng: w.lng,
-        })),
-        legs: customRoute.legs || [],
-        totalDistanceM: customRoute.distanceM || 0,
-        totalDurationS: customRoute.totalDurationS || customRoute.travelDurationS || 0,
-        distanceFormatted: customRoute.distance || '0 km',
-        durationFormatted: customRoute.duration || '0 phút',
-        polylineCoords: customRoute.polylineCoords || [],
-        raw: {} as any,
-      });
-      setShowPreviewModal(true);
-    } finally {
-      setIsPreviewLoading(false);
-    }
-  };
 
   const loadFriends = async () => {
     setLoadingFriends(true);
@@ -424,8 +401,8 @@ const CreateTripScreen = () => {
 
       const durationNote = stayNights > 0 ? `${stayDays} ngày ${stayNights} đêm` : `${stayDays} ngày`;
       const finalNote = note.trim()
-        ? `${note.trim()}\n(Thời gian ở lại: ${durationNote})`
-        : `Thời gian ở lại: ${durationNote}`;
+        ? `${note.trim()}\n(Thời gian ở lại điểm đến: ${durationNote})`
+        : `Thời gian ở lại điểm đến: ${durationNote}`;
 
       const payload = {
         idempotencyKey: wizardIdempotencyKeyRef.current,
@@ -437,7 +414,7 @@ const CreateTripScreen = () => {
         durationDays: stayDays,
         vehicle: vehicle as any,
         tripType,
-        maxMembers: parseInt(maxMembers) || 15,
+        maxMembers: tripType === 'gold' ? 50 : tripType === 'silver' ? 30 : 15,
         isPublic,
         note: finalNote,
         invitedUserIds: selectedFriends,
@@ -452,19 +429,36 @@ const CreateTripScreen = () => {
           const wpsToSave: any[] = Array.isArray(selectedRoute.waypoints) && selectedRoute.waypoints.length >= 2
             ? selectedRoute.waypoints
             : (selectedRoute.origin && selectedRoute.destination
-                ? [selectedRoute.origin, ...(selectedRoute.stops || []), selectedRoute.destination]
-                : []);
+              ? [selectedRoute.origin, ...(selectedRoute.stops || []), selectedRoute.destination]
+              : []);
 
           if (wpsToSave.length >= 2) {
             const destIds: string[] = [];
             for (const wp of wpsToSave) {
-              const placeId = wp.place_id || wp.id || `loc_${wp.lat}_${wp.lng}`;
-              const loc = await planningService.ensureLocation(placeId);
-              const forked = await planningService.forkLocation(loc.locationId, {
-                name: wp.name || 'Điểm dừng',
-                stayOverTime: wp.stayMinutes || 0,
-              });
-              destIds.push(forked.destinationId);
+              let placeId = String(wp.place_id || wp.id || '').trim();
+              const isSynthetic =
+                !placeId ||
+                placeId.startsWith('origin_') ||
+                placeId.startsWith('dest_') ||
+                placeId.startsWith('stop_') ||
+                placeId.startsWith('loc_') ||
+                placeId.startsWith('pin_') ||
+                placeId === 'ben_thanh' ||
+                placeId === 'uit_hcm';
+              if (isSynthetic && wp.name) {
+                const preds = await goongMapService.searchPlaces(wp.name);
+                if (preds.length > 0) {
+                  placeId = preds[0].place_id;
+                }
+              }
+              if (placeId) {
+                const loc = await planningService.ensureLocation(placeId);
+                const forked = await planningService.forkLocation(loc.locationId, {
+                  name: wp.name || 'Điểm dừng',
+                  stayOverTime: wp.stayMinutes || 0,
+                });
+                destIds.push(forked.destinationId);
+              }
             }
             if (destIds.length >= 2) {
               await tripService.setTripGraph(trip.id, [destIds], [false]);
@@ -472,10 +466,16 @@ const CreateTripScreen = () => {
             }
           }
           if (Array.isArray(selectedRoute.polylineCoords) && selectedRoute.polylineCoords.length >= 2) {
-            runtimeTripRouteCache.set(trip.id, selectedRoute.polylineCoords);
+            runtimeTripRouteCache.set(trip.id, {
+              origin: selectedRoute.origin,
+              destination: selectedRoute.destination,
+              waypoints: wpsToSave,
+              polylineCoords: selectedRoute.polylineCoords,
+              legs: selectedRoute.legs || [],
+            });
           }
-        } catch (graphSaveErr) {
-          console.warn('[CreateTripScreen] Warning saving initial main branch to backend DB:', graphSaveErr);
+        } catch {
+          // Tiếp tục hoàn tất tạo chuyến đi ngay cả khi graph phụ lưu chậm
         }
       }
 
@@ -514,7 +514,7 @@ const CreateTripScreen = () => {
       return (
         <View style={styles.customRouteContainer}>
           <View style={styles.customRouteBadge}>
-            <Text style={styles.customRouteBadgeText}>LỘ TRÌNH VỪA TẠO TỪ BẢN ĐỒ</Text>
+            <Text style={styles.customRouteBadgeText}>Lộ trình vừa tạo từ bản đồ</Text>
           </View>
           <Text style={styles.stepHeading}>{cr.name}</Text>
           <Text style={styles.stepSub}>Chi tiết cung đường bạn vừa thiết lập</Text>
@@ -522,7 +522,7 @@ const CreateTripScreen = () => {
           {/* Metric Strip (như bước 3 cũ trên bản đồ) */}
           <View style={styles.metricStrip}>
             <View style={styles.metricItem}>
-              <Ionicons name="bicycle" size={18} color={C.primary} />
+              <MaterialCommunityIcons name="map-marker-distance" size={18} color={C.primary} />
               <Text style={styles.metricVal}>{cr.distance}</Text>
               <Text style={styles.metricLbl}>Quãng đường</Text>
             </View>
@@ -597,10 +597,19 @@ const CreateTripScreen = () => {
           <View style={styles.routeActionRow}>
             <TouchableOpacity
               style={styles.editRouteBtn}
-              onPress={() => navigation.navigate('CreateRoute')}
+              onPress={() =>
+                navigation.navigate('CreateRoute', {
+                  initialOrigin: cr.origin || cr.waypoints?.[0],
+                  initialDestination: cr.destination || cr.waypoints?.[cr.waypoints.length - 1],
+                  initialStops: cr.stops || [],
+                  initialTripName: tripName || cr.name,
+                })
+              }
             >
               <Feather name="edit-2" size={15} color={C.primary} />
-              <Text style={styles.editRouteBtnText}>Sửa trên bản đồ</Text>
+              <Text style={styles.editRouteBtnText} numberOfLines={1} allowFontScaling={false}>
+                Sửa trên bản đồ
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -608,7 +617,9 @@ const CreateTripScreen = () => {
               onPress={() => setSelectedRoute(null)}
             >
               <Ionicons name="swap-horizontal" size={16} color={C.sub} />
-              <Text style={styles.changeRouteBtnText}>Đổi lộ trình khác</Text>
+              <Text style={styles.changeRouteBtnText} numberOfLines={1} allowFontScaling={false}>
+                Đổi lộ trình khác
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -685,7 +696,7 @@ const CreateTripScreen = () => {
                 style={styles.seeMoreBtn}
                 onPress={() => setShowAllTripsModal(true)}
               >
-                <Text style={styles.seeMoreBtnText}>
+                <Text style={styles.seeMoreBtnText} numberOfLines={1} allowFontScaling={false}>
                   Xem thêm ({trips.length - 3} lộ trình khác)
                 </Text>
                 <Ionicons name="chevron-forward" size={15} color={C.primary} />
@@ -699,7 +710,9 @@ const CreateTripScreen = () => {
           onPress={() => navigation.navigate('CreateRoute')}
         >
           <Feather name="plus" size={18} color={C.primary} />
-          <Text style={styles.createRouteBtnText}>Tạo lộ trình mới trên bản đồ</Text>
+          <Text style={styles.createRouteBtnText} numberOfLines={1} allowFontScaling={false}>
+            Tạo lộ trình mới trên bản đồ
+          </Text>
         </TouchableOpacity>
       </>
     );
@@ -736,7 +749,7 @@ const CreateTripScreen = () => {
                   <MaterialCommunityIcons name="map-marker-distance" size={18} color={C.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.routeSummaryBadge}>LỘ TRÌNH ĐÃ CHỌN</Text>
+                  <Text style={styles.routeSummaryBadge}>Lộ trình đã chọn</Text>
                   <Text style={styles.routeSummaryName} numberOfLines={2}>
                     {selectedRoute.name}
                   </Text>
@@ -835,7 +848,7 @@ const CreateTripScreen = () => {
 
         {/* Thời gian ở lại: Cho phép nhập số ngày và số đêm */}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginBottom: 8 }}>
-          <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0 }]}>Thời gian ở lại</Text>
+          <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0 }]}>Thời gian ở lại điểm đến</Text>
           <Text style={{ fontSize: 13, color: C.primary, fontWeight: '700' }}>
             {stayDays} ngày {stayNights > 0 ? `${stayNights} đêm` : ''}
           </Text>
@@ -975,20 +988,6 @@ const CreateTripScreen = () => {
             thumbColor="#FFFFFF"
           />
         </View>
-
-        {/* Yêu cầu phê duyệt */}
-        <View style={[styles.switchRow, { marginTop: 16 }]}>
-          <View style={{ flex: 1, paddingRight: 16 }}>
-            <Text style={styles.switchLabel}>Yêu cầu phê duyệt</Text>
-            <Text style={styles.switchDesc}>Thành viên mới tham gia vào nhóm phải thông qua sự phê duyệt của trưởng nhóm</Text>
-          </View>
-          <Switch
-            value={isRequireApproval}
-            onValueChange={setIsRequireApproval}
-            trackColor={{ false: C.border, true: C.primary }}
-            thumbColor="#FFFFFF"
-          />
-        </View>
       </>
     );
   };
@@ -1005,8 +1004,7 @@ const CreateTripScreen = () => {
       <>
         <Text style={styles.stepHeading}>Mời bạn bè</Text>
         <Text style={styles.stepSub}>
-          Chọn bạn từ danh sách bạn bè để cùng tham gia chuyến đi.
-          {'\n'}Hệ thống yêu cầu chuyến đi cần có ít nhất 1 bạn bè tham gia.
+          Yêu cầu thêm ít nhất 1 người bạn từ danh sách bạn bè để tạo chuyến đi.
         </Text>
 
         {/* Thanh tìm kiếm */}
@@ -1142,13 +1140,18 @@ const CreateTripScreen = () => {
         {/* Invite code */}
         <View style={styles.inviteCard}>
           <Text style={styles.inviteCardLabel}>MÃ MỜI</Text>
-          <Text style={styles.inviteCode}>{createdInviteCode || 'R2D-7F3K9'}</Text>
+          <Text style={styles.inviteCode} selectable>{createdInviteCode || 'R2D-7F3K9'}</Text>
           <TouchableOpacity
             style={styles.copyBtn}
-            onPress={() => Alert.alert('Đã sao chép!', `Mã ${createdInviteCode} đã được sao chép.`)}
+            onPress={() => {
+              Share.share({
+                message: createdInviteCode,
+                title: 'Mã mời chuyến đi Road2D',
+              }).catch(() => {});
+            }}
           >
             <Feather name="copy" size={16} color={C.primary} />
-            <Text style={styles.copyBtnText}>Sao chép mã</Text>
+            <Text style={styles.copyBtnText}>Sao chép & Chia sẻ mã</Text>
           </TouchableOpacity>
         </View>
 
@@ -1156,7 +1159,11 @@ const CreateTripScreen = () => {
         <View style={styles.shareRow}>
           <TouchableOpacity
             style={styles.shareBtn}
-            onPress={() => Alert.alert('Chia sẻ link', `https://road2d.app/join/${createdInviteCode}`)}
+            onPress={() => {
+              Share.share({
+                message: `Tham gia chuyến đi "${tripName || selectedRoute?.name}" cùng mình trên Road2D!\nMã mời: ${createdInviteCode}\nLink: road2d://join/${createdInviteCode}`,
+              }).catch(() => {});
+            }}
           >
             <Feather name="share-2" size={18} color="#FFF" />
             <Text style={styles.shareBtnText}>Chia sẻ link</Text>
@@ -1262,11 +1269,14 @@ const CreateTripScreen = () => {
               <TouchableOpacity
                 style={styles.qrModalCopyBtn}
                 onPress={() => {
-                  Alert.alert('Đã sao chép!', `Mã mời ${createdInviteCode} đã được sao chép.`);
+                  Share.share({
+                    message: createdInviteCode,
+                    title: 'Mã mời chuyến đi Road2D',
+                  }).catch(() => {});
                 }}
               >
                 <Feather name="copy" size={16} color="#FFF" style={{ marginRight: 6 }} />
-                <Text style={styles.qrModalCopyBtnText}>Sao chép mã mời</Text>
+                <Text style={styles.qrModalCopyBtnText}>Sao chép & Chia sẻ mã mời</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1281,24 +1291,22 @@ const CreateTripScreen = () => {
   const getCtaLabel = () => {
     if (step === 0) return selectedRoute ? 'Tiếp tục' : 'Chọn lộ trình để tiếp tục';
     if (step === 1) return 'Tiếp tục';
-    if (step === 2) return `Tạo chuyến đi`;
+    if (step === 2) return 'Tạo chuyến đi';
     return 'Về trang chủ';
   };
 
   const handleCta = () => {
     if (step === 0 && !selectedRoute) return;
     if (step === 1 && !tripName.trim()) {
-      Alert.alert('Thiếu tên', 'Vui lòng nhập tên chuyến đi.');
+      setAlertModal({
+        visible: true,
+        type: 'notice',
+        title: 'Thiếu tên chuyến đi',
+        message: 'Vui lòng nhập tên chuyến đi để tiếp tục.',
+      });
       return;
     }
     if (step === 2) {
-      if (selectedFriends.length === 0) {
-        Alert.alert(
-          'Chưa chọn bạn bè',
-          'Theo quy định hệ thống, chuyến đi cần có ít nhất 1 bạn bè cùng tham gia. Vui lòng chọn ít nhất 1 bạn từ danh sách.'
-        );
-        return;
-      }
       if (!isCreating) handleCreate();
       return;
     }
@@ -1351,15 +1359,14 @@ const CreateTripScreen = () => {
           {isCreating ? (
             <ActivityIndicator color="#FFF" />
           ) : (
-            <>
-              {step === 3
-                ? <Ionicons name="home-outline" size={18} color="#FFF" style={{ marginRight: 6 }} />
-                : step === 2
-                  ? <Ionicons name="paper-plane-outline" size={18} color="#FFF" style={{ marginRight: 6 }} />
-                  : null
-              }
-              <Text style={styles.ctaBtnText}>{getCtaLabel()}</Text>
-            </>
+            <Text
+              style={styles.ctaBtnText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+            >
+              {getCtaLabel()}
+            </Text>
           )}
         </TouchableOpacity>
       </View>
@@ -1713,7 +1720,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12, paddingHorizontal: 6,
   },
   tripTypeBtnActive: { backgroundColor: C.primary, borderColor: C.primary },
-  tripTypeIcon: { fontSize: 22, marginBottom: 4 },
   tripTypeLabel: { fontSize: 13, fontWeight: '700', color: C.text, marginBottom: 2 },
   tripTypeLabelActive: { color: '#FFF' },
   tripTypeDesc: { fontSize: 10, color: C.sub, textAlign: 'center' },
@@ -2038,7 +2044,9 @@ const styles = StyleSheet.create({
   },
   ctaBtn: {
     backgroundColor: C.primary,
-    height: 54,
+    minHeight: 52,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderRadius: 16,
     justifyContent: 'center',
     alignItems: 'center',
@@ -2056,8 +2064,10 @@ const styles = StyleSheet.create({
   },
   ctaBtnText: {
     color: '#FFFFFF',
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
+    textAlign: 'center',
+    includeFontPadding: false,
   },
 
   // ── Step 0: Custom Route Detail & Timeline ──
@@ -2110,24 +2120,6 @@ const styles = StyleSheet.create({
     width: 1,
     height: 30,
     backgroundColor: C.border,
-  },
-  timeNoteCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    backgroundColor: '#FDF0E6',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E8D0BC',
-    marginBottom: 16,
-  },
-  timeNoteText: {
-    flex: 1,
-    fontSize: 12,
-    color: C.primaryDark,
-    lineHeight: 18,
-    fontWeight: '500',
   },
   timelineSectionTitle: {
     fontSize: 12,
@@ -2421,208 +2413,6 @@ const styles = StyleSheet.create({
   customAlertBtnText: {
     color: '#FFF',
     fontSize: 15.5,
-    fontWeight: '700',
-  },
-  // Nút Xem trước đường đi trong Step 1
-  previewTripRouteBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: C.primary,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    shadowColor: C.primary,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  previewTripRouteBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  // Preview Modal styles in CreateTripScreen
-  previewModalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  previewModalCard: {
-    width: '100%',
-    maxWidth: 380,
-    backgroundColor: C.bg,
-    borderRadius: 20,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.2,
-    shadowRadius: 16,
-    elevation: 8,
-  },
-  previewModalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
-  previewModalHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-    marginRight: 8,
-  },
-  previewModalIconCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#F5ECE3',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  previewModalTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: C.heading,
-  },
-  previewModalSub: {
-    fontSize: 12,
-    color: C.sub,
-    marginTop: 1,
-  },
-  previewModalCloseBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#EAE1D7',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  previewMetricsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: C.card,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: C.border,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    marginBottom: 16,
-  },
-  previewMetricItem: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  previewMetricVal: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: C.heading,
-    marginTop: 4,
-  },
-  previewMetricLbl: {
-    fontSize: 11,
-    color: C.sub,
-    marginTop: 2,
-  },
-  previewMetricDivider: {
-    width: 1,
-    height: 32,
-    backgroundColor: C.border,
-  },
-  previewWaypointsList: {
-    backgroundColor: C.card,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: C.border,
-    padding: 14,
-    marginBottom: 18,
-  },
-  previewWpRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  previewWpDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    flexShrink: 0,
-  },
-  previewWpLine: {
-    width: 2,
-    height: 18,
-    backgroundColor: '#E5DCD3',
-    marginLeft: 4,
-    marginVertical: 4,
-  },
-  previewWpRole: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: C.success,
-    letterSpacing: 0.5,
-    marginBottom: 2,
-  },
-  previewWpName: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: C.heading,
-  },
-  previewClosePrimaryBtn: {
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: C.primary,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 3,
-  },
-  previewClosePrimaryBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#FFF',
-  },
-  durationRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 16,
-  },
-  durationBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 4,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: C.border,
-    backgroundColor: '#FFF',
-    alignItems: 'center',
-  },
-  durationBtnActive: {
-    backgroundColor: '#FAF5EE',
-    borderColor: C.primary,
-  },
-  durationBtnTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: C.heading,
-  },
-  durationBtnTitleActive: {
-    color: C.primary,
-  },
-  durationBtnSub: {
-    fontSize: 9.5,
-    color: C.sub,
-    marginTop: 2,
-  },
-  durationBtnSubActive: {
-    color: C.primary,
     fontWeight: '700',
   },
   stayCustomInputRow: {

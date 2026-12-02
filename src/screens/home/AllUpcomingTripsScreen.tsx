@@ -69,9 +69,12 @@ const AllUpcomingTripsScreen = () => {
     setRefreshing(false);
   }, [fetchTrips]);
 
-  const filteredTrips = trips.filter((t) =>
-    t.name?.toLowerCase().includes(search.trim().toLowerCase())
-  );
+  const filteredTrips = trips.filter((t) => {
+    const status = String(t.status || '').toUpperCase();
+    const isUpcomingOrActive = status !== 'COMPLETED' && status !== 'CANCELLED';
+    const matchesSearch = t.name?.toLowerCase().includes(search.trim().toLowerCase());
+    return isUpcomingOrActive && matchesSearch;
+  });
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -216,7 +219,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: C.bg,
-    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   header: {
     flexDirection: 'row',

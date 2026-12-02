@@ -41,10 +41,11 @@ export interface FriendRequestItem {
   userId: string;
   username: string;
   status: 'pending' | 'active' | 'rejected';
+  avatar?: string;
 }
 
 export interface FriendRequestListResponse {
-  count: number;
+  count?: number;
   requests: FriendRequestItem[];
 }
 
@@ -56,6 +57,10 @@ const MOCK_FRIENDS_DATA: FriendItem[] = [
   { userId: 'f1000000-0000-0000-0000-000000000003', username: 'minh.trang' },
   { userId: 'f1000000-0000-0000-0000-000000000004', username: 'hoai.nam' },
 ];
+
+function buildAvatarFallback(username?: string): string {
+  return `https://ui-avatars.com/api/?name=${encodeURIComponent(username || 'User')}&background=CD8554&color=fff`;
+}
 
 // ─── Service ─────────────────────────────────────────────────────────────────
 
@@ -70,30 +75,63 @@ const friendService = {
       const filtered = query
         ? MOCK_FRIENDS_DATA.filter((f) => f.username.toLowerCase().includes(query.toLowerCase()))
         : MOCK_FRIENDS_DATA;
-      return { count: filtered.length, friends: filtered };
+      return {
+        count: filtered.length,
+        friends: filtered.map((f) => ({ ...f, avatar: f.avatar || buildAvatarFallback(f.username) })),
+      };
     }
-    const params = query ? { q: query.trim() } : {};
-    const res = await apiClient.get<FriendListResponse>('/friends', { params });
-    return res.data;
+    const params = query && query.trim() ? { q: query.trim() } : {};
+    const res = await apiClient.get<any>('/friends', { params });
+    const rawFriends: FriendItem[] = Array.isArray(res.data?.friends)
+      ? res.data.friends
+      : Array.isArray(res.data)
+        ? res.data
+        : [];
+    const friends = rawFriends.map((f) => ({
+      ...f,
+      avatar: f.avatar || buildAvatarFallback(f.username),
+    }));
+    return {
+      count: res.data?.count ?? friends.length,
+      friends,
+    };
   },
 
   /**
-   * Tìm kiếm người dùng theo username hoặc số điện thoại.
+   * Tìm kiếm người dùng theo username.
    * GET /v1/friends/search?q=...
    */
   searchUsers: async (query: string): Promise<FriendSearchResponse> => {
+    if (!query || !query.trim()) {
+      return { users: [] };
+    }
     if (USE_MOCK) {
       await delay(400);
       return {
         users: [
-          { userId: 'u1', username: query, relation: 'none' },
+          {
+            userId: 'u1',
+            username: query.trim(),
+            relation: 'none',
+            avatar: buildAvatarFallback(query.trim()),
+          },
         ],
       };
     }
-    const res = await apiClient.get<FriendSearchResponse>('/friends/search', {
+    const res = await apiClient.get<any>('/friends/search', {
       params: { q: query.trim() },
     });
-    return res.data;
+    const rawUsers: FriendSearchHit[] = Array.isArray(res.data?.users)
+      ? res.data.users
+      : Array.isArray(res.data)
+        ? res.data
+        : [];
+    return {
+      users: rawUsers.map((u) => ({
+        ...u,
+        avatar: u.avatar || buildAvatarFallback(u.username),
+      })),
+    };
   },
 
   /**
@@ -105,10 +143,22 @@ const friendService = {
       await delay(300);
       return { count: 0, requests: [] };
     }
-    const res = await apiClient.get<FriendRequestListResponse>('/friends/requests', {
+    const res = await apiClient.get<any>('/friends/requests', {
       params: { box },
     });
-    return res.data;
+    const rawReqs: FriendRequestItem[] = Array.isArray(res.data?.requests)
+      ? res.data.requests
+      : Array.isArray(res.data)
+        ? res.data
+        : [];
+    const requests = rawReqs.map((r) => ({
+      ...r,
+      avatar: r.avatar || buildAvatarFallback(r.username),
+    }));
+    return {
+      count: requests.length,
+      requests,
+    };
   },
 
   /**

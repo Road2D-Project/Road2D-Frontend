@@ -67,9 +67,6 @@ const BRAND = {
   waterLine: '#574130',       // Viền bờ sông hồ nâu sáng tinh tế
   landcover: '#241910',       // Nền đất tự nhiên
   parkFill: '#2B2016',        // Công viên, rừng cây nâu rêu trầm
-  roadMinor: '#352417',       // Đường ngõ hẻm / đường nhỏ
-  roadMajor: '#4A3322',       // Đường chính nội đô
-  roadPrimary: '#6A462B',     // Trục đường lớn / quốc lộ
   textColor: '#E5D1C0',       // Tên đường, địa danh kem be sáng dễ đọc
 };
 
@@ -106,19 +103,19 @@ function buildMapHTML({
   const waypointsJS = waypoints.map((wp, i) => {
     const isFirst = wp.type === 'start' || i === 0;
     const isLast = wp.type === 'end' || (i === waypoints.length - 1 && waypoints.length > 1);
-    
+
     // Tag nhãn phía trên marker
     const tagText = wp.label ?? (isFirst ? 'Điểm xuất phát' : isLast ? 'Điểm đến' : `Trạm ${i}`);
-    
+
     // Tone màu chuẩn Road2D: Xuất phát (#2E7D32 / #CD8554), Đích đến (#C62828 / #5C3A21), Trạm (#8D6E63)
     const pinColor = isFirst ? '#CD8554' : isLast ? '#5C3A21' : '#8D6E63';
-    
+
     // Icon SVG bên trong pin (thay thế cho chữ A, B cũ)
     const iconSVG = isFirst
       ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle></svg>'
       : isLast
-      ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>'
-      : `<span style="color:#FFF;font-size:11px;font-weight:700;">${i}</span>`;
+        ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>'
+        : `<span style="color:#FFF;font-size:11px;font-weight:700;">${i}</span>`;
 
     return `
       (function() {
@@ -157,6 +154,7 @@ function buildMapHTML({
     lngLat: [m.lng, m.lat],
     role: m.role ?? 'member',
     status: m.status ?? 'normal',
+    hasSOS: !!m.hasSOS,
   })));
 
   const membersJS = `
@@ -449,20 +447,20 @@ function buildMapHTML({
         if (rCoords.length > 0) bounds.extend(rCoords[rCoords.length - 1]);
       ` : ''}
       ${branchRoutes.map((b) => {
-        if (!b.coords || b.coords.length < 2) return '';
-        const step = Math.max(1, Math.floor(b.coords.length / 5));
-        const samplePts = [];
-        for (let si = 0; si < b.coords.length; si += step) {
-          samplePts.push(b.coords[si]);
-        }
-        samplePts.push(b.coords[b.coords.length - 1]);
-        return `
+    if (!b.coords || b.coords.length < 2) return '';
+    const step = Math.max(1, Math.floor(b.coords.length / 5));
+    const samplePts = [];
+    for (let si = 0; si < b.coords.length; si += step) {
+      samplePts.push(b.coords[si]);
+    }
+    samplePts.push(b.coords[b.coords.length - 1]);
+    return `
           (function() {
             var bSample = ${JSON.stringify(samplePts)};
             bSample.forEach(function(pt) { bounds.extend(pt); });
           })();
         `;
-      }).join('\n')}
+  }).join('\n')}
       map.fitBounds(bounds, { padding: 60, maxZoom: 14 });
     } catch(e) {}
   ` : (waypoints.length === 1 ? `
@@ -632,11 +630,11 @@ function buildMapHTML({
   map.on('load', function() {
     // 1. Tuyến đường đa nhánh (Vẽ bên dưới tuyến chính để không đè lên lộ trình chính của chuyến đi)
     ${branchRoutes.map((branch, idx) => {
-      if (!branch.coords || branch.coords.length < 2) return '';
-      const bGeoJSON = JSON.stringify(branch.coords);
-      const bColor = branch.color || '#2196F3';
-      const bId = `branch-${(branch.id || String(idx)).replace(/[^a-zA-Z0-9]/g, '_')}`;
-      return `
+    if (!branch.coords || branch.coords.length < 2) return '';
+    const bGeoJSON = JSON.stringify(branch.coords);
+    const bColor = branch.color || '#2196F3';
+    const bId = `branch-${(branch.id || String(idx)).replace(/[^a-zA-Z0-9]/g, '_')}`;
+    return `
         try {
           map.addSource('${bId}', {
             type: 'geojson',
@@ -674,7 +672,7 @@ function buildMapHTML({
           });
         } catch(e) {}
       `;
-    }).join('\n')}
+  }).join('\n')}
 
     // 2. Tuyến đường phụ (Tìm kiếm / xem trước phụ)
     ${hasSecondaryRoute ? `

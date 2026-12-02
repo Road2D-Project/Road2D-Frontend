@@ -17,7 +17,11 @@ import {
   Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
+import * as ImagePicker from 'expo-image-picker';
+import type { CommunityScreenNavigationProp } from '../../types/navigation';
 import { colors } from '../../theme/colors';
+import { useAuthStore } from '../../store/useAuthStore';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -391,7 +395,7 @@ const ShareToChatModal = ({
 }) => {
   const [sentTo, setSentTo] = useState<Set<string>>(new Set());
 
-  const handleSend = (chatId: string, chatName: string) => {
+  const handleSend = (chatId: string) => {
     setSentTo((prev) => new Set([...prev, chatId]));
     // Giả lập gửi — thực tế sẽ gọi API
     setTimeout(() => {
@@ -447,7 +451,7 @@ const ShareToChatModal = ({
                   <Text style={styles.chatGroupName}>{chat.name}</Text>
                   <TouchableOpacity
                     style={[styles.sendBtn, isSent && styles.sendBtnSent]}
-                    onPress={() => handleSend(chat.id, chat.name)}
+                    onPress={() => handleSend(chat.id)}
                   >
                     <Text style={styles.sendBtnText}>{isSent ? 'Đã gửi' : 'Gửi'}</Text>
                   </TouchableOpacity>
@@ -479,6 +483,11 @@ const ShareToChatModal = ({
 // ─── Main Screen ───────────────────────────────────────────────────────────────
 
 const CommunityScreen = () => {
+  const navigation = useNavigation<CommunityScreenNavigationProp>();
+  const currentUser = useAuthStore((s) => s.user);
+
+  const [moments, setMoments] = useState<MomentPost[]>(MOMENTS);
+  const [hiddenPostIds, setHiddenPostIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<'Feed' | 'GhepDoan'>('Feed');
   const [ghepDoanFilter, setGhepDoanFilter] = useState('Tất cả');
   const [interested, setInterested] = useState<Record<string, boolean>>({});
@@ -500,7 +509,55 @@ const CommunityScreen = () => {
 
   // Create post modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [draftImages, setDraftImages] = useState<string[]>([]);
   const [draft, setDraft] = useState({ caption: '', location: '', route: '', distance: '', duration: '' });
+
+  const handlePickDraftImages = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        quality: 0.85,
+      });
+      if (!result.canceled && result.assets?.length) {
+        const uris = result.assets.map((a) => a.uri).slice(0, 9);
+        setDraftImages((prev) => [...prev, ...uris].slice(0, 9));
+      }
+    } catch {
+      Alert.alert('Thông báo', 'Không thể mở thư viện ảnh.');
+    }
+  };
+
+  const handlePublishMoment = () => {
+    if (!draft.caption.trim()) return;
+    const newId = 'post_' + Date.now();
+    const newPost: MomentPost = {
+      id: newId,
+      author: currentUser?.nickname || currentUser?.name || currentUser?.username || 'Bạn',
+      avatar:
+        currentUser?.avatar ||
+        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80',
+      time: 'Vừa xong',
+      caption: draft.caption.trim(),
+      location: draft.location.trim() || 'Việt Nam',
+      route: draft.route.trim() || 'Cung đường tự do',
+      distance: draft.distance.trim() || '120 km',
+      duration: draft.duration.trim() || '1 ngày',
+      images:
+        draftImages.length > 0
+          ? draftImages
+          : ['https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=600'],
+      likes: 0,
+      rating: 5.0,
+      ratingCount: 1,
+      comments: [],
+    };
+    setMoments((prev) => [newPost, ...prev]);
+    setLocalComments((prev) => ({ ...prev, [newId]: [] }));
+    setShowCreateModal(false);
+    setDraftImages([]);
+    setDraft({ caption: '', location: '', route: '', distance: '', duration: '' });
+  };
 
   const toggleLike = (id: string) => setLikedPosts((p) => ({ ...p, [id]: !p[id] }));
   const toggleInterest = (id: string) => setInterested((p) => ({ ...p, [id]: !p[id] }));
@@ -546,7 +603,9 @@ const CommunityScreen = () => {
     {
       icon: 'eye-off-outline',
       label: 'Ẩn bài này',
-      onPress: () => Alert.alert('Ẩn bài', 'Bạn sẽ không thấy bài này nữa.'),
+      onPress: () => {
+        setHiddenPostIds((prev) => new Set([...prev, post.id]));
+      },
     },
     {
       icon: 'flag-outline',
@@ -567,16 +626,24 @@ const CommunityScreen = () => {
   ], []);
 
   const getActiveComments = () => commentModalPostId ? (localComments[commentModalPostId] ?? []) : [];
-  const getActivePost = () => commentModalPostId ? MOMENTS.find((p) => p.id === commentModalPostId) : null;
+  const getActivePost = () => commentModalPostId ? moments.find((p) => p.id === commentModalPostId) : null;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Cộng Đồng</Text>
-        <TouchableOpacity style={styles.createPostBtn} onPress={() => setShowCreateModal(true)}>
-          <Ionicons name="add" size={24} color="#FFFFFF" />
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <TouchableOpacity
+            style={[styles.createPostBtn, { backgroundColor: '#FAF5EE', borderWidth: 1, borderColor: colors.border }]}
+            onPress={() => navigation.navigate('Groups')}
+          >
+            <Ionicons name="people-outline" size={20} color={colors.primary} />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.createPostBtn} onPress={() => setShowCreateModal(true)}>
+            <Ionicons name="add" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Tabs */}
@@ -596,7 +663,7 @@ const CommunityScreen = () => {
 
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         {/* ════ FEED TAB ════ */}
-        {activeTab === 'Feed' && MOMENTS.map((post) => {
+        {activeTab === 'Feed' && moments.filter((p) => !hiddenPostIds.has(p.id)).map((post) => {
           const liked = !!likedPosts[post.id];
           const myRating = userRatings[post.id];
           const displayComments = localComments[post.id] ?? [];
@@ -668,7 +735,7 @@ const CommunityScreen = () => {
                 <Text style={styles.ratingValue}>{post.rating.toFixed(1)}</Text>
                 <Text style={styles.ratingCount}>({post.ratingCount} đánh giá)</Text>
                 {myRating ? (
-                  <Text style={styles.myRatingBadge}>Bạn: {myRating}★</Text>
+                  <Text style={styles.myRatingBadge}>Bạn: {myRating}/5</Text>
                 ) : (
                   <TouchableOpacity onPress={() => handleRateMoment(post.id, 5)} style={styles.rateBtn}>
                     <Text style={styles.rateBtnText}>Đánh giá</Text>
@@ -698,7 +765,7 @@ const CommunityScreen = () => {
                 >
                   <Ionicons name={myRating ? 'star' : 'star-outline'} size={19} color={myRating ? colors.primary : colors.textSecondary} />
                   <Text style={[styles.actionText, myRating ? styles.actionTextLiked : null]}>
-                    {myRating ? `${myRating}★` : 'Đánh giá'}
+                    {myRating ? `${myRating}/5` : 'Đánh giá'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -748,7 +815,19 @@ const CommunityScreen = () => {
                   <Text style={styles.gdDetailText}>Yêu cầu: {item.req}</Text>
                 </View>
                 <View style={styles.gdActions}>
-                  <TouchableOpacity style={styles.gdActionBtn}><Text style={styles.gdActionText}>Nhắn tin</Text></TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.gdActionBtn}
+                    onPress={() =>
+                      navigation.navigate('Conversation', {
+                        chatId: item.id,
+                        chatName: item.author,
+                        isDirect: true,
+                        memberCount: 2,
+                      })
+                    }
+                  >
+                    <Text style={styles.gdActionText}>Nhắn tin</Text>
+                  </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.gdActionBtn, styles.gdPrimaryBtn, interested[item.id] && styles.gdInterestedBtn]}
                     onPress={() => toggleInterest(item.id)}
@@ -853,9 +932,11 @@ const CommunityScreen = () => {
               </TouchableOpacity>
             </View>
             <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-              <TouchableOpacity style={styles.photoPlaceholder}>
+              <TouchableOpacity style={styles.photoPlaceholder} onPress={handlePickDraftImages}>
                 <Ionicons name="camera-outline" size={40} color={colors.textSecondary} />
-                <Text style={styles.photoPlaceholderText}>Thêm ảnh chuyến đi</Text>
+                <Text style={styles.photoPlaceholderText}>
+                  {draftImages.length > 0 ? `Đã chọn ${draftImages.length} ảnh (Bấm để thêm)` : 'Thêm ảnh chuyến đi'}
+                </Text>
                 <Text style={styles.photoPlaceholderSub}>Tối đa 9 ảnh</Text>
               </TouchableOpacity>
               <View style={styles.createField}>
@@ -890,7 +971,7 @@ const CommunityScreen = () => {
             <TouchableOpacity
               style={[styles.submitBtn, !draft.caption.trim() && styles.submitBtnDisabled]}
               disabled={!draft.caption.trim()}
-              onPress={() => { setShowCreateModal(false); setDraft({ caption: '', location: '', route: '', distance: '', duration: '' }); }}
+              onPress={handlePublishMoment}
             >
               <Text style={styles.submitBtnText}>Đăng khoảnh khắc</Text>
             </TouchableOpacity>
@@ -1036,15 +1117,15 @@ const styles = StyleSheet.create({
   sharePostCaption: { fontSize: 12, color: colors.textSecondary, lineHeight: 17, marginBottom: 4 },
   sharePostLocation: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   sharePostLocationText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  shareSectionLabel: { fontSize: 13, fontWeight: '700', color: colors.textSecondary, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 12 },
+  shareSectionLabel: { fontSize: 13, fontWeight: '700', color: colors.textSecondary, marginBottom: 12 },
   chatGroupRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F5F0EB', gap: 12 },
   chatGroupAvatar: { width: 44, height: 44, borderRadius: 22 },
   chatGroupName: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.textPrimary },
   sendBtn: { paddingHorizontal: 18, paddingVertical: 7, backgroundColor: colors.primary, borderRadius: 20 },
   sendBtnSent: { backgroundColor: colors.cardBg, borderWidth: 1, borderColor: colors.border },
   sendBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
-  shareExternalBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.textPrimary, height: 50, borderRadius: 16, marginTop: 16 },
-  shareExternalText: { color: colors.primary, fontWeight: 'bold', fontSize: 15 },
+  shareExternalBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, height: 50, borderRadius: 16, marginTop: 16 },
+  shareExternalText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 15 },
 
   // Create Moment Sheet
   createSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '90%', paddingHorizontal: 20, paddingBottom: Platform.OS === 'ios' ? 34 : 16 },

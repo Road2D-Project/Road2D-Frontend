@@ -1,38 +1,23 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   TextInput,
   TouchableOpacity,
   Image,
   ScrollView,
   Platform,
-  StatusBar,
+  ActivityIndicator,
 } from 'react-native';
-import MapView, { UrlTile, Marker, Polyline } from 'react-native-maps';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { ExploreMapScreenNavigationProp } from '../../types/navigation';
 import { colors } from '../../theme/colors';
-
-/**
- * Goong Maps tile URL — dùng key từ .env.local (export ra process.env khi Expo start).
- * Fallback về key cố định để dev không bị chặn.
- * Format: https://tiles.goong.io/assets/goong_map_web.json?api_key=KEY
- * Nhưng với react-native-maps UrlTile cần TileServer URL dạng XYZ:
- * https://mt0.googleapis.com/vt?x={x}&y={y}&z={z} (Google)
- * Goong dùng Mapbox-style vector tiles, không hỗ trợ trực tiếp UrlTile.
- * Thay vào đó dùng react-native-maps với provider=google hoặc default OpenStreetMap tile.
- */
-const GOONG_MAP_KEY = process.env.EXPO_PUBLIC_GOONG_MAP_KEY ?? '';
-const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-
-// Goong tile endpoint (raster tiles - fallback)
-const GOONG_RASTER_URL = `https://tiles.goong.io/assets/goong_map_web/{z}/{x}/{y}.png?api_key=${GOONG_MAP_KEY}`;
-
-// ─── Mock route data ───────────────────────────────────────────────────────────
+import { SharedGoongMap, MapWaypoint } from '../../components/map/SharedGoongMap';
+import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
+import tripService from '../../services/api/tripService';
 
 interface RouteCard {
   id: string;
@@ -44,11 +29,14 @@ interface RouteCard {
   riders: number;
   image: string;
   coords: { latitude: number; longitude: number };
+  destCoords?: { latitude: number; longitude: number };
+  destName?: string;
+  isBackendTrip?: boolean;
 }
 
-const ROUTES: RouteCard[] = [
+const CATALOG_ROUTES: RouteCard[] = [
   {
-    id: '1',
+    id: 'cat_ha_giang',
     name: 'Hà Giang Loop',
     rating: 4.8,
     reviews: 247,
@@ -56,10 +44,12 @@ const ROUTES: RouteCard[] = [
     tags: ['Khó', 'Đường núi'],
     riders: 12,
     image: 'https://images.unsplash.com/photo-1599423423926-17b5db30303a?q=80&w=300',
-    coords: { latitude: 23.1524, longitude: 104.9795 },
+    coords: { latitude: 22.8233, longitude: 104.9836 },
+    destCoords: { latitude: 23.2756, longitude: 105.3623 },
+    destName: 'Đồng Văn - Mã Pí Lèng',
   },
   {
-    id: '2',
+    id: 'cat_bau_trang',
     name: 'Bàu Trắng - Mũi Né',
     rating: 4.5,
     reviews: 120,
@@ -67,10 +57,12 @@ const ROUTES: RouteCard[] = [
     tags: ['Cảnh đẹp', 'Dễ'],
     riders: 5,
     image: 'https://images.unsplash.com/photo-1549880181-56a44cf4a9a5?q=80&w=300',
-    coords: { latitude: 11.085, longitude: 108.244 },
+    coords: { latitude: 10.9333, longitude: 108.2833 },
+    destCoords: { latitude: 11.085, longitude: 108.244 },
+    destName: 'Đồi Cát Bàu Trắng',
   },
   {
-    id: '3',
+    id: 'cat_ta_xua',
     name: 'Tà Xùa - Săn Mây',
     rating: 4.9,
     reviews: 183,
@@ -78,10 +70,12 @@ const ROUTES: RouteCard[] = [
     tags: ['Mây mù', 'Camping'],
     riders: 8,
     image: 'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=300',
-    coords: { latitude: 21.2167, longitude: 104.5667 },
+    coords: { latitude: 21.0285, longitude: 105.8542 },
+    destCoords: { latitude: 21.2167, longitude: 104.5667 },
+    destName: 'Đỉnh Tà Xùa, Sơn La',
   },
   {
-    id: '4',
+    id: 'cat_da_lat',
     name: 'Đà Lạt - Nha Trang',
     rating: 4.3,
     reviews: 95,
@@ -89,90 +83,235 @@ const ROUTES: RouteCard[] = [
     tags: ['Đèo Ngoạn Mục', 'Trung bình'],
     riders: 3,
     image: 'https://images.unsplash.com/photo-1568853118939-f9f257ceeeeb?q=80&w=300',
-    coords: { latitude: 11.6543, longitude: 108.3 },
+    coords: { latitude: 11.9404, longitude: 108.4583 },
+    destCoords: { latitude: 12.2388, longitude: 109.1967 },
+    destName: 'TP. Nha Trang',
   },
 ];
 
-// Mock polyline Hà Giang loop (simplified)
-const HA_GIANG_POLYLINE = [
-  { latitude: 22.82, longitude: 104.98 },
-  { latitude: 23.05, longitude: 105.3 },
-  { latitude: 23.28, longitude: 105.36 },
-  { latitude: 23.37, longitude: 105.13 },
-  { latitude: 23.14, longitude: 105.63 },
-  { latitude: 23.15, longitude: 105.97 },
-];
-
-const FILTERS = ['Gần tôi', 'Trending', 'Đã lưu', 'Đang có rider'];
-
-// ─── Screen ────────────────────────────────────────────────────────────────────
+const FILTERS = ['Tất cả', 'Gần tôi', 'Trending', 'Đang có rider'];
 
 const ExploreMapScreen = () => {
   const navigation = useNavigation<ExploreMapScreenNavigationProp>();
-  const [activeFilter, setActiveFilter] = useState('Gần tôi');
+  const mapRef = useRef<any>(null);
+
+  const [activeFilter, setActiveFilter] = useState('Tất cả');
+  const [routesList, setRoutesList] = useState<RouteCard[]>(CATALOG_ROUTES);
   const [selectedRoute, setSelectedRoute] = useState<RouteCard | null>(null);
 
-  // Initial region — Trung tâm Việt Nam
-  const initialRegion = {
-    latitude: 16.5,
-    longitude: 107.5,
-    latitudeDelta: 8,
-    longitudeDelta: 6,
+  // Place & Route Search
+  const [searchQuery, setSearchQuery] = useState('');
+  const [predictions, setPredictions] = useState<PlacePrediction[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [searchedPlace, setSearchedPlace] = useState<{
+    place_id: string;
+    name: string;
+    address: string;
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Load public trips from Backend (`GET /v1/trips/public`) and merge with catalog routes
+  useEffect(() => {
+    let isMounted = true;
+    tripService
+      .getPublicTrips()
+      .then((pubTrips) => {
+        if (!isMounted || !Array.isArray(pubTrips) || pubTrips.length === 0) return;
+        const mappedPublic: RouteCard[] = pubTrips.map((t, idx) => ({
+          id: t.id,
+          name: t.name,
+          rating: 4.9,
+          reviews: 18 + idx * 7,
+          km: t.distanceKm || 120,
+          tags: ['Cộng đồng', 'Công khai'],
+          riders: t.members?.length || t.currentMembers || 2,
+          image:
+            t.coverImage ||
+            'https://images.unsplash.com/photo-1558981806-ec527fa84c39?q=80&w=300',
+          coords: { latitude: 10.7725 + idx * 0.05, longitude: 106.698 + idx * 0.05 },
+          isBackendTrip: true,
+        }));
+        setRoutesList([...mappedPublic, ...CATALOG_ROUTES]);
+      })
+      .catch(() => { });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const handleSearchChange = (text: string) => {
+    setSearchQuery(text);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (!text.trim() || text.trim().length < 2) {
+      setPredictions([]);
+      return;
+    }
+    debounceRef.current = setTimeout(async () => {
+      setIsSearching(true);
+      const res = await goongMapService.searchPlaces(text.trim());
+      setPredictions(res || []);
+      setIsSearching(false);
+    }, 350);
   };
+
+  const handleSelectPrediction = async (pred: PlacePrediction) => {
+    setIsSearching(true);
+    const detail = await goongMapService.getPlaceDetail(pred.place_id);
+    setIsSearching(false);
+    setPredictions([]);
+    if (!detail) return;
+    setSearchedPlace(detail);
+    setSelectedRoute(null);
+    mapRef.current?.postMessage(
+      JSON.stringify({
+        type: 'SHOW_SEARCHED_LOCATION',
+        lat: detail.lat,
+        lng: detail.lng,
+        name: detail.name,
+      })
+    );
+  };
+
+  const handleMapLongPress = useCallback(async (coord: { lat: number; lng: number }) => {
+    const detail = await goongMapService.reverseGeocode(coord.lat, coord.lng);
+    if (!detail) return;
+    setSearchedPlace(detail);
+    setSelectedRoute(null);
+    mapRef.current?.postMessage(
+      JSON.stringify({
+        type: 'SHOW_SEARCHED_LOCATION',
+        lat: detail.lat,
+        lng: detail.lng,
+        name: detail.name,
+      })
+    );
+  }, []);
+
+  const handleNavigateFromRouteCard = (routeItem: RouteCard) => {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      routeItem.id
+    );
+    if (routeItem.isBackendTrip && isUuid) {
+      navigation.navigate('TripDetails', { tripId: routeItem.id });
+      return;
+    }
+
+    // Với cung đường mẫu trong danh mục, mở CreateRouteScreen với điểm đầu & điểm cuối của cung đường đó
+    navigation.navigate('CreateRoute', {
+      initialOrigin: {
+        place_id: `origin_${routeItem.id}`,
+        name: routeItem.name.split('-')[0]?.trim() || routeItem.name,
+        address: routeItem.name,
+        lat: routeItem.coords.latitude,
+        lng: routeItem.coords.longitude,
+      },
+      initialDestination: {
+        place_id: `dest_${routeItem.id}`,
+        name: routeItem.destName || routeItem.name,
+        address: routeItem.destName || routeItem.name,
+        lat: routeItem.destCoords?.latitude ?? routeItem.coords.latitude + 0.15,
+        lng: routeItem.destCoords?.longitude ?? routeItem.coords.longitude + 0.15,
+      },
+      initialTripName: routeItem.name,
+    });
+  };
+
+  // Lọc danh sách theo filter chip và từ khóa tìm kiếm
+  const filteredRoutes = routesList.filter((r) => {
+    if (searchQuery.trim() && predictions.length === 0 && !searchedPlace) {
+      if (!r.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
+        return false;
+      }
+    }
+    if (activeFilter === 'Trending') return r.rating >= 4.7;
+    if (activeFilter === 'Đang có rider') return r.riders >= 5;
+    if (activeFilter === 'Gần tôi') return r.km <= 200;
+    return true;
+  });
+
+  const mapWaypoints: MapWaypoint[] = filteredRoutes.map((r) => ({
+    id: r.id,
+    name: r.name,
+    label: `${r.name} (${r.km}km)`,
+    lat: r.coords.latitude,
+    lng: r.coords.longitude,
+    type: 'stop',
+  }));
 
   return (
     <View style={styles.container}>
-      {/* ── MAP VIEW ── */}
-      <MapView
+      {/* ── SHARED GOONG MAP (Vector Tiles chuẩn Road2D) ── */}
+      <SharedGoongMap
+        ref={mapRef}
         style={styles.map}
-        initialRegion={initialRegion}
-        showsUserLocation
-        showsCompass={false}
-        showsScale={false}
-      >
-        {/* Goong raster tile layer */}
-        <UrlTile
-          urlTemplate={GOONG_RASTER_URL}
-          maximumZ={19}
-          flipY={false}
-          tileSize={256}
-        />
-
-        {/* Route markers */}
-        {ROUTES.map((route) => (
-          <Marker
-            key={route.id}
-            coordinate={route.coords}
-            onPress={() => setSelectedRoute(route)}
-          >
-            <View style={styles.markerPill}>
-              <Text style={styles.markerPillText}>
-                {route.name.split(' ')[0]} {route.rating}
-              </Text>
-            </View>
-          </Marker>
-        ))}
-
-        {/* Mock Hà Giang polyline */}
-        <Polyline
-          coordinates={HA_GIANG_POLYLINE}
-          strokeColor="rgba(205, 133, 63, 0.8)"
-          strokeWidth={3}
-        />
-      </MapView>
+        initialCenter={[106.698, 15.9]}
+        initialZoom={5.5}
+        waypoints={mapWaypoints}
+        searchedMarker={searchedPlace ? { lat: searchedPlace.lat, lng: searchedPlace.lng } : null}
+        variant="default"
+        interactive={true}
+        onMapLongPress={handleMapLongPress}
+      />
 
       {/* ── SAFE AREA OVERLAY ── */}
-      <SafeAreaView style={styles.safeArea} pointerEvents="box-none">
+      <SafeAreaView style={styles.safeArea} edges={['top']} pointerEvents="box-none">
         {/* Top: Search + filters */}
         <View style={styles.topSection}>
           <View style={styles.searchBar}>
             <Ionicons name="search-outline" size={20} color="#A0938C" style={{ marginRight: 10 }} />
             <TextInput
-              placeholder="Tìm kiếm tuyến đường..."
+              placeholder="Tìm kiếm địa điểm hoặc cung đường..."
               placeholderTextColor="#A0938C"
               style={styles.searchInput}
+              value={searchQuery}
+              onChangeText={handleSearchChange}
             />
+            {isSearching ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : searchQuery.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  setSearchQuery('');
+                  setPredictions([]);
+                  setSearchedPlace(null);
+                  mapRef.current?.postMessage(JSON.stringify({ type: 'CLEAR_SEARCHED_LOCATION' }));
+                }}
+              >
+                <Ionicons name="close-circle" size={18} color="#A0938C" />
+              </TouchableOpacity>
+            ) : null}
           </View>
+
+          {predictions.length > 0 && (
+            <View style={styles.predDropdown}>
+              <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled">
+                {predictions.map((p) => (
+                  <TouchableOpacity
+                    key={p.place_id}
+                    style={styles.predItem}
+                    onPress={() => handleSelectPrediction(p)}
+                  >
+                    <Ionicons
+                      name="location-outline"
+                      size={16}
+                      color={colors.primary}
+                      style={{ marginRight: 8 }}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.predTitle} numberOfLines={1}>
+                        {p.structured_formatting?.main_text || p.description}
+                      </Text>
+                      <Text style={styles.predSub} numberOfLines={1}>
+                        {p.structured_formatting?.secondary_text || p.description}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+          )}
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
             {FILTERS.map((filter) => (
@@ -197,8 +336,37 @@ const ExploreMapScreen = () => {
         <View style={styles.bottomSheet}>
           <View style={styles.dragHandle} />
 
-          {selectedRoute ? (
-            /* ── Selected Route Detail ── */
+          {searchedPlace ? (
+            <View style={{ paddingHorizontal: 20 }}>
+              <View style={styles.sheetHeaderNoPad}>
+                <Text style={styles.sheetTitle} numberOfLines={1}>
+                  {searchedPlace.name}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearchedPlace(null);
+                    mapRef.current?.postMessage(JSON.stringify({ type: 'CLEAR_SEARCHED_LOCATION' }));
+                  }}
+                >
+                  <Ionicons name="close-circle" size={24} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <Text style={{ fontSize: 13, color: colors.textSecondary, marginBottom: 14 }}>
+                {searchedPlace.address}
+              </Text>
+              <TouchableOpacity
+                style={[styles.createRouteBtn, { marginHorizontal: 0 }]}
+                onPress={() =>
+                  navigation.navigate('CreateRoute', {
+                    initialDestination: searchedPlace,
+                    initialTripName: `Chuyến đi tới ${searchedPlace.name}`,
+                  })
+                }
+              >
+                <Text style={styles.createRouteText}>Tạo lộ trình tới địa điểm này</Text>
+              </TouchableOpacity>
+            </View>
+          ) : selectedRoute ? (
             <View>
               <View style={styles.sheetHeader}>
                 <Text style={styles.sheetTitle}>{selectedRoute.name}</Text>
@@ -209,7 +377,7 @@ const ExploreMapScreen = () => {
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cardsScroll}>
                 <TouchableOpacity
                   style={styles.routeCard}
-                  onPress={() => navigation.navigate('TripDetails', { tripId: selectedRoute.id })}
+                  onPress={() => handleNavigateFromRouteCard(selectedRoute)}
                 >
                   <Image source={{ uri: selectedRoute.image }} style={styles.cardImage} />
                   <View style={styles.cardInfo}>
@@ -236,34 +404,46 @@ const ExploreMapScreen = () => {
               </ScrollView>
               <TouchableOpacity
                 style={styles.createRouteBtn}
-                onPress={() => navigation.navigate('CreateRoute')}
+                onPress={() => handleNavigateFromRouteCard(selectedRoute)}
               >
-                <Text style={styles.createRouteText}>Tạo chuyến mới từ tuyến này</Text>
+                <Text style={styles.createRouteText}>
+                  {selectedRoute.isBackendTrip
+                    ? 'Xem chi tiết chuyến đi'
+                    : 'Tạo chuyến mới từ tuyến này'}
+                </Text>
               </TouchableOpacity>
             </View>
           ) : (
-            /* ── Default: Featured routes ── */
             <View>
               <View style={styles.sheetHeader}>
-                <Text style={styles.sheetTitle}>Tuyến nổi bật gần bạn</Text>
-                <TouchableOpacity>
-                  <Text style={styles.seeAll}>Xem tất cả</Text>
+                <Text style={styles.sheetTitle}>Tuyến nổi bật ({filteredRoutes.length})</Text>
+                <TouchableOpacity onPress={() => navigation.navigate('AllUpcomingTrips')}>
+                  <Text style={styles.seeAll}>Chuyến đi của tôi</Text>
                 </TouchableOpacity>
               </View>
 
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cardsScroll}>
-                {ROUTES.map((route) => (
+                {filteredRoutes.map((route) => (
                   <TouchableOpacity
                     key={route.id}
                     style={styles.routeCard}
                     onPress={() => {
                       setSelectedRoute(route);
-                      navigation.navigate('TripDetails', { tripId: route.id });
+                      mapRef.current?.postMessage(
+                        JSON.stringify({
+                          type: 'FLY_TO',
+                          lat: route.coords.latitude,
+                          lng: route.coords.longitude,
+                          zoom: 10,
+                        })
+                      );
                     }}
                   >
                     <Image source={{ uri: route.image }} style={styles.cardImage} />
                     <View style={styles.cardInfo}>
-                      <Text style={styles.cardTitle}>{route.name}</Text>
+                      <Text style={styles.cardTitle} numberOfLines={1}>
+                        {route.name}
+                      </Text>
                       <View style={styles.cardStatsRow}>
                         <Text style={styles.cardStatText}>{route.km} km</Text>
                         <Text style={styles.cardStatText}>
@@ -290,7 +470,7 @@ const ExploreMapScreen = () => {
                 style={styles.createRouteBtn}
                 onPress={() => navigation.navigate('CreateRoute')}
               >
-                <Text style={styles.createRouteText}>Tạo chuyến mới</Text>
+                <Text style={styles.createRouteText}>Tạo lộ trình mới trên bản đồ</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -300,30 +480,52 @@ const ExploreMapScreen = () => {
   );
 };
 
-// ─── Styles ────────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#3E2723' },
   map: { ...StyleSheet.absoluteFill },
   safeArea: {
     flex: 1,
-    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
-
-  // Top overlay
   topSection: { paddingHorizontal: 16, paddingTop: 16 },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(30, 20, 15, 0.88)',
+    backgroundColor: 'rgba(30, 20, 15, 0.92)',
     borderRadius: 24,
     paddingHorizontal: 16,
     height: 48,
-    marginBottom: 12,
+    marginBottom: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: 'rgba(255,255,255,0.15)',
   },
   searchInput: { flex: 1, color: '#FFFFFF', fontSize: 15 },
+  predDropdown: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    marginBottom: 10,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    elevation: 6,
+  },
+  predItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F5EFE9',
+  },
+  predTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  predSub: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+    marginTop: 1,
+  },
   filterScroll: { flexDirection: 'row' },
   filterChip: {
     backgroundColor: 'rgba(255,255,255,0.92)',
@@ -335,24 +537,6 @@ const styles = StyleSheet.create({
   filterChipActive: { backgroundColor: colors.primary },
   filterChipText: { fontSize: 13, fontWeight: '600', color: colors.textPrimary },
   filterChipTextActive: { color: '#FFFFFF' },
-
-  // Marker
-  markerPill: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 5,
-    borderWidth: 2,
-    borderColor: colors.primary,
-  },
-  markerPillText: { fontSize: 11, fontWeight: 'bold', color: colors.textPrimary },
-
-  // Bottom sheet
   bottomSheet: {
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
@@ -380,10 +564,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     marginBottom: 16,
   },
-  sheetTitle: { fontSize: 18, fontWeight: 'bold', color: colors.textPrimary },
+  sheetHeaderNoPad: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  sheetTitle: { fontSize: 18, fontWeight: 'bold', color: colors.textPrimary, flex: 1 },
   seeAll: { fontSize: 14, color: colors.primary, fontWeight: '600' },
-
-  cardsScroll: { paddingLeft: 20, marginBottom: 20 },
+  cardsScroll: { paddingLeft: 20, marginBottom: 16 },
   routeCard: {
     width: 260,
     backgroundColor: '#FFFFFF',
@@ -393,7 +582,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     overflow: 'hidden',
   },
-  cardImage: { width: '100%', height: 120 },
+  cardImage: { width: '100%', height: 110 },
   cardInfo: { padding: 12 },
   cardTitle: { fontSize: 15, fontWeight: 'bold', color: colors.textPrimary, marginBottom: 6 },
   cardStatsRow: { flexDirection: 'row', marginBottom: 8, gap: 10 },
@@ -422,16 +611,15 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   tagText: { fontSize: 10, color: colors.textSecondary },
-
   createRouteBtn: {
-    backgroundColor: colors.textPrimary,
+    backgroundColor: colors.primary,
     marginHorizontal: 20,
-    height: 52,
+    height: 50,
     borderRadius: 16,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  createRouteText: { color: colors.primary, fontSize: 16, fontWeight: 'bold' },
+  createRouteText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
 });
 
 export default ExploreMapScreen;

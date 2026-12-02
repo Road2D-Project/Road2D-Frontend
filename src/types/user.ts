@@ -10,7 +10,11 @@ export interface User {
   username?: string;
   email?: string;
   avatar?: string;
+  avatarUrl?: string;
   nickname?: string;
+  bio?: string;
+  vehicle?: string;
+  vehicleId?: string;
   createdTime?: string;
   updatedTime?: string;
 }
@@ -21,6 +25,7 @@ export interface BackendUser {
   username: string;
   email: string;
   numberPhone: string;
+  avatarUrl?: string;
   createdTime?: string;
   updatedTime?: string;
 }

@@ -28,6 +28,8 @@ export type BackendTripRole = 'leader' | 'member' | 'admin';
 /** Vai trò vị trí di chuyển trong đoàn xe khi đi phượt */
 export type TripRole =
   | 'LEADER'
+  | 'ADMIN'
+  | 'MEMBER'
   | 'SWEEPER'
   | 'RIDER'
   | 'PILLION'
@@ -56,7 +58,15 @@ export type VehicleType = 'Xe đạp' | 'Xe máy' | 'Ô tô' | BackendVehicle;
 export type MemberStatus = 'normal' | 'lost' | 'no_signal' | 'lost_and_no_signal';
 
 /** Trạng thái lái xe realtime (utils/enum/DriveStatus.go) */
-export type DriveStatus = 'ON_ROUTE' | 'DEVIATED' | 'STOP' | 'EMERGENCY';
+export type DriveStatus =
+  | 'ON_ROUTE'
+  | 'OnROUTE'
+  | 'DEVIATED'
+  | 'STOP'
+  | 'EMERGENCY'
+  | 'StayPublic'
+  | 'StayPrivate'
+  | 'COMPLETED';
 
 /** Trạng thái kết nối realtime (utils/enum/ConnectionStatus.go) */
 export type ConnectionStatus = 'CONNECTING' | 'UNSTABLE' | 'DISCONNECTED' | 'RECONNECTING';
@@ -64,9 +74,11 @@ export type ConnectionStatus = 'CONNECTING' | 'UNSTABLE' | 'DISCONNECTED' | 'REC
 export interface TripMember {
   userId: string;
   name: string;
+  username?: string;
   avatar: string;
   role: TripRole;
   nickname?: string;
+  assignedBranchId?: string;
   status?: MembershipStatus;
   /** Đã xác nhận tham gia chưa (false = đang chờ) */
   accepted: boolean;
@@ -94,9 +106,18 @@ export interface Trip {
   members: TripMember[];
   coverImage?: string;
   myRole?: BackendTripRole;
+  myMembershipStatus?: MembershipStatus;
   createdAt?: string;
   updatedAt?: string;
-  waypoints?: Array<{ lat: number; lng: number; name?: string; id?: string }>;
+  waypoints?: Array<{
+    lat: number;
+    lng: number;
+    name?: string;
+    address?: string;
+    id?: string;
+    place_id?: string;
+    stayMinutes?: number;
+  }>;
   route?: any;
 }
 
@@ -113,6 +134,7 @@ export interface BackendTripResponse {
   endTime?: string;
   totalDistance: number;
   note: string;
+  imageUrl?: string;
   myRole?: BackendTripRole;
   createdTime: string;
   updatedTime: string;
@@ -153,6 +175,7 @@ export type CreateTripPayload = Pick<
   idempotencyKey?: string;
   tripType?: TripType;
   invitedUserIds: string[];
+  mainBranch?: PreviewLocationsResponse;
 };
 
 /** Sự kiện phát sinh khi đi trip (dùng cho Simulation / timeline). */

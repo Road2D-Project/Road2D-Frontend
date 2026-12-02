@@ -1,6 +1,14 @@
 /**
  * planningService.ts — Quản lý các endpoint quy hoạch lộ trình và xem trước đường đi.
- * Backend: POST /v1/planning/location, POST /v1/planning/preview
+ * Backend:
+ *  - POST /v1/planning/location
+ *  - POST /v1/planning/preview
+ *  - POST /v1/planning/fork/:locationId
+ *  - GET /v1/planning/location/:locationId
+ *  - GET /v1/planning/destination/:destinationId
+ *  - PUT /v1/planning/destination/:destinationId
+ *  - PATCH /v1/planning/destination/:destinationId
+ *  - DELETE /v1/planning/destination/:destinationId
  */
 import apiClient from './index';
 import { decodePolyline } from './goongMapService';
@@ -84,39 +92,98 @@ const planningService = {
   },
 
   /**
+   * Lấy thông tin location từ catalog theo locationId
+   * GET /v1/planning/location/:locationId
+   */
+  getLocationById: async (locationId: string): Promise<any> => {
+    const res = await apiClient.get(`/planning/location/${locationId}`);
+    return res.data;
+  },
+
+  /**
    * Tạo destination từ locationId
    * POST /v1/planning/fork/:locationId
    */
   forkLocation: async (
     locationId: string,
-    data: { name?: string; stayOverTime?: number } = {}
+    data: { name?: string; stayOverTime?: number; arriveTime?: string } = {}
   ): Promise<{ destinationId: string }> => {
     if (USE_MOCK) {
       return { destinationId: 'dest-mock-' + Date.now() };
     }
-    const res = await apiClient.post<{ destinationId: string }>(`/planning/fork/${locationId}`, {
+    const payload: Record<string, any> = {
       name: data.name || '',
       stayOverTime: data.stayOverTime ?? 0,
-    });
+    };
+    if (data.arriveTime) {
+      payload.arriveTime = data.arriveTime;
+    }
+    const res = await apiClient.post<{ destinationId: string }>(`/planning/fork/${locationId}`, payload);
     return res.data;
   },
 
   /**
+   * Lấy thông tin chi tiết destination pin
+   * GET /v1/planning/destination/:destinationId
+   */
+  getDestinationById: async (destinationId: string): Promise<any> => {
+    const res = await apiClient.get(`/planning/destination/${destinationId}`);
+    return res.data;
+  },
+
+  /**
+   * Cập nhật toàn phần một destination pin
+   * PUT /v1/planning/destination/:destinationId
+   */
+  updateDestination: async (
+    destinationId: string,
+    data: {
+      name: string;
+      lat: number;
+      lng: number;
+      stayOverTime?: number;
+      arriveTime?: string;
+      status?: 'Editing' | 'Confirm' | 'Deleted';
+    }
+  ): Promise<any> => {
+    const res = await apiClient.put(`/planning/destination/${destinationId}`, data);
+    return res.data;
+  },
+
+  /**
+   * Cập nhật một phần destination pin (ví dụ: tên, thời gian nghỉ, giờ đến)
+   * PATCH /v1/planning/destination/:destinationId
+   */
+  patchDestination: async (
+    destinationId: string,
+    data: {
+      name?: string;
+      lat?: number;
+      lng?: number;
+      stayOverTime?: number;
+      arriveTime?: string;
+      status?: 'Editing' | 'Confirm' | 'Deleted';
+    }
+  ): Promise<any> => {
+    const res = await apiClient.patch(`/planning/destination/${destinationId}`, data);
+    return res.data;
+  },
+
+  /**
+   * Xoá một destination pin
+   * DELETE /v1/planning/destination/:destinationId
+   */
+  deleteDestination: async (destinationId: string): Promise<void> => {
+    await apiClient.delete(`/planning/destination/${destinationId}`);
+  },
+
+  /**
    * Xem trước đường đi theo danh sách ordered locationId
-   * POST /v1/planning/preview (hoặc fallback /planning/review)
+   * POST /v1/planning/preview
    */
   previewLocations: async (locationIds: string[]): Promise<PreviewLocationsResponse> => {
-    try {
-      const res = await apiClient.post<PreviewLocationsResponse>('/planning/preview', { locationIds });
-      return res.data;
-    } catch (err: any) {
-      // Fallback nếu server đặt alias review
-      if (err?.response?.status === 404) {
-        const res = await apiClient.post<PreviewLocationsResponse>('/planning/review', { locationIds });
-        return res.data;
-      }
-      throw err;
-    }
+    const res = await apiClient.post<PreviewLocationsResponse>('/planning/preview', { locationIds });
+    return res.data;
   },
 
   /**
@@ -130,7 +197,6 @@ const planningService = {
       throw new Error('Cần ít nhất 2 điểm để xem trước đường đi.');
     }
 
-    // 1. Resolve từng placeId sang catalog locationId
     const locationIds: string[] = [];
     for (const wp of waypoints) {
       if (!wp.place_id) {
@@ -140,10 +206,8 @@ const planningService = {
       locationIds.push(loc.locationId);
     }
 
-    // 2. Gọi API preview locations
     const previewData = await planningService.previewLocations(locationIds);
 
-    // 3. Tính toán thông số lộ trình & giải mã polyline
     const legs = previewData.legs || [];
     const totalDistanceM = legs.reduce((acc, leg) => acc + (leg.distanceM || 0), 0);
     const totalDurationS = legs.reduce((acc, leg) => acc + (leg.durationS || 0), 0);

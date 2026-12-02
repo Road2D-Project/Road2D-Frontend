@@ -12,10 +12,11 @@ import {
   RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import type { TripHistoryScreenNavigationProp } from '../../types/navigation';
+import { useNavigation, useRoute, useFocusEffect, RouteProp } from '@react-navigation/native';
+import type { TripHistoryScreenNavigationProp, RootStackParamList } from '../../types/navigation';
 import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { useTripStore } from '../../store/useTripStore';
+import { runtimeHiddenTripIds, runtimeArchivedTripIds } from '../../services/storage/runtimeCache';
 
 const C = {
   primary: '#CD8554',
@@ -46,20 +47,48 @@ function formatTripDate(isoString?: string): string {
   }
 }
 
+type HistoryTab = 'completed' | 'hidden' | 'archived';
+
 const TripHistoryScreen = () => {
   const navigation = useNavigation<TripHistoryScreenNavigationProp>();
+  const route = useRoute<RouteProp<RootStackParamList, 'TripHistory'>>();
 
   const trips = useTripStore((s) => s.trips);
   const fetchTrips = useTripStore((s) => s.fetchTrips);
   const loading = useTripStore((s) => s.loading);
 
+  const [activeTab, setActiveTab] = useState<HistoryTab>(route.params?.initialTab || 'completed');
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [cacheVersion, setCacheVersion] = useState(0);
+
+  const toggleHideTrip = (id: string) => {
+    if (runtimeHiddenTripIds.has(id)) {
+      runtimeHiddenTripIds.delete(id);
+    } else {
+      runtimeHiddenTripIds.add(id);
+      runtimeArchivedTripIds.delete(id);
+    }
+    setCacheVersion((v) => v + 1);
+  };
+
+  const toggleArchiveTrip = (id: string) => {
+    if (runtimeArchivedTripIds.has(id)) {
+      runtimeArchivedTripIds.delete(id);
+    } else {
+      runtimeArchivedTripIds.add(id);
+      runtimeHiddenTripIds.delete(id);
+    }
+    setCacheVersion((v) => v + 1);
+  };
 
   useFocusEffect(
     useCallback(() => {
       fetchTrips();
-    }, [fetchTrips])
+      if (route.params?.initialTab) {
+        setActiveTab(route.params.initialTab);
+      }
+    }, [fetchTrips, route.params?.initialTab])
   );
 
   const onRefresh = useCallback(async () => {
@@ -72,16 +101,29 @@ const TripHistoryScreen = () => {
   const pastTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'COMPLETED';
+      return s === 'COMPLETED' && !runtimeHiddenTripIds.has(t.id) && !runtimeArchivedTripIds.has(t.id);
     });
-  }, [trips]);
+  }, [trips, cacheVersion]);
 
-  // Lọc theo thanh tìm kiếm
-  const filteredPastTrips = useMemo(() => {
-    if (!search.trim()) return pastTrips;
+  const hiddenTrips = useMemo(() => {
+    return trips.filter((t) => runtimeHiddenTripIds.has(t.id));
+  }, [trips, cacheVersion]);
+
+  const archivedTrips = useMemo(() => {
+    return trips.filter((t) => runtimeArchivedTripIds.has(t.id));
+  }, [trips, cacheVersion]);
+
+  const activeList = useMemo(() => {
+    const base =
+      activeTab === 'completed'
+        ? pastTrips
+        : activeTab === 'hidden'
+          ? hiddenTrips
+          : archivedTrips;
+    if (!search.trim()) return base;
     const q = search.trim().toLowerCase();
-    return pastTrips.filter((t) => t.name?.toLowerCase().includes(q));
-  }, [pastTrips, search]);
+    return base.filter((t) => t.name?.toLowerCase().includes(q));
+  }, [activeTab, pastTrips, hiddenTrips, archivedTrips, search]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -96,18 +138,93 @@ const TripHistoryScreen = () => {
         >
           <Feather name="arrow-left" size={22} color={C.heading} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Lịch sử chuyến đi</Text>
+        <Text style={styles.headerTitle}>
+          {activeTab === 'completed'
+            ? 'Chuyến đi đã đi'
+            : activeTab === 'hidden'
+              ? 'Chuyến đi đã ẩn'
+              : 'Chuyến đi lưu trữ'}
+        </Text>
         <View style={styles.countBadge}>
-          <Text style={styles.countBadgeText}>{pastTrips.length}</Text>
+          <Text style={styles.countBadgeText}>
+            {activeTab === 'completed'
+              ? pastTrips.length
+              : activeTab === 'hidden'
+                ? hiddenTrips.length
+                : archivedTrips.length}
+          </Text>
         </View>
       </View>
 
-      {/* Thanh tìm kiếm chuyến đi đã đi */}
+      {/* ── 3 TABS LỰA CHỌN (ĐÃ ĐI, ĐÃ ẨN, LƯU TRỮ) ── */}
+      <View style={styles.tabsRow}>
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'completed' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('completed')}
+          activeOpacity={0.8}
+        >
+          <Ionicons
+            name={activeTab === 'completed' ? 'checkmark-circle' : 'checkmark-circle-outline'}
+            size={16}
+            color={activeTab === 'completed' ? '#FFFFFF' : C.sub}
+            style={{ marginRight: 6 }}
+          />
+          <Text
+            style={[styles.tabBtnText, activeTab === 'completed' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            allowFontScaling={false}
+          >
+            Đã đi ({pastTrips.length})
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'hidden' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('hidden')}
+          activeOpacity={0.8}
+        >
+          <Ionicons
+            name={activeTab === 'hidden' ? 'eye-off' : 'eye-off-outline'}
+            size={16}
+            color={activeTab === 'hidden' ? '#FFFFFF' : C.sub}
+            style={{ marginRight: 6 }}
+          />
+          <Text
+            style={[styles.tabBtnText, activeTab === 'hidden' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            allowFontScaling={false}
+          >
+            Đã ẩn ({hiddenTrips.length})
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'archived' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('archived')}
+          activeOpacity={0.8}
+        >
+          <Ionicons
+            name={activeTab === 'archived' ? 'archive' : 'archive-outline'}
+            size={16}
+            color={activeTab === 'archived' ? '#FFFFFF' : C.sub}
+            style={{ marginRight: 6 }}
+          />
+          <Text
+            style={[styles.tabBtnText, activeTab === 'archived' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            allowFontScaling={false}
+          >
+            Lưu trữ ({archivedTrips.length})
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Thanh tìm kiếm chuyến đi */}
       <View style={styles.searchContainerFull}>
         <Feather name="search" size={18} color={C.primary} />
         <TextInput
           style={styles.searchInput}
-          placeholder="Tìm kiếm chuyến đi trong lịch sử..."
+          placeholder="Tìm kiếm chuyến đi trong danh sách..."
           placeholderTextColor="#A0938C"
           value={search}
           onChangeText={setSearch}
@@ -123,7 +240,7 @@ const TripHistoryScreen = () => {
         )}
       </View>
 
-      {/* Danh sách chuyến đi */}
+      {/* Danh sách chuyến đi hoặc Empty state theo từng Tab */}
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContainer}
@@ -136,26 +253,48 @@ const TripHistoryScreen = () => {
             <ActivityIndicator size="small" color={C.primary} />
             <Text style={styles.loadingText}>Đang tải lịch sử chuyến đi...</Text>
           </View>
-        ) : filteredPastTrips.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <View style={styles.emptyIconWrap}>
-              <MaterialCommunityIcons
-                name={search.trim() ? 'magnify' : 'flag-checkered'}
-                size={34}
-                color={C.primary}
-              />
+        ) : activeList.length === 0 ? (
+          activeTab === 'hidden' ? (
+            <View style={styles.emptyBox}>
+              <View style={[styles.emptyIconWrap, { backgroundColor: '#F3EFEA' }]}>
+                <Ionicons name="eye-off-outline" size={38} color={C.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào bị ẩn</Text>
+              <Text style={styles.emptySub}>
+                Khi bạn tạm ẩn các chuyến đi khỏi danh sách hiển thị chính, chúng sẽ xuất hiện tại đây để bạn có thể khôi phục bất cứ lúc nào.
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>
-              {search.trim() ? 'Không tìm thấy chuyến đi' : 'Chưa có chuyến đi nào trong lịch sử'}
-            </Text>
-            <Text style={styles.emptySub}>
-              {search.trim()
-                ? `Không có chuyến đi nào trong lịch sử phù hợp với từ khóa "${search}".`
-                : 'Khi bạn hoàn thành hành trình hoặc dừng chuyến đi, các chuyến đi đó sẽ xuất hiện tại đây.'}
-            </Text>
-          </View>
+          ) : activeTab === 'archived' ? (
+            <View style={styles.emptyBox}>
+              <View style={[styles.emptyIconWrap, { backgroundColor: '#F3EFEA' }]}>
+                <Ionicons name="archive-outline" size={38} color={C.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào được lưu trữ</Text>
+              <Text style={styles.emptySub}>
+                Các hành trình bạn đưa vào kho lưu trữ để làm tư liệu tham khảo hoặc chuẩn bị cho các mùa phượt sau sẽ hiển thị đầy đủ tại đây.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.emptyBox}>
+              <View style={styles.emptyIconWrap}>
+                <MaterialCommunityIcons
+                  name={search.trim() ? 'magnify' : 'flag-checkered'}
+                  size={34}
+                  color={C.primary}
+                />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {search.trim() ? 'Không tìm thấy chuyến đi' : 'Chưa có chuyến đi nào trong lịch sử'}
+              </Text>
+              <Text style={styles.emptySub}>
+                {search.trim()
+                  ? `Không có chuyến đi nào trong lịch sử phù hợp với từ khóa "${search}".`
+                  : 'Khi bạn hoàn thành hành trình hoặc dừng chuyến đi, các chuyến đi đó sẽ xuất hiện tại đây.'}
+              </Text>
+            </View>
+          )
         ) : (
-          filteredPastTrips.map((trip) => (
+          activeList.map((trip) => (
             <TouchableOpacity
               key={trip.id}
               style={styles.tripCard}
@@ -179,7 +318,7 @@ const TripHistoryScreen = () => {
 
               <View style={styles.tripTopRow}>
                 <View style={styles.tripInfoLeft}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                     <View style={styles.completedTag}>
                       <Ionicons
                         name="checkmark-done"
@@ -187,7 +326,45 @@ const TripHistoryScreen = () => {
                         color="#FFF"
                         style={{ marginRight: 3 }}
                       />
-                      <Text style={styles.completedTagText}>ĐÃ HOÀN THÀNH</Text>
+                      <Text style={styles.completedTagText}>
+                        {activeTab === 'hidden'
+                          ? 'ĐÃ ẨN'
+                          : activeTab === 'archived'
+                            ? 'LƯU TRỮ'
+                            : 'ĐÃ HOÀN THÀNH'}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        style={{
+                          backgroundColor: 'rgba(0,0,0,0.45)',
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                          borderRadius: 8,
+                        }}
+                        onPress={() => toggleHideTrip(trip.id)}
+                      >
+                        <Ionicons
+                          name={runtimeHiddenTripIds.has(trip.id) ? 'eye-outline' : 'eye-off-outline'}
+                          size={14}
+                          color="#FFF"
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{
+                          backgroundColor: 'rgba(0,0,0,0.45)',
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                          borderRadius: 8,
+                        }}
+                        onPress={() => toggleArchiveTrip(trip.id)}
+                      >
+                        <Ionicons
+                          name={runtimeArchivedTripIds.has(trip.id) ? 'refresh-outline' : 'archive-outline'}
+                          size={14}
+                          color="#FFF"
+                        />
+                      </TouchableOpacity>
                     </View>
                   </View>
                   <Text style={styles.tripTitle} numberOfLines={1}>
@@ -275,6 +452,42 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: C.primaryDark,
+  },
+  tabsRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 20,
+    marginTop: 12,
+    marginBottom: 6,
+    gap: 8,
+  },
+  tabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.borderLight,
+    shadowColor: '#5D3A29',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  tabBtnActive: {
+    backgroundColor: C.primary,
+    borderColor: C.primary,
+  },
+  tabBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: C.sub,
+  },
+  tabBtnTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   searchContainerFull: {
     flexDirection: 'row',

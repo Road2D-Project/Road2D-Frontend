@@ -125,7 +125,10 @@ const ScanQRScreen = () => {
     try {
       const joinedTrip = await tripService.joinTrip(token);
       const targetTripId = joinedTrip.id || tripId;
-      const isPending = (joinedTrip as any)?.status === 'pending';
+      const isPending =
+        joinedTrip.isPendingJoinRequest ||
+        (joinedTrip as any)?.membershipStatus === 'pending' ||
+        (joinedTrip as any)?.status === 'pending';
 
       setSuccessModal({
         visible: true,
@@ -448,7 +451,7 @@ const ScanQRScreen = () => {
             </Text>
 
             <View style={styles.modalButtonColumn}>
-              {successModal.tripId ? (
+              {successModal.tripId && !successModal.isPending ? (
                 <TouchableOpacity
                   style={styles.modalPrimaryBtn}
                   onPress={() => {
@@ -463,14 +466,22 @@ const ScanQRScreen = () => {
               ) : null}
 
               <TouchableOpacity
-                style={styles.modalSecondaryBtn}
+                style={successModal.isPending ? styles.modalPrimaryBtn : styles.modalSecondaryBtn}
                 onPress={() => {
                   setSuccessModal({ visible: false });
                   navigation.navigate('Home');
                 }}
                 activeOpacity={0.7}
               >
-                <Text style={styles.modalSecondaryBtnText}>Về trang chủ</Text>
+                <Text
+                  style={
+                    successModal.isPending
+                      ? styles.modalPrimaryBtnText
+                      : styles.modalSecondaryBtnText
+                  }
+                >
+                  Về trang chủ
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

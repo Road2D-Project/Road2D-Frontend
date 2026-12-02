@@ -15,13 +15,16 @@ function scaleStyle(styleObj: any): any {
   if (!styleObj || typeof styleObj !== 'object') return styleObj;
   if (scaledStylesSet.has(styleObj)) return styleObj;
 
+  // Đánh dấu cả styleObj gốc để tránh scale lại nhiều lần khi Fast Refresh
+  scaledStylesSet.add(styleObj);
+
   if (Array.isArray(styleObj)) {
     return styleObj.map(scaleStyle);
   }
 
   const scaled: any = { ...styleObj };
 
-  if (typeof scaled.fontSize === 'number') {
+  if (typeof scaled.fontSize === 'number' && scaled.fontSize < 36) {
     scaled.fontSize = +(scaled.fontSize + FONT_INCREMENT).toFixed(1);
     if (typeof scaled.lineHeight === 'number') {
       scaled.lineHeight = +(scaled.lineHeight + FONT_INCREMENT).toFixed(1);

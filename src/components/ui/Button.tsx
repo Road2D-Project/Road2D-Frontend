@@ -70,7 +70,14 @@ export const Button = ({
       ) : (
         <View style={styles.contentContainer}>
           {leftIcon && <View style={styles.leftIconContainer}>{leftIcon}</View>}
-          <Text style={computedTextStyle}>{title}</Text>
+          <Text
+            style={computedTextStyle}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            allowFontScaling={false}
+          >
+            {title}
+          </Text>
           {rightIcon && <View style={styles.rightIconContainer}>{rightIcon}</View>}
         </View>
       )}

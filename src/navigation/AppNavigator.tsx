@@ -13,6 +13,9 @@ import TripHistoryScreen from '../screens/home/TripHistoryScreen';
 import ConversationScreen from '../screens/chat/ConversationScreen';
 import ScanQRScreen from '../screens/trip/ScanQRScreen';
 import CreateBranchScreen from '../screens/trip/CreateBranchScreen';
+import NotificationScreen from '../screens/home/NotificationScreen';
+import FriendsScreen from '../screens/profile/FriendsScreen';
+import GroupsScreen from '../screens/profile/GroupsScreen';
 import TabNavigator from './TabNavigator';
 import { LoadingScreen } from '../components/common/LoadingScreen';
 import type { RootStackParamList } from '../types/navigation';
@@ -81,6 +84,13 @@ const AppNavigator = () => {
 
             {/* QR Scanner */}
             <Stack.Screen name="ScanQR" component={ScanQRScreen} />
+
+            {/* Notification */}
+            <Stack.Screen name="Notification" component={NotificationScreen} />
+
+            {/* Friends & Groups */}
+            <Stack.Screen name="Friends" component={FriendsScreen} />
+            <Stack.Screen name="Groups" component={GroupsScreen} />
           </>
         )}
       </Stack.Navigator>

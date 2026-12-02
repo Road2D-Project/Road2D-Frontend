@@ -6,8 +6,8 @@
  * CÂY NAVIGATION:
  *
  * RootStack (NativeStack)
- * ├── Login              — LoginScreen (không nhận params)
- * ├── Home               — TabNavigator (không nhận params)
+ * ├── Login              — LoginScreen
+ * ├── Home               — TabNavigator
  * │   ├── TabHome        — HomeScreen
  * │   ├── TabMap         — ExploreMapScreen
  * │   ├── TabCommunity   — CommunityScreen
@@ -18,7 +18,14 @@
  * ├── TeamRoster         — TeamRosterScreen
  * ├── LiveTracking       — LiveTrackingScreen
  * ├── CreateRoute        — CreateRouteScreen
- * └── AllUpcomingTrips   — AllUpcomingTripsScreen
+ * ├── AllUpcomingTrips   — AllUpcomingTripsScreen
+ * ├── TripHistory        — TripHistoryScreen
+ * ├── Conversation       — ConversationScreen
+ * ├── ScanQR             — ScanQRScreen
+ * ├── CreateBranch       — CreateBranchScreen
+ * ├── Notification       — NotificationScreen
+ * ├── Friends            — FriendsScreen
+ * └── Groups             — GroupsScreen
  */
 
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -30,22 +37,35 @@ import type { CompositeNavigationProp, RouteProp } from '@react-navigation/nativ
 // ─────────────────────────────────────────────
 export type RootStackParamList = {
   Login: undefined;
-  Home: undefined;           // chứa TabNavigator bên trong
+  Home: undefined; // chứa TabNavigator bên trong
   TripDetails: { tripId: string };
-  CreateTrip: { routeId?: string; customRoute?: any } | undefined;
+  CreateTrip:
+    | {
+        routeId?: string;
+        customRoute?: any;
+        initialTripName?: string;
+        initialMembers?: any[];
+      }
+    | undefined;
   TeamRoster: { tripId: string };
   LiveTracking: { tripId: string };
-  CreateRoute: {
-    initialOrigin?: any;
-    initialDestination?: any;
-    initialStops?: any[];
-    initialTripName?: string;
-  } | undefined;
+  CreateRoute:
+    | {
+        initialOrigin?: any;
+        initialDestination?: any;
+        initialStops?: any[];
+        initialTripName?: string;
+        initialMembers?: any[];
+      }
+    | undefined;
   AllUpcomingTrips: undefined;
-  TripHistory: undefined;
-  Conversation: { chatId: string; chatName: string };
+  TripHistory: { initialTab?: 'completed' | 'hidden' | 'archived' } | undefined;
+  Conversation: { chatId: string; chatName: string; isDirect?: boolean; memberCount?: number };
   ScanQR: undefined;
   CreateBranch: { tripId: string };
+  Notification: undefined;
+  Friends: { initialTab?: 'friends' | 'requests' | 'search' } | undefined;
+  Groups: { initialGroupId?: string } | undefined;
 };
 
 // ─────────────────────────────────────────────
@@ -75,6 +95,9 @@ export type TripHistoryScreenNavigationProp = NativeStackNavigationProp<RootStac
 export type ConversationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Conversation'>;
 export type ScanQRScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'CreateBranch'>;
+export type NotificationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Notification'>;
+export type FriendsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Friends'>;
+export type GroupsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Groups'>;
 
 // Tab screens — có thể navigate cả trong Tab lẫn trong Stack nên dùng CompositeNavigationProp
 export type HomeScreenNavigationProp = CompositeNavigationProp<
@@ -105,4 +128,11 @@ export type TripDetailsRouteProp = RouteProp<RootStackParamList, 'TripDetails'>;
 export type CreateTripRouteProp = RouteProp<RootStackParamList, 'CreateTrip'>;
 export type TeamRosterRouteProp = RouteProp<RootStackParamList, 'TeamRoster'>;
 export type LiveTrackingRouteProp = RouteProp<RootStackParamList, 'LiveTracking'>;
+export type CreateRouteRouteProp = RouteProp<RootStackParamList, 'CreateRoute'>;
+export type AllUpcomingTripsRouteProp = RouteProp<RootStackParamList, 'AllUpcomingTrips'>;
+export type TripHistoryRouteProp = RouteProp<RootStackParamList, 'TripHistory'>;
+export type ConversationRouteProp = RouteProp<RootStackParamList, 'Conversation'>;
 export type CreateBranchRouteProp = RouteProp<RootStackParamList, 'CreateBranch'>;
+export type NotificationRouteProp = RouteProp<RootStackParamList, 'Notification'>;
+export type FriendsRouteProp = RouteProp<RootStackParamList, 'Friends'>;
+export type GroupsRouteProp = RouteProp<RootStackParamList, 'Groups'>;
