@@ -27,21 +27,7 @@ import tripService from '../../services/api/tripService';
 import friendService from '../../services/api/friendService';
 import groupService from '../../services/api/groupService';
 import { runtimeHiddenTripIds, runtimeArchivedTripIds } from '../../services/storage/runtimeCache';
-
-// ─── Theme Colors ─────────────────────────────────────────────────────────────
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-  warning: '#FF9800',
-};
+import { colors } from '../../theme/colors';
 
 function formatTripDate(isoString?: string): string {
   if (!isoString) return 'Chưa định ngày';
@@ -113,9 +99,25 @@ const HomeScreen = () => {
         tripService.listMyTripInvitations().catch(() => []),
         friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
         groupService.listMyGroupInvitations().catch(() => []),
-      ]).then(([tInvs, fReqs, gInvs]) => {
+        groupService.listMyGroups().catch(() => []),
+      ]).then(async ([tInvs, fReqs, gInvs, myGroups]) => {
         if (!active) return;
-        setHasUnreadNotifications(tInvs.length + fReqs.length + gInvs.length > 0);
+        let hasPendingGroupJoinRequests = false;
+        const managedGroups = (myGroups || []).filter(
+          (g) => g.myRole === 'owner' || g.myRole === 'admin'
+        );
+        if (managedGroups.length > 0 && tInvs.length + fReqs.length + gInvs.length === 0) {
+          const joinReqResults = await Promise.allSettled(
+            managedGroups.map((g) => groupService.listGroupJoinRequests(g.id))
+          );
+          hasPendingGroupJoinRequests = joinReqResults.some(
+            (res) => res.status === 'fulfilled' && res.value.length > 0
+          );
+        }
+        if (!active) return;
+        setHasUnreadNotifications(
+          tInvs.length + fReqs.length + gInvs.length > 0 || hasPendingGroupJoinRequests
+        );
       });
       return () => {
         active = false;
@@ -299,9 +301,9 @@ const HomeScreen = () => {
   // Khi mới vào app hoặc chưa lấy xong dữ liệu chuyến đi từ backend, xoay vòng ngay lập tức cho đến khi lấy được dữ liệu xong
   if (!hasFetched || (tripsLoading && trips.length === 0)) {
     return (
-      <SafeAreaView style={[styles.safeArea, { justifyContent: 'center', alignItems: 'center' }]}>
-        <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-        <ActivityIndicator size="large" color={C.primary} />
+      <SafeAreaView style={[styles.safeArea, { justifyContent: 'center', alignItems: 'center' }]} edges={['top']}>
+        <StatusBar barStyle="dark-content" />
+        <ActivityIndicator size="large" color={colors.primary} />
       </SafeAreaView>
     );
   }
@@ -310,13 +312,13 @@ const HomeScreen = () => {
   const featuredTrip = activeTrip || upcomingTrips[0];
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <StatusBar barStyle="dark-content" />
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.container}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />}
       >
         {/* Header Section */}
         <View style={styles.header}>
@@ -332,7 +334,7 @@ const HomeScreen = () => {
               onPress={() => navigation.navigate('Notification')}
               hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             >
-              <Ionicons name="notifications-outline" size={24} color={C.heading} />
+              <Ionicons name="notifications-outline" size={24} color={colors.heading} />
               {hasUnreadNotifications && <View style={styles.notificationBadge} />}
             </TouchableOpacity>
 
@@ -382,7 +384,7 @@ const HomeScreen = () => {
               <View
                 style={[
                   styles.greenDotStatus,
-                  !activeTrip && { backgroundColor: C.warning },
+                  !activeTrip && { backgroundColor: colors.warning },
                 ]}
               />
               <Text style={[styles.statusText, !activeTrip && { color: '#FFE0B2' }]}>
@@ -402,7 +404,7 @@ const HomeScreen = () => {
             </View>
 
             <View style={styles.progressRow}>
-              <View style={[styles.dot, { backgroundColor: C.primary }]} />
+              <View style={[styles.dot, { backgroundColor: colors.primary }]} />
               <Text style={styles.progressText}>
                 Khởi hành: {formatTripDate(featuredTrip.startAt)}
               </Text>
@@ -438,7 +440,7 @@ const HomeScreen = () => {
           /* Empty State Banner */
           <View style={styles.emptyWelcomeCard}>
             <View style={styles.emptyWelcomeIconWrap}>
-              <MaterialCommunityIcons name="map-marker-path" size={32} color={C.primary} />
+              <MaterialCommunityIcons name="map-marker-path" size={32} color={colors.primary} />
             </View>
             <Text style={styles.emptyWelcomeTitle}>Sẵn sàng cho chuyến đi mới?</Text>
             <Text style={styles.emptyWelcomeSub}>
@@ -463,7 +465,7 @@ const HomeScreen = () => {
 
         {/* Thanh tìm kiếm cho chuyến đi sắp tới */}
         <View style={styles.homeSearchContainer}>
-          <Feather name="search" size={17} color={C.primary} />
+          <Feather name="search" size={17} color={colors.primary} />
           <TextInput
             style={styles.homeSearchInput}
             placeholder="Tìm kiếm chuyến đi sắp tới..."
@@ -486,7 +488,7 @@ const HomeScreen = () => {
         {otherActiveTrips.length > 0 && (
           <View style={{ marginBottom: 12 }}>
             <View style={[styles.sectionHeader, { marginTop: 4, marginBottom: 8 }]}>
-              <Text style={[styles.sectionTitle, { color: C.primary }]}>Chuyến đi đang diễn ra khác</Text>
+              <Text style={[styles.sectionTitle, { color: colors.primary }]}>Chuyến đi đang diễn ra khác</Text>
             </View>
             {otherActiveTrips.map((trip) => (
               <TouchableOpacity
@@ -509,7 +511,7 @@ const HomeScreen = () => {
                   <View style={styles.upcomingInfoLeft}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
                       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#4CAF50', marginRight: 6 }} />
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#B7D9CA', textTransform: 'uppercase' }}>Đang diễn ra</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#B7D9CA' }}>Đang diễn ra</Text>
                     </View>
                     <Text style={styles.upcomingTitle} numberOfLines={1}>
                       {trip.name}
@@ -559,14 +561,14 @@ const HomeScreen = () => {
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Ionicons name="ellipsis-horizontal" size={20} color={C.primary} />
+              <Ionicons name="ellipsis-horizontal" size={20} color={colors.primary} />
             </TouchableOpacity>
           </View>
         </View>
 
         {tripsLoading && trips.length === 0 ? (
           <View style={styles.loadingBox}>
-            <ActivityIndicator size="small" color={C.primary} />
+            <ActivityIndicator size="small" color={colors.primary} />
             <Text style={styles.loadingText}>Đang tải danh sách chuyến đi...</Text>
           </View>
         ) : filteredUpcomingTrips.length === 0 ? (
@@ -574,7 +576,7 @@ const HomeScreen = () => {
             <Ionicons
               name={searchUpcoming.trim() ? 'search-outline' : 'calendar-outline'}
               size={36}
-              color={C.primary}
+              color={colors.primary}
             />
             <Text style={styles.emptyUpcomingTitle}>
               {searchUpcoming.trim() ? 'Không tìm thấy chuyến đi' : 'Chưa có chuyến đi sắp tới'}
@@ -664,7 +666,7 @@ const HomeScreen = () => {
           >
             <Text style={styles.fabMenuItemText}>Quét mã QR</Text>
             <View style={styles.fabMenuIcon}>
-              <MaterialCommunityIcons name="qrcode-scan" size={20} color={C.primary} />
+              <MaterialCommunityIcons name="qrcode-scan" size={20} color={colors.primary} />
             </View>
           </TouchableOpacity>
         </Animated.View>
@@ -683,7 +685,7 @@ const HomeScreen = () => {
           >
             <Text style={styles.fabMenuItemText}>Nhập mã mời</Text>
             <View style={styles.fabMenuIcon}>
-              <MaterialCommunityIcons name="ticket-confirmation-outline" size={20} color={C.primary} />
+              <MaterialCommunityIcons name="ticket-confirmation-outline" size={20} color={colors.primary} />
             </View>
           </TouchableOpacity>
         </Animated.View>
@@ -702,7 +704,7 @@ const HomeScreen = () => {
           >
             <Text style={styles.fabMenuItemText}>Tạo chuyến đi mới</Text>
             <View style={styles.fabMenuIcon}>
-              <Feather name="plus" size={20} color={C.primary} />
+              <Feather name="plus" size={20} color={colors.primary} />
             </View>
           </TouchableOpacity>
         </Animated.View>
@@ -732,11 +734,11 @@ const HomeScreen = () => {
               style={styles.inviteModalCloseBtn}
               onPress={() => setShowInviteModal(false)}
             >
-              <Ionicons name="close" size={22} color={C.sub} />
+              <Ionicons name="close" size={22} color={colors.textSecondary} />
             </TouchableOpacity>
 
             <View style={styles.inviteModalIconWrap}>
-              <MaterialCommunityIcons name="ticket-confirmation-outline" size={32} color={C.primary} />
+              <MaterialCommunityIcons name="ticket-confirmation-outline" size={32} color={colors.primary} />
             </View>
 
             <Text style={styles.inviteModalTitle}>Nhập Mã Chuyến Đi</Text>
@@ -798,8 +800,8 @@ const HomeScreen = () => {
                   homeAlertModal.type === 'error'
                     ? '#D32F2F'
                     : homeAlertModal.type === 'success'
-                      ? C.success
-                      : C.primary
+                      ? colors.success
+                      : colors.primary
                 }
               />
             </View>
@@ -898,7 +900,7 @@ const HomeScreen = () => {
                   Chuyến đi đã ẩn
                 </Text>
                 <View style={[styles.menuActionBadge, { backgroundColor: '#F0E6DE' }]}>
-                  <Text style={[styles.menuActionBadgeText, { color: C.sub }]} numberOfLines={1} allowFontScaling={false}>
+                  <Text style={[styles.menuActionBadgeText, { color: colors.textSecondary }]} numberOfLines={1} allowFontScaling={false}>
                     {hiddenTripsCount}
                   </Text>
                 </View>
@@ -917,7 +919,7 @@ const HomeScreen = () => {
                   Chuyến đi lưu trữ
                 </Text>
                 <View style={[styles.menuActionBadge, { backgroundColor: '#F0E6DE' }]}>
-                  <Text style={[styles.menuActionBadgeText, { color: C.sub }]} numberOfLines={1} allowFontScaling={false}>
+                  <Text style={[styles.menuActionBadgeText, { color: colors.textSecondary }]} numberOfLines={1} allowFontScaling={false}>
                     {archivedTripsCount}
                   </Text>
                 </View>
@@ -944,7 +946,7 @@ const HomeScreen = () => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
     paddingTop: 0,
   },
   container: {
@@ -965,7 +967,7 @@ const styles = StyleSheet.create({
   name: {
     fontSize: 26,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
   },
   avatarContainer: {
     position: 'relative',
@@ -980,7 +982,7 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     backgroundColor: '#FFFFFF',
     borderWidth: 1.5,
-    borderColor: C.border,
+    borderColor: colors.border,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 10,
@@ -1007,7 +1009,7 @@ const styles = StyleSheet.create({
     height: 52,
     borderRadius: 26,
     borderWidth: 1.5,
-    borderColor: C.border,
+    borderColor: colors.border,
   },
 
   // Active / Featured Card
@@ -1018,7 +1020,7 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
   },
   activeCardBgWatermarkContainer: {
     position: 'absolute',
@@ -1088,7 +1090,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   continueBtn: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     borderRadius: 12,
     minHeight: 48,
     paddingVertical: 10,
@@ -1106,12 +1108,12 @@ const styles = StyleSheet.create({
 
   // Empty Welcome Card
   emptyWelcomeCard: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 18,
     padding: 22,
     marginBottom: 24,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     alignItems: 'center',
   },
   emptyWelcomeIconWrap: {
@@ -1126,12 +1128,12 @@ const styles = StyleSheet.create({
   emptyWelcomeTitle: {
     fontSize: 17,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
     marginBottom: 6,
   },
   emptyWelcomeSub: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 18,
     marginBottom: 16,
@@ -1140,7 +1142,7 @@ const styles = StyleSheet.create({
   emptyCreateBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderRadius: 12,
@@ -1162,13 +1164,13 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 15.5,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
     flexShrink: 1,
   },
   seeAll: {
     fontSize: 12.5,
     fontWeight: '700',
-    color: C.primaryDark,
+    color: colors.primaryDark,
   },
   moreOptionsBtn: {
     width: 36,
@@ -1176,7 +1178,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: '#FAF5EE',
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 4,
@@ -1200,7 +1202,7 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     elevation: 8,
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
   },
   modalHeaderRow: {
     flexDirection: 'row',
@@ -1214,14 +1216,14 @@ const styles = StyleSheet.create({
   modalHeaderTitle: {
     fontSize: 17,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
   },
   menuActionBtn: {
     height: 50,
     backgroundColor: '#FAF5EE',
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: C.border,
+    borderColor: colors.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1231,10 +1233,10 @@ const styles = StyleSheet.create({
   menuActionBtnText: {
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   menuActionBadge: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 12,
@@ -1251,7 +1253,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
     justifyContent: 'center',
     alignItems: 'center',
     marginTop: 6,
@@ -1259,15 +1261,15 @@ const styles = StyleSheet.create({
   menuCloseBtnText: {
     fontSize: 14,
     fontWeight: '700',
-    color: C.sub,
+    color: colors.textSecondary,
   },
   homeSearchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     paddingHorizontal: 14,
     height: 46,
     marginTop: 14,
@@ -1282,7 +1284,7 @@ const styles = StyleSheet.create({
     flex: 1,
     height: '100%',
     fontSize: 14,
-    color: C.heading,
+    color: colors.heading,
     marginLeft: 8,
   },
   loadingBox: {
@@ -1291,27 +1293,27 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 10,
   },
   emptyUpcomingBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 14,
     padding: 24,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
   },
   emptyUpcomingTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     marginTop: 8,
     marginBottom: 4,
   },
   emptyUpcomingSub: {
     fontSize: 12,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 16,
     paddingHorizontal: 12,
@@ -1401,7 +1403,7 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
@@ -1458,7 +1460,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     position: 'relative',
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
   },
   inviteModalCloseBtn: {
     position: 'absolute',
@@ -1483,12 +1485,12 @@ const styles = StyleSheet.create({
   inviteModalTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
     marginBottom: 6,
   },
   inviteModalSub: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     marginBottom: 18,
     lineHeight: 18,
@@ -1498,19 +1500,19 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAF5EE',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     paddingHorizontal: 16,
     paddingVertical: 12,
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     textAlign: 'center',
     marginBottom: 16,
     letterSpacing: 1,
   },
   inviteModalSubmitBtn: {
     width: '100%',
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
@@ -1530,7 +1532,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
   },
   alertModalBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 22,
     paddingVertical: 28,
     paddingHorizontal: 24,
@@ -1561,13 +1563,13 @@ const styles = StyleSheet.create({
   alertModalTitle: {
     fontSize: 19,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     textAlign: 'center',
     marginBottom: 8,
   },
   alertModalMessage: {
     fontSize: 15,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 24,
@@ -1577,7 +1579,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   alertModalPrimaryBtn: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingVertical: 13,
     borderRadius: 12,
     alignItems: 'center',
@@ -1597,7 +1599,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5ECE3',
   },
   alertModalSecondaryBtnText: {
-    color: C.heading,
+    color: colors.heading,
     fontSize: 14.5,
     fontWeight: '700',
   },

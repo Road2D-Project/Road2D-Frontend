@@ -1,5 +1,5 @@
-import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import React, { useEffect } from 'react';
+import { NavigationContainer, LinkingOptions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import LoginScreen from '../screens/auth/LoginScreen';
@@ -20,8 +20,18 @@ import TabNavigator from './TabNavigator';
 import { LoadingScreen } from '../components/common/LoadingScreen';
 import type { RootStackParamList } from '../types/navigation';
 import { useAuthStore } from '../store/useAuthStore';
+import authService from '../services/api/authService';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
+
+const linkingConfig: LinkingOptions<RootStackParamList> = {
+  prefixes: ['road2d://'],
+  config: {
+    screens: {
+      ScanQR: 'join/:initialToken',
+    },
+  },
+};
 
 /**
  * AppNavigator — Root Stack Navigator
@@ -47,12 +57,36 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 const AppNavigator = () => {
   const { isHydrated, isAuthenticated } = useAuthStore();
 
+  // Đồng bộ hồ sơ mới nhất từ server khi mở lại app (tránh dữ liệu stale từ AsyncStorage)
+  useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return;
+    let isActive = true;
+    authService
+      .getMe()
+      .then((me) => {
+        if (isActive && me) {
+          useAuthStore.getState().updateUser({
+            username: me.username,
+            email: me.email,
+            phone: me.numberPhone || undefined,
+            avatar: me.avatarUrl || undefined,
+          });
+        }
+      })
+      .catch(() => {
+        // Bỏ qua nếu thiết bị đang ngoại tuyến; interceptor sẽ xử lý nếu 401
+      });
+    return () => {
+      isActive = false;
+    };
+  }, [isHydrated, isAuthenticated]);
+
   if (!isHydrated) {
     return <LoadingScreen message="Đang khởi tạo..." />;
   }
 
   return (
-    <NavigationContainer>
+    <NavigationContainer linking={linkingConfig}>
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         {!isAuthenticated ? (
           // --- Chưa đăng nhập ---

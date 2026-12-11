@@ -3,19 +3,18 @@ import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   ScrollView,
   Image,
   TouchableOpacity,
   Modal,
   TextInput,
   Platform,
-  StatusBar,
   KeyboardAvoidingView,
   Animated,
   Share,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
@@ -629,7 +628,7 @@ const CommunityScreen = () => {
   const getActivePost = () => commentModalPostId ? moments.find((p) => p.id === commentModalPostId) : null;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Cộng Đồng</Text>
@@ -819,7 +818,7 @@ const CommunityScreen = () => {
                     style={styles.gdActionBtn}
                     onPress={() =>
                       navigation.navigate('Conversation', {
-                        chatId: item.id,
+                        chatId: `community_${item.id}`,
                         chatName: item.author,
                         isDirect: true,
                         memberCount: 2,
@@ -985,9 +984,9 @@ const CommunityScreen = () => {
 // ─── Styles ────────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background, paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0 },
+  safeArea: { flex: 1, backgroundColor: colors.background },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, backgroundColor: colors.background },
-  headerTitle: { fontSize: 28, fontWeight: '800', color: '#5D3A29' },
+  headerTitle: { fontSize: 28, fontWeight: '800', color: colors.heading },
   createPostBtn: { width: 40, height: 40, backgroundColor: colors.primary, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
 
   tabContainer: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: colors.border, paddingHorizontal: 20, backgroundColor: colors.background },

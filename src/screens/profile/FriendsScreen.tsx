@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   RefreshControl,
   StatusBar,
-  Platform,
   Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,19 +22,23 @@ import friendService, {
   FriendSearchHit,
 } from '../../services/api/friendService';
 import authService from '../../services/api/authService';
+import { colors } from '../../theme/colors';
+import { getApiErrorMessage, getApiStatus } from '../../utils/apiError';
 
 const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-  danger: '#D32F2F',
+  primary: colors.primary,
+  primaryDark: colors.primaryDark,
+  heading: colors.heading,
+  text: colors.textPrimary,
+  sub: colors.textSecondary,
+  bg: colors.background,
+  card: colors.card,
+  border: colors.border,
+  borderLight: colors.borderLight,
+  success: colors.success,
+  warning: colors.warning,
+  danger: colors.danger,
+  dangerBg: colors.dangerBg,
 };
 
 type FriendTab = 'friends' | 'requests' | 'search';
@@ -55,6 +58,7 @@ const FriendsScreen = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<FriendSearchHit[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,6 +73,7 @@ const FriendsScreen = () => {
     email?: string;
     numberPhone?: string;
     avatarUrl?: string;
+    error?: string;
   }>({ visible: false, loading: false });
 
   // Modal xác nhận & thông báo
@@ -88,6 +93,16 @@ const FriendsScreen = () => {
   });
 
   const [loadError, setLoadError] = useState<string | null>(null);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchReqIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) {
+        clearTimeout(searchTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadAllFriendData = useCallback(async () => {
     setLoadError(null);
@@ -100,8 +115,8 @@ const FriendsScreen = () => {
       setFriends(friendRes.friends || []);
       setIncomingReqs(inRes.requests || []);
       setOutgoingReqs(outRes.requests || []);
-    } catch (err: any) {
-      setLoadError(err?.response?.data?.message || 'Không thể tải danh sách bạn bè.');
+    } catch (err: unknown) {
+      setLoadError(getApiErrorMessage(err, 'Không thể tải danh sách bạn bè.'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -117,22 +132,54 @@ const FriendsScreen = () => {
     loadAllFriendData();
   }, [loadAllFriendData]);
 
-  const handleSearchUsers = useCallback(async (q: string) => {
+  const handleSearchUsers = useCallback((q: string) => {
     setSearchQuery(q);
-    if (!q.trim()) {
+    setSearchError(null);
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+
+    const trimmed = q.trim();
+    const reqId = ++searchReqIdRef.current;
+
+    if (!trimmed) {
+      setIsSearching(false);
       setSearchResults([]);
       return;
     }
+
     setIsSearching(true);
-    try {
-      const res = await friendService.searchUsers(q.trim());
-      setSearchResults(res.users || []);
-    } catch {
-      setSearchResults([]);
-    } finally {
-      setIsSearching(false);
-    }
+    searchTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await friendService.searchUsers(trimmed);
+        if (reqId !== searchReqIdRef.current) return;
+        setSearchResults(res.users || []);
+      } catch (err: unknown) {
+        if (reqId !== searchReqIdRef.current) return;
+        setSearchResults([]);
+        setSearchError(getApiErrorMessage(err, 'Không thể tìm kiếm người dùng.'));
+      } finally {
+        if (reqId === searchReqIdRef.current) {
+          setIsSearching(false);
+        }
+      }
+    }, 350);
   }, []);
+
+  const refreshSearchSilently = useCallback(async () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    const reqId = ++searchReqIdRef.current;
+    try {
+      const res = await friendService.searchUsers(trimmed);
+      if (reqId !== searchReqIdRef.current) return;
+      setSearchResults(res.users || []);
+      setSearchError(null);
+    } catch {
+      // Giữ kết quả hiện tại nếu lần đồng bộ lại gặp lỗi tạm thời
+    }
+  }, [searchQuery]);
 
   const handleOpenUserProfile = async (userId: string, fallbackUsername: string) => {
     setViewingUser({
@@ -148,12 +195,16 @@ const FriendsScreen = () => {
         loading: false,
         userId,
         username: profile.username || fallbackUsername,
-        email: profile.email,
-        numberPhone: profile.numberPhone,
+        email: profile.email?.trim() || undefined,
+        numberPhone: profile.numberPhone?.trim() || undefined,
         avatarUrl: profile.avatarUrl,
       });
-    } catch {
-      setViewingUser((prev) => ({ ...prev, loading: false }));
+    } catch (err: unknown) {
+      setViewingUser((prev) => ({
+        ...prev,
+        loading: false,
+        error: getApiErrorMessage(err, 'Không thể tải hồ sơ người dùng.'),
+      }));
     }
   };
 
@@ -161,17 +212,20 @@ const FriendsScreen = () => {
     setActionUserId(targetUser.userId);
     try {
       const res = await friendService.sendFriendRequest(targetUser.userId);
-      const nextRelation = res?.status === 'active' ? 'friends' : 'outgoing';
+      const nextRelation = res?.status === 'accepted' ? 'friends' : 'outgoing';
       setSearchResults((prev) =>
         prev.map((u) => (u.userId === targetUser.userId ? { ...u, relation: nextRelation } : u))
       );
       await loadAllFriendData();
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (getApiStatus(err) === 409) {
+        await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
+      }
       setConfirmModal({
         visible: true,
         type: 'danger',
         title: 'Không thể gửi lời mời',
-        message: err?.response?.data?.message || 'Đã có lỗi xảy ra khi gửi lời mời kết bạn.',
+        message: getApiErrorMessage(err, 'Đã có lỗi xảy ra khi gửi lời mời kết bạn.'),
         confirmText: 'Đóng',
       });
     } finally {
@@ -184,13 +238,23 @@ const FriendsScreen = () => {
     try {
       await friendService.respondFriendRequest(req.userId, action);
       setIncomingReqs((prev) => prev.filter((r) => r.userId !== req.userId));
+      setSearchResults((prev) =>
+        prev.map((u) =>
+          u.userId === req.userId
+            ? { ...u, relation: action === 'accept' ? 'friends' : 'none' }
+            : u
+        )
+      );
       await loadAllFriendData();
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (getApiStatus(err) === 409) {
+        await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
+      }
       setConfirmModal({
         visible: true,
         type: 'danger',
         title: 'Lỗi xử lý',
-        message: err?.response?.data?.message || 'Không thể phản hồi lời mời kết bạn.',
+        message: getApiErrorMessage(err, 'Không thể phản hồi lời mời kết bạn.'),
         confirmText: 'Đóng',
       });
     } finally {
@@ -206,12 +270,15 @@ const FriendsScreen = () => {
       setSearchResults((prev) =>
         prev.map((u) => (u.userId === userId ? { ...u, relation: 'none' } : u))
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (getApiStatus(err) === 404 || getApiStatus(err) === 409) {
+        await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
+      }
       setConfirmModal({
         visible: true,
         type: 'danger',
         title: 'Lỗi',
-        message: err?.response?.data?.message || 'Không thể huỷ lời mời đã gửi.',
+        message: getApiErrorMessage(err, 'Không thể huỷ lời mời đã gửi.'),
         confirmText: 'Đóng',
       });
     } finally {
@@ -232,12 +299,18 @@ const FriendsScreen = () => {
         try {
           await friendService.unfriend(friend.userId);
           setFriends((prev) => prev.filter((f) => f.userId !== friend.userId));
-        } catch (err: any) {
+          setSearchResults((prev) =>
+            prev.map((u) => (u.userId === friend.userId ? { ...u, relation: 'none' } : u))
+          );
+        } catch (err: unknown) {
+          if (getApiStatus(err) === 404) {
+            await loadAllFriendData();
+          }
           setConfirmModal({
             visible: true,
             type: 'danger',
             title: 'Lỗi',
-            message: err?.response?.data?.message || 'Không thể huỷ kết bạn.',
+            message: getApiErrorMessage(err, 'Không thể huỷ kết bạn.'),
             confirmText: 'Đóng',
           });
         } finally {
@@ -253,7 +326,7 @@ const FriendsScreen = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -374,11 +447,13 @@ const FriendsScreen = () => {
                     <TouchableOpacity
                       style={styles.chatMiniBtn}
                       onPress={() =>
-                        navigation.navigate('Conversation', {
-                          chatId: f.userId,
-                          chatName: `@${f.username}`,
-                          isDirect: true,
-                          memberCount: 2,
+                        setConfirmModal({
+                          visible: true,
+                          type: 'notice',
+                          title: 'Tính năng đang phát triển',
+                          message:
+                            'Tính năng nhắn tin trực tiếp với bạn bè đang được phát triển và sẽ sớm ra mắt.',
+                          confirmText: 'Đã hiểu',
                         })
                       }
                     >
@@ -539,6 +614,18 @@ const FriendsScreen = () => {
                   Nhập username của bạn bè để tìm kiếm và gửi lời mời kết bạn.
                 </Text>
               </View>
+            ) : searchError && !isSearching ? (
+              <View style={styles.emptyBox}>
+                <Ionicons name="alert-circle-outline" size={34} color={C.danger} />
+                <Text style={styles.emptyTitle}>Không thể tìm kiếm</Text>
+                <Text style={styles.emptySub}>{searchError}</Text>
+                <TouchableOpacity
+                  style={[styles.acceptBtn, { marginTop: 14 }]}
+                  onPress={() => handleSearchUsers(searchQuery)}
+                >
+                  <Text style={styles.acceptBtnText}>Thử lại</Text>
+                </TouchableOpacity>
+              </View>
             ) : searchResults.length === 0 && !isSearching ? (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyTitle}>Không tìm thấy người dùng</Text>
@@ -633,11 +720,14 @@ const FriendsScreen = () => {
                   style={styles.profileModalAvatar}
                 />
                 <Text style={styles.modalTitle}>@{viewingUser.username}</Text>
-                {viewingUser.email ? (
-                  <Text style={styles.modalMessage}>Email: {viewingUser.email}</Text>
+                {viewingUser.error ? (
+                  <Text style={[styles.modalMessage, { color: C.danger }]}>{viewingUser.error}</Text>
                 ) : null}
-                {viewingUser.numberPhone ? (
-                  <Text style={styles.modalMessage}>SĐT: {viewingUser.numberPhone}</Text>
+                {viewingUser.email?.trim() ? (
+                  <Text style={styles.modalMessage}>Email: {viewingUser.email.trim()}</Text>
+                ) : null}
+                {viewingUser.numberPhone?.trim() ? (
+                  <Text style={styles.modalMessage}>SĐT: {viewingUser.numberPhone.trim()}</Text>
                 ) : null}
                 <Text style={styles.modalSubText}>Thành viên cộng đồng phượt thủ Road2D</Text>
               </>

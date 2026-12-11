@@ -1,8 +1,8 @@
 /**
  * LoginScreen.tsx
  *
- * Flow xác thực đồng bộ 100% với Road2D-Backend (module/authentication):
- * - [landing]       → Đăng nhập tài khoản hoặc Tiếp tục với Google (Dev bypass)
+ * Flow xác thực đồng bộ với Road2D-Backend (module/authentication):
+ * - [landing]       → Đăng nhập tài khoản hoặc Tạo tài khoản mới
  * - [login-form]    → Đăng nhập bằng Username + Password (POST /v1/auth/user/login)
  * - [register-form] → Tạo tài khoản mới với Username + Email + Password + ConfirmPassword (POST /v1/auth/user/register)
  * - [forgot-form]   → Quên mật khẩu gửi email khôi phục (POST /v1/auth/user/forget-password { mail })
@@ -10,8 +10,7 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import Svg, { Path } from 'react-native-svg';
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Image,
   ImageBackground,
@@ -32,6 +31,7 @@ import { Input } from '../../components/ui/Input';
 import authService from '../../services/api/authService';
 import tokenStorage from '../../services/storage/tokenStorage';
 import { useAuthStore } from '../../store/useAuthStore';
+import { getApiErrorMessage, getApiFieldErrors, getApiStatus } from '../../utils/apiError';
 import type { LoginScreenNavigationProp } from '../../types/navigation';
 
 type ScreenMode =
@@ -42,15 +42,6 @@ type ScreenMode =
   | 'reset-form';
 
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=200';
-
-const GoogleGLogo = () => (
-  <Svg width="20" height="20" viewBox="0 0 24 24" style={{ marginRight: 8 }}>
-    <Path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-    <Path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-    <Path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
-    <Path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-  </Svg>
-);
 
 const isStrongBackendPassword = (pw: string): boolean => {
   if (pw.length < 8 || pw.length > 32) return false;
@@ -65,11 +56,13 @@ const isStrongBackendPassword = (pw: string): boolean => {
 const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   const [mode, setMode] = useState<ScreenMode>('landing');
   const [isLoading, setIsLoading] = useState(false);
+  const regSourceRef = useRef<'landing' | 'login-form'>('landing');
 
   // Login form state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [formError, setFormError] = useState('');
+  const [loginFieldErrors, setLoginFieldErrors] = useState<Record<string, string>>({});
 
   // Register form state
   const [regUsername, setRegUsername] = useState('');
@@ -77,6 +70,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
   const [regError, setRegError] = useState('');
+  const [regFieldErrors, setRegFieldErrors] = useState<Record<string, string>>({});
 
   // Forgot & Reset Password form state
   const [forgotEmail, setForgotEmail] = useState('');
@@ -85,12 +79,16 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [resetError, setResetError] = useState('');
+  const [resetFieldErrors, setResetFieldErrors] = useState<Record<string, string>>({});
 
   const saveAndNavigate = async (accessToken: string, refreshToken: string, fallbackUsername?: string) => {
     await tokenStorage.saveTokens(accessToken, refreshToken);
     const uname = (fallbackUsername || username).trim();
     try {
       const me = await authService.getMe();
+      if (!me?.id) {
+        throw new Error('Không thể xác thực thông tin tài khoản. Vui lòng thử lại.');
+      }
       useAuthStore.getState().login({
         id: me.id,
         name: me.username || uname,
@@ -103,69 +101,45 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         createdTime: me.created_at,
         updatedTime: me.updated_at,
       });
-    } catch {
-      useAuthStore.getState().login({
-        id: 'user_' + Date.now(),
-        name: uname,
-        username: uname,
-        phone: '',
-        avatar: DEFAULT_AVATAR,
-      });
+    } catch (err) {
+      await tokenStorage.clearTokens();
+      throw err;
     }
-  };
-
-  const handleBypassLogin = async () => {
-    await tokenStorage.saveTokens('mock-access', 'mock-refresh');
-    useAuthStore.getState().login({
-      id: 'u_dev',
-      name: 'Developer',
-      phone: '0900000000',
-      numberPhone: '0900000000',
-      username: 'dev.r2d',
-      email: 'dev@road2d.app',
-      avatar: DEFAULT_AVATAR,
-    });
-  };
-
-  const handleNetworkError = (err: any) => {
-    if (!err?.response) {
-      Alert.alert(
-        'Không kết nối được server',
-        'Backend chưa phản hồi. Bạn có muốn vào chế độ xem giao diện không?',
-        [
-          { text: 'Hủy', style: 'cancel' },
-          { text: 'Vào xem UI', onPress: () => handleBypassLogin() },
-        ],
-      );
-      return true;
-    }
-    return false;
   };
 
   // ─── Username / Password Login ─────────────────────────────────────────────
   const handleLogin = async () => {
+    if (isLoading) return;
     if (!username.trim()) {
-      setFormError('Vui lòng nhập tên đăng nhập');
+      setLoginFieldErrors({ username: 'Vui lòng nhập tên đăng nhập.' });
+      setFormError('');
       return;
     }
     if (!password.trim()) {
-      setFormError('Vui lòng nhập mật khẩu');
+      setLoginFieldErrors({ password: 'Vui lòng nhập mật khẩu.' });
+      setFormError('');
       return;
     }
 
     setIsLoading(true);
     setFormError('');
+    setLoginFieldErrors({});
     try {
       const res = await authService.login({ username: username.trim(), password });
       await saveAndNavigate(res.data.access_token, res.data.refresh_token, username.trim());
-    } catch (err: any) {
-      if (handleNetworkError(err)) return;
-      const status = err?.response?.status;
-      const rawError = String(err?.response?.data?.error || err?.response?.data?.message || '');
+    } catch (err: unknown) {
+      const status = getApiStatus(err);
+      const fieldErrors = getApiFieldErrors(err);
       if (status === 401) {
         setFormError('Tên đăng nhập hoặc mật khẩu không chính xác.');
+      } else if (status === 400 && Object.keys(fieldErrors).length > 0) {
+        setLoginFieldErrors(fieldErrors);
+        const hasMapped = Boolean(fieldErrors.username || fieldErrors.password);
+        if (!hasMapped) {
+          setFormError(getApiErrorMessage(err, 'Thông tin đăng nhập không hợp lệ.'));
+        }
       } else {
-        setFormError(rawError || 'Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin.');
+        setFormError(getApiErrorMessage(err, 'Đăng nhập thất bại. Vui lòng thử lại.'));
       }
     } finally {
       setIsLoading(false);
@@ -174,22 +148,30 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
 
   // ─── Register New Account ──────────────────────────────────────────────────
   const handleRegisterAccount = async () => {
+    if (isLoading) return;
     const cleanUser = regUsername.trim();
     const cleanEmail = regEmail.trim();
+    setRegFieldErrors({});
     if (cleanUser.length < 4 || cleanUser.length > 16) {
-      setRegError('Tên tài khoản phải từ 4 đến 16 ký tự.');
+      setRegFieldErrors({ username: 'Tên tài khoản phải từ 4 đến 16 ký tự.' });
+      setRegError('');
       return;
     }
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setRegError('Vui lòng nhập địa chỉ Email hợp lệ.');
+      setRegFieldErrors({ email: 'Vui lòng nhập địa chỉ Email hợp lệ.' });
+      setRegError('');
       return;
     }
     if (!isStrongBackendPassword(regPassword)) {
-      setRegError('Mật khẩu phải từ 8–32 ký tự, bao gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).');
+      setRegFieldErrors({
+        password: 'Mật khẩu phải từ 8–32 ký tự, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).',
+      });
+      setRegError('');
       return;
     }
     if (regPassword !== regConfirm) {
-      setRegError('Mật khẩu xác nhận không khớp.');
+      setRegFieldErrors({ confirmPassword: 'Mật khẩu xác nhận không khớp.' });
+      setRegError('');
       return;
     }
 
@@ -202,15 +184,47 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         password: regPassword,
         confirmPassword: regConfirm,
       });
+    } catch (err: unknown) {
+      const status = getApiStatus(err);
+      const fieldErrors = getApiFieldErrors(err);
+      if (status === 400 && Object.keys(fieldErrors).length > 0) {
+        setRegFieldErrors(fieldErrors);
+        const hasMapped = Boolean(
+          fieldErrors.username ||
+            fieldErrors.email ||
+            fieldErrors.password ||
+            fieldErrors.confirmPassword
+        );
+        if (!hasMapped) {
+          setRegError(getApiErrorMessage(err, 'Thông tin đăng ký không hợp lệ.'));
+        }
+      } else {
+        setRegError(
+          getApiErrorMessage(
+            err,
+            'Không thể tạo tài khoản. Tên đăng nhập hoặc Email có thể đã tồn tại.'
+          )
+        );
+      }
+      setIsLoading(false);
+      return;
+    }
+
+    // Đăng ký đã thành công (200/201) — tách riêng lỗi đăng nhập tự động để tránh bấm đăng ký lại gây trùng.
+    try {
       const res = await authService.login({ username: cleanUser, password: regPassword });
       await saveAndNavigate(res.data.access_token, res.data.refresh_token, cleanUser);
-    } catch (err: any) {
-      if (handleNetworkError(err)) return;
-      const rawMsg =
-        err?.response?.data?.error ||
-        err?.response?.data?.message ||
-        'Không thể tạo tài khoản. Tên đăng nhập hoặc Email có thể đã tồn tại.';
-      setRegError(String(rawMsg));
+    } catch (loginErr: unknown) {
+      const msg = getApiErrorMessage(loginErr, 'Không thể đăng nhập tự động lúc này.');
+      setUsername(cleanUser);
+      setPassword('');
+      setFormError('');
+      setLoginFieldErrors({});
+      setMode('login-form');
+      Alert.alert(
+        'Đăng ký thành công',
+        `Tài khoản @${cleanUser} đã được tạo nhưng đăng nhập tự động chưa hoàn tất (${msg}). Vui lòng đăng nhập lại.`
+      );
     } finally {
       setIsLoading(false);
     }
@@ -218,6 +232,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
 
   // ─── Forgot Password ───────────────────────────────────────────────────────
   const handleForgotPassword = async () => {
+    if (isLoading) return;
     const cleanMail = forgotEmail.trim();
     if (!cleanMail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanMail)) {
       setForgotError('Vui lòng nhập địa chỉ Email đã đăng ký.');
@@ -242,13 +257,13 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           },
         ]
       );
-    } catch (err: any) {
-      if (handleNetworkError(err)) return;
-      const msg =
-        err?.response?.data?.error ||
-        err?.response?.data?.message ||
-        'Không thể gửi email khôi phục mật khẩu.';
-      setForgotError(String(msg));
+    } catch (err: unknown) {
+      const fieldErrors = getApiFieldErrors(err);
+      setForgotError(
+        fieldErrors.mail ||
+          fieldErrors.email ||
+          getApiErrorMessage(err, 'Không thể gửi email khôi phục mật khẩu.')
+      );
     } finally {
       setIsLoading(false);
     }
@@ -256,16 +271,22 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
 
   // ─── Reset Password with Token ─────────────────────────────────────────────
   const handleResetPassword = async () => {
+    if (isLoading) return;
+    setResetFieldErrors({});
     if (!resetToken.trim()) {
       setResetError('Vui lòng nhập mã Token khôi phục từ email.');
       return;
     }
     if (!isStrongBackendPassword(resetNewPassword)) {
-      setResetError('Mật khẩu mới phải từ 8–32 ký tự, bao gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).');
+      setResetFieldErrors({
+        password: 'Mật khẩu mới phải từ 8–32 ký tự, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).',
+      });
+      setResetError('');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      setResetError('Mật khẩu xác nhận không khớp.');
+      setResetFieldErrors({ confirm_password: 'Mật khẩu xác nhận không khớp.' });
+      setResetError('');
       return;
     }
 
@@ -278,17 +299,24 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           text: 'Đăng nhập ngay',
           onPress: () => {
             setPassword(resetNewPassword);
+            setFormError('');
+            setLoginFieldErrors({});
             setMode('login-form');
           },
         },
       ]);
-    } catch (err: any) {
-      if (handleNetworkError(err)) return;
-      const msg =
-        err?.response?.data?.error ||
-        err?.response?.data?.message ||
-        'Mã token không hợp lệ hoặc đã hết hạn.';
-      setResetError(String(msg));
+    } catch (err: unknown) {
+      const status = getApiStatus(err);
+      const fieldErrors = getApiFieldErrors(err);
+      if (status === 400 && Object.keys(fieldErrors).length > 0) {
+        setResetFieldErrors(fieldErrors);
+        const hasMapped = Boolean(fieldErrors.password || fieldErrors.confirm_password);
+        if (!hasMapped) {
+          setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
+        }
+      } else {
+        setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
+      }
     } finally {
       setIsLoading(false);
     }
@@ -327,7 +355,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   if (mode === 'landing') {
     return (
       <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+        <StatusBar barStyle="light-content" />
         <Background />
 
         <View style={styles.content}>
@@ -344,7 +372,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
 
           <View style={styles.bottomContainer}>
             <Button
-              title="Tiếp tục với Tài khoản"
+              title="Đăng nhập tài khoản"
               size="lg"
               style={{ backgroundColor: colors.authButtonBg }}
               textStyle={{ fontSize: 17 }}
@@ -352,16 +380,22 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               onPress={() => {
                 setMode('login-form');
                 setFormError('');
+                setLoginFieldErrors({});
               }}
             />
 
             <Button
-              title="Tiếp tục với Google"
+              title="Tạo tài khoản mới"
               variant="outline"
               size="lg"
               textStyle={{ fontSize: 17 }}
-              leftIcon={<GoogleGLogo />}
-              onPress={handleBypassLogin}
+              leftIcon={<Ionicons name="person-add-outline" size={20} color={colors.primary} />}
+              onPress={() => {
+                regSourceRef.current = 'landing';
+                setMode('register-form');
+                setRegError('');
+                setRegFieldErrors({});
+              }}
             />
 
             <Text style={styles.termsText}>
@@ -381,7 +415,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   if (mode === 'login-form') {
     return (
       <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+        <StatusBar barStyle="light-content" />
         <Background />
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -393,10 +427,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Tên tài khoản"
                 placeholder="Nhập tên tài khoản (4-16 ký tự)"
                 value={username}
-                onChangeText={(t) => { setUsername(t); setFormError(''); }}
+                onChangeText={(t) => {
+                  setUsername(t);
+                  setFormError('');
+                  setLoginFieldErrors((prev) => ({ ...prev, username: '' }));
+                }}
                 autoCapitalize="none"
                 autoCorrect={false}
                 returnKeyType="next"
+                error={loginFieldErrors.username}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -406,11 +445,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Mật khẩu"
                 placeholder="Nhập mật khẩu"
                 value={password}
-                onChangeText={(t) => { setPassword(t); setFormError(''); }}
+                onChangeText={(t) => {
+                  setPassword(t);
+                  setFormError('');
+                  setLoginFieldErrors((prev) => ({ ...prev, password: '' }));
+                }}
                 secureTextEntry
                 returnKeyType="done"
                 onSubmitEditing={handleLogin}
-                error={formError}
+                error={loginFieldErrors.password || formError}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -440,6 +483,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               <TouchableOpacity
                 style={styles.registerLinkButton}
                 onPress={() => {
+                  regSourceRef.current = 'login-form';
                   setRegUsername(username.trim());
                   setRegPassword(password);
                   setRegConfirm(password);
@@ -460,11 +504,11 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   if (mode === 'register-form') {
     return (
       <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+        <StatusBar barStyle="light-content" />
         <Background />
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <BackButton onPress={() => setMode('login-form')} />
+            <BackButton onPress={() => setMode(regSourceRef.current)} />
             <SmallLogo subtitle="Đăng ký tài khoản mới" />
 
             <View style={styles.formContainer}>
@@ -472,9 +516,14 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Tên tài khoản"
                 placeholder="Từ 4-16 ký tự (VD: DatNT)"
                 value={regUsername}
-                onChangeText={(t) => { setRegUsername(t); setRegError(''); }}
+                onChangeText={(t) => {
+                  setRegUsername(t);
+                  setRegError('');
+                  setRegFieldErrors((prev) => ({ ...prev, username: '' }));
+                }}
                 autoCapitalize="none"
                 autoCorrect={false}
+                error={regFieldErrors.username}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -484,10 +533,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Địa chỉ Email"
                 placeholder="VD: ban@gmail.com"
                 value={regEmail}
-                onChangeText={(t) => { setRegEmail(t); setRegError(''); }}
+                onChangeText={(t) => {
+                  setRegEmail(t);
+                  setRegError('');
+                  setRegFieldErrors((prev) => ({ ...prev, email: '' }));
+                }}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
+                error={regFieldErrors.email}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -497,8 +551,13 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Mật khẩu"
                 placeholder="Tối thiểu 8 ký tự (gồm Hoa, thường, số, ký tự ĐB)"
                 value={regPassword}
-                onChangeText={(t) => { setRegPassword(t); setRegError(''); }}
+                onChangeText={(t) => {
+                  setRegPassword(t);
+                  setRegError('');
+                  setRegFieldErrors((prev) => ({ ...prev, password: '' }));
+                }}
                 secureTextEntry
+                error={regFieldErrors.password}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -508,11 +567,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 label="Xác nhận mật khẩu"
                 placeholder="Nhập lại mật khẩu"
                 value={regConfirm}
-                onChangeText={(t) => { setRegConfirm(t); setRegError(''); }}
+                onChangeText={(t) => {
+                  setRegConfirm(t);
+                  setRegError('');
+                  setRegFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                }}
                 secureTextEntry
                 returnKeyType="done"
                 onSubmitEditing={handleRegisterAccount}
-                error={regError}
+                error={regFieldErrors.confirmPassword || regError}
                 style={styles.inputDark}
                 labelStyle={styles.labelLight}
                 inputContainerStyle={styles.inputContainerDark}
@@ -538,11 +601,11 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   if (mode === 'forgot-form') {
     return (
       <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+        <StatusBar barStyle="light-content" />
         <Background />
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <BackButton onPress={() => setMode('login-form')} />
+            <BackButton onPress={() => setMode(regSourceRef.current)} />
             <SmallLogo subtitle="Khôi phục mật khẩu qua Email" />
 
             <View style={styles.formContainer}>
@@ -590,7 +653,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   // ─── RESET PASSWORD FORM ───────────────────────────────────────────────────
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+      <StatusBar barStyle="light-content" />
       <Background />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -614,8 +677,13 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               label="Mật khẩu mới"
               placeholder="Tối thiểu 8 ký tự"
               value={resetNewPassword}
-              onChangeText={(t) => { setResetNewPassword(t); setResetError(''); }}
+              onChangeText={(t) => {
+                setResetNewPassword(t);
+                setResetError('');
+                setResetFieldErrors((prev) => ({ ...prev, password: '' }));
+              }}
               secureTextEntry
+              error={resetFieldErrors.password}
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
@@ -625,11 +693,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               label="Nhập lại mật khẩu mới"
               placeholder="Xác nhận mật khẩu mới"
               value={resetConfirmPassword}
-              onChangeText={(t) => { setResetConfirmPassword(t); setResetError(''); }}
+              onChangeText={(t) => {
+                setResetConfirmPassword(t);
+                setResetError('');
+                setResetFieldErrors((prev) => ({ ...prev, confirm_password: '' }));
+              }}
               secureTextEntry
               returnKeyType="done"
               onSubmitEditing={handleResetPassword}
-              error={resetError}
+              error={resetFieldErrors.confirm_password || resetError}
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}

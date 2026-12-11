@@ -42,6 +42,7 @@ import {
   decodePolyline,
 } from '../../services/api/goongMapService';
 import planningService, { RoutePreviewSummary } from '../../services/api/planningService';
+import { colors } from '../../theme/colors';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 // Chiều cao map khi bàn phím đóng: mở rộng bản đồ chiếm trọn không gian, ôm sát cụm ô nhập bên dưới
@@ -49,21 +50,8 @@ const NORMAL_MAP_HEIGHT = Math.max(Math.round(SCREEN_HEIGHT * 0.62), SCREEN_HEIG
 // Chiều cao map khi bàn phím mở: co lại 120px để panel trồi lên trên bàn phím
 const KEYBOARD_MAP_HEIGHT = 120;
 
-// ─── Brand colors ─────────────────────────────────────────────────────────────
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E0D5CC',
-  success: '#4CAF50',
-  danger: '#FF5252',
-  mapBg: '#241810',
-  mapDark: '#1A110B',
-};
+const MAP_BG = '#241810';
+const MAP_DARK = '#1A110B';
 
 type Waypoint = PlaceDetail;
 export interface StopWaypoint extends PlaceDetail {
@@ -150,7 +138,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           activeOpacity={0.7}
         >
-          <Ionicons name="close" size={16} color={C.heading} />
+          <Ionicons name="close" size={16} color={colors.heading} />
         </TouchableOpacity>
       </View>
     );
@@ -165,7 +153,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
           value={query}
           onChangeText={handleChange}
           placeholder={placeholder}
-          placeholderTextColor={C.border}
+          placeholderTextColor={colors.border}
           multiline={false}
           numberOfLines={1}
           onFocus={() => {
@@ -178,7 +166,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
           returnKeyType="search"
         />
         {loading ? (
-          <ActivityIndicator size="small" color={C.primary} style={{ marginLeft: 6 }} />
+          <ActivityIndicator size="small" color={colors.primary} style={{ marginLeft: 6 }} />
         ) : query.length > 0 ? (
           <TouchableOpacity
             style={sb.inputClearBtn}
@@ -188,7 +176,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
             }}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Ionicons name="close" size={16} color={C.sub} />
+            <Ionicons name="close" size={16} color={colors.textSecondary} />
           </TouchableOpacity>
         ) : null}
       </View>
@@ -210,7 +198,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
                 <Ionicons
                   name="location-outline"
                   size={15}
-                  color={C.primary}
+                  color={colors.primary}
                   style={{ flexShrink: 0, marginRight: 8 }}
                 />
                 <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
@@ -238,14 +226,14 @@ const sb = StyleSheet.create({
     backgroundColor: '#F7F3EE',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     paddingHorizontal: 10,
     minHeight: 40,
     marginBottom: 4,
     overflow: 'hidden',
   },
   inputRowFocused: {
-    borderColor: C.primary,
+    borderColor: colors.primary,
     backgroundColor: '#FFFFFF',
   },
   dot: {
@@ -258,7 +246,7 @@ const sb = StyleSheet.create({
   input: {
     flex: 1,
     fontSize: 13,
-    color: C.text,
+    color: colors.textPrimary,
     paddingVertical: 0,
     paddingHorizontal: 0,
     height: 38,
@@ -278,7 +266,7 @@ const sb = StyleSheet.create({
     backgroundColor: '#F7F3EE',
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: C.primary,
+    borderColor: colors.primary,
     paddingHorizontal: 10,
     paddingVertical: 5,
     minHeight: 44,
@@ -304,12 +292,12 @@ const sb = StyleSheet.create({
   selectedName: {
     fontSize: 14,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     flexShrink: 1,
   },
   selectedAddr: {
     fontSize: 11,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 1,
     flexShrink: 1,
   },
@@ -317,7 +305,7 @@ const sb = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     overflow: 'hidden',
     marginBottom: 8,
     elevation: 3,
@@ -338,12 +326,12 @@ const sb = StyleSheet.create({
   predName: {
     fontSize: 13,
     fontWeight: '600',
-    color: C.heading,
+    color: colors.heading,
     flexShrink: 1,
   },
   predAddr: {
     fontSize: 11,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 1,
     flexShrink: 1,
   },
@@ -354,7 +342,7 @@ export const CreateRouteScreen: React.FC = () => {
   const navigation = useNavigation<CreateRouteScreenNavigationProp>();
   const route = useRoute<any>();
   const webviewRef = useRef<WebView>(null);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const [phase, setPhase] = useState<Phase>(0);
   const [origin, setOrigin] = useState<Waypoint | null>(route.params?.initialOrigin || null);
@@ -429,6 +417,7 @@ export const CreateRouteScreen: React.FC = () => {
 
   // Preview route via planning API (v1/planning/review / preview)
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  const [isOptimizing, setIsOptimizing] = useState(false);
   const [previewSummary, setPreviewSummary] = useState<RoutePreviewSummary | null>(null);
 
   const allWaypoints: Waypoint[] = useMemo(() => [
@@ -625,33 +614,156 @@ export const CreateRouteScreen: React.FC = () => {
     };
   }, [origin, destination]);
 
-  // ── Tính toán lộ trình và quay trở lại CreateTripScreen ──
+  // ── Tối ưu thứ tự điểm dừng cho đường ngắn nhất (GET /v1/goong/trips) ──
+  const handleOptimizeStopsOrder = useCallback(async () => {
+    if (!origin || !destination || stops.length < 2) return;
+
+    if (allWaypoints.length < 10) {
+      Alert.alert(
+        'Cần tối thiểu 10 điểm để tối ưu',
+        `Thuật toán tối ưu thứ tự trạm dừng (GET /v1/goong/trips) yêu cầu tổng cộng ít nhất 10 điểm trên tuyến (hiện có ${allWaypoints.length}/10 điểm gồm điểm đầu, các trạm dừng và điểm cuối).`
+      );
+      return;
+    }
+
+    setIsOptimizing(true);
+    try {
+      const result = await goongMapService.optimizeTrip({
+        origin: { lat: origin.lat, lng: origin.lng },
+        destination: { lat: destination.lat, lng: destination.lng },
+        waypoints: stops.map((s) => ({ lat: s.lat, lng: s.lng })),
+        roundtrip: false,
+        vehicle: 'bike',
+      });
+
+      if (!result || !Array.isArray(result.visit_order) || result.visit_order.length === 0) {
+        Alert.alert('Không thể tối ưu lộ trình', 'Máy chủ chưa trả về thứ tự tối ưu hợp lệ. Vui lòng thử lại.');
+        return;
+      }
+
+      const sortedStops = [...result.visit_order].sort(
+        (a, b) => a.trips_index - b.trips_index || a.waypoint_index - b.waypoint_index
+      );
+      const pickedIndices = new Set<number>();
+      const reordered: StopWaypoint[] = [];
+
+      for (const item of sortedStops) {
+        const stopIdx = item.input_index - 1;
+        if (stopIdx >= 0 && stopIdx < stops.length && !pickedIndices.has(stopIdx)) {
+          pickedIndices.add(stopIdx);
+          reordered.push(stops[stopIdx]);
+        }
+      }
+      stops.forEach((st, idx) => {
+        if (!pickedIndices.has(idx)) {
+          reordered.push(st);
+        }
+      });
+
+      setStops(reordered);
+
+      const primaryTrip = result.trips?.[0];
+      if (primaryTrip?.geometry) {
+        const decodedCoords = decodePolyline(primaryTrip.geometry);
+        if (decodedCoords.length >= 2) {
+          setLegs([
+            {
+              coords: decodedCoords,
+              distanceM: Math.round(primaryTrip.distance || 0),
+              durationS: Math.round(primaryTrip.duration || 0),
+            },
+          ]);
+        }
+      }
+
+      const distLabel = primaryTrip?.distance ? fmtDistance(primaryTrip.distance) : '';
+      Alert.alert(
+        'Đã tối ưu thứ tự trạm dừng',
+        distLabel
+          ? `Các trạm dừng đã được sắp xếp lại theo hành trình ngắn nhất (~${distLabel}).`
+          : 'Các trạm dừng đã được sắp xếp lại theo hành trình ngắn nhất.'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Không thể tối ưu thứ tự trạm dừng.';
+      Alert.alert('Lỗi tối ưu lộ trình', msg);
+    } finally {
+      setIsOptimizing(false);
+    }
+  }, [origin, destination, stops, allWaypoints]);
+
+  // ── Tính toán lộ trình (ưu tiên POST /v1/planning/preview) và quay trở lại CreateTripScreen ──
   const fetchRouteAndFinish = useCallback(async () => {
     setRouteLoading(true);
     setLegs([]);
     const pts = allWaypoints;
-    const results: RouteLeg[] = [];
+    let results: RouteLeg[] = [];
+    let mainBranchPreview: any = undefined;
+    let usedBackendPreview = false;
+
+    const hasRealPlaceIds = pts.every((wp) => {
+      const pid = String(wp.place_id || '').trim();
+      return (
+        pid.length > 0 &&
+        !pid.startsWith('origin_') &&
+        !pid.startsWith('dest_') &&
+        !pid.startsWith('stop_') &&
+        !pid.startsWith('loc_') &&
+        !pid.startsWith('pin_')
+      );
+    });
+
+    if (hasRealPlaceIds && pts.length >= 2) {
+      try {
+        const preview = await planningService.previewRouteFromWaypoints(
+          pts.map((p) => ({
+            place_id: p.place_id,
+            name: p.name,
+            lat: p.lat,
+            lng: p.lng,
+          }))
+        );
+        if (preview && Array.isArray(preview.legs) && preview.legs.length === pts.length - 1) {
+          mainBranchPreview = preview.raw;
+          results = preview.legs.map((leg, i) => ({
+            coords:
+              leg.polyline
+                ? decodePolyline(leg.polyline)
+                : [
+                    [pts[i].lng, pts[i].lat],
+                    [pts[i + 1].lng, pts[i + 1].lat],
+                  ],
+            distanceM: leg.distanceM || 0,
+            durationS: leg.durationS || 0,
+          }));
+          usedBackendPreview = true;
+        }
+      } catch {
+        usedBackendPreview = false;
+      }
+    }
 
     let hasError = false;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const leg = await goongMapService.getDirections(
-        { lat: pts[i].lat, lng: pts[i].lng },
-        { lat: pts[i + 1].lat, lng: pts[i + 1].lng },
-        'bike'
-      );
-      if (!leg) {
-        hasError = true;
-      }
-      results.push(
-        leg ?? {
-          coords: [
-            [pts[i].lng, pts[i].lat],
-            [pts[i + 1].lng, pts[i + 1].lat],
-          ],
-          distanceM: 0,
-          durationS: 0,
+    if (!usedBackendPreview) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const leg = await goongMapService.getDirections(
+          { lat: pts[i].lat, lng: pts[i].lng },
+          { lat: pts[i + 1].lat, lng: pts[i + 1].lng },
+          'bike'
+        );
+        if (!leg) {
+          hasError = true;
         }
-      );
+        results.push(
+          leg ?? {
+            coords: [
+              [pts[i].lng, pts[i].lat],
+              [pts[i + 1].lng, pts[i + 1].lat],
+            ],
+            distanceM: 0,
+            durationS: 0,
+          }
+        );
+      }
     }
 
     setLegs(results);
@@ -680,7 +792,6 @@ export const CreateRouteScreen: React.FC = () => {
       totalDurationS,
       duration: fmtDuration(totalDurationS),
       stopsCount: stops.length,
-      image: 'https://images.unsplash.com/photo-1558981806-ec527fa84c39?q=80&w=600',
       origin,
       destination,
       stops: stops.map((s, idx) => ({
@@ -691,6 +802,7 @@ export const CreateRouteScreen: React.FC = () => {
       waypoints: allWaypoints,
       legs: results,
       polylineCoords: results.flatMap((l) => l.coords),
+      mainBranchPreview,
     };
 
     (navigation as any).navigate('CreateTrip', {
@@ -719,10 +831,10 @@ export const CreateRouteScreen: React.FC = () => {
   // ── Phase panels ──
   const renderPhase0 = () => (
     <View style={styles.panel}>
-      <Text style={styles.panelLabel}>ĐIỂM XUẤT PHÁT</Text>
+      <Text style={styles.panelLabel}>Điểm xuất phát</Text>
       <SearchBox
         placeholder="Tìm điểm xuất phát..."
-        dotColor={C.success}
+        dotColor={colors.success}
         value={origin}
         onSelect={setOrigin}
         onClear={() => setOrigin(null)}
@@ -740,17 +852,17 @@ export const CreateRouteScreen: React.FC = () => {
           onPress={handleSwapOriginDestination}
           activeOpacity={0.75}
         >
-          <Ionicons name="swap-vertical" size={17} color={C.primary} style={{ marginRight: 4 }} />
+          <Ionicons name="swap-vertical" size={17} color={colors.primary} style={{ marginRight: 4 }} />
           <Text style={styles.swapBtnText} numberOfLines={1} allowFontScaling={false}>
             Đảo chiều điểm đầu - cuối
           </Text>
         </TouchableOpacity>
         <View style={styles.swapDividerLine} />
       </View>
-      <Text style={styles.panelLabel}>ĐIỂM ĐẾN</Text>
+      <Text style={styles.panelLabel}>Điểm đến</Text>
       <SearchBox
         placeholder="Tìm điểm đến..."
-        dotColor={C.danger}
+        dotColor={colors.danger}
         value={destination}
         onSelect={setDestination}
         onClear={() => setDestination(null)}
@@ -769,7 +881,7 @@ export const CreateRouteScreen: React.FC = () => {
       {/* Summary */}
       <View style={styles.routeSummary}>
         <View style={[styles.chip, { backgroundColor: '#E8F5E9' }]}>
-          <View style={[styles.chipDot, { backgroundColor: C.success }]} />
+          <View style={[styles.chipDot, { backgroundColor: colors.success }]} />
           <Text
             style={[styles.chipText, { color: '#2E7D32' }]}
             numberOfLines={1}
@@ -778,9 +890,9 @@ export const CreateRouteScreen: React.FC = () => {
             {origin?.name}
           </Text>
         </View>
-        <Ionicons name="chevron-forward" size={14} color={C.sub} style={{ flexShrink: 0 }} />
+        <Ionicons name="chevron-forward" size={14} color={colors.textSecondary} style={{ flexShrink: 0 }} />
         <View style={[styles.chip, { backgroundColor: '#FFEBEE' }]}>
-          <View style={[styles.chipDot, { backgroundColor: C.danger }]} />
+          <View style={[styles.chipDot, { backgroundColor: colors.danger }]} />
           <Text
             style={[styles.chipText, { color: '#C62828' }]}
             numberOfLines={1}
@@ -791,7 +903,47 @@ export const CreateRouteScreen: React.FC = () => {
         </View>
       </View>
 
-      <Text style={styles.panelLabel}>ĐIỂM DỪNG DỌC ĐƯỜNG (TUỲ CHỌN)</Text>
+      <View style={styles.phase1HeaderRow}>
+        <Text style={[styles.panelLabel, { flex: 1, marginBottom: 0 }]}>
+          Điểm dừng dọc đường (tuỳ chọn)
+        </Text>
+        {stops.length >= 2 && (
+          <TouchableOpacity
+            style={[
+              styles.optimizeStopsBtn,
+              allWaypoints.length < 10 && styles.optimizeStopsBtnMuted,
+              isOptimizing && { opacity: 0.7 },
+            ]}
+            onPress={handleOptimizeStopsOrder}
+            disabled={isOptimizing}
+            activeOpacity={0.8}
+          >
+            {isOptimizing ? (
+              <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 5 }} />
+            ) : (
+              <Ionicons
+                name="swap-vertical-outline"
+                size={14}
+                color={allWaypoints.length >= 10 ? colors.primary : colors.textSecondary}
+                style={{ marginRight: 4 }}
+              />
+            )}
+            <Text
+              style={[
+                styles.optimizeStopsBtnText,
+                allWaypoints.length < 10 && styles.optimizeStopsBtnTextMuted,
+              ]}
+              numberOfLines={1}
+            >
+              {isOptimizing
+                ? 'Đang tối ưu...'
+                : allWaypoints.length >= 10
+                  ? 'Tối ưu thứ tự'
+                  : `Tối ưu (${allWaypoints.length}/10)`}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
       <Text style={styles.panelHint}>
         Thêm các trạm dừng chân hoặc quán ăn yêu thích dọc tuyến đường của bạn.
       </Text>
@@ -815,14 +967,14 @@ export const CreateRouteScreen: React.FC = () => {
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={styles.stopDeleteBtn}
             >
-              <Ionicons name="trash-outline" size={17} color={C.primary} />
+              <Ionicons name="trash-outline" size={17} color={colors.primary} />
             </TouchableOpacity>
           </View>
 
           {/* Ô nhập thời gian dừng nghỉ */}
           <View style={styles.stayTimeBox}>
             <View style={styles.stayTimeHeader}>
-              <Ionicons name="time-outline" size={15} color={C.primary} />
+              <Ionicons name="time-outline" size={15} color={colors.primary} />
               <Text style={styles.stayTimeLabel}>Thời gian dừng nghỉ:</Text>
               <View style={styles.stayInputWrapper}>
                 <TextInput
@@ -867,17 +1019,17 @@ export const CreateRouteScreen: React.FC = () => {
 
       {/* Add stop search */}
       <View style={[sb.inputRow, { borderStyle: 'dashed', marginTop: 4 }]}>
-        <Ionicons name="add-circle-outline" size={18} color={C.primary} />
+        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
         <TextInput
           style={[sb.input, { marginLeft: 6 }]}
           value={stopQuery}
           onChangeText={handleStopQuery}
           onFocus={() => scrollRef.current?.scrollToEnd({ animated: true })}
           placeholder="Thêm điểm dừng..."
-          placeholderTextColor={C.border}
+          placeholderTextColor={colors.border}
           returnKeyType="search"
         />
-        {stopLoading && <ActivityIndicator size="small" color={C.primary} />}
+        {stopLoading && <ActivityIndicator size="small" color={colors.primary} />}
       </View>
 
       {stopPreds.length > 0 && (
@@ -891,7 +1043,7 @@ export const CreateRouteScreen: React.FC = () => {
               <Ionicons
                 name="location-outline"
                 size={15}
-                color={C.primary}
+                color={colors.primary}
                 style={{ marginRight: 8 }}
               />
               <View style={{ flex: 1 }}>
@@ -917,7 +1069,7 @@ export const CreateRouteScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={C.mapDark} />
+      <StatusBar barStyle="light-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -928,7 +1080,7 @@ export const CreateRouteScreen: React.FC = () => {
             else navigation.goBack();
           }}
         >
-          <Ionicons name="arrow-back" size={22} color={C.heading} />
+          <Ionicons name="arrow-back" size={22} color={colors.heading} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>{PHASE_TITLES[phase]}</Text>
         <View style={{ width: 40 }} />
@@ -972,20 +1124,20 @@ export const CreateRouteScreen: React.FC = () => {
             <View style={styles.floatingMetricCard} pointerEvents="none">
               {isPreviewLoading ? (
                 <View style={styles.floatingMetricLoading}>
-                  <ActivityIndicator size="small" color={C.primary} style={{ marginRight: 6 }} />
+                  <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 6 }} />
                   <Text style={styles.floatingMetricLoadingText}>Đang tính toán tuyến...</Text>
                 </View>
               ) : (
                 <View style={styles.floatingMetricContent}>
                   <View style={styles.floatingMetricItem}>
-                    <Ionicons name="navigate" size={14} color={C.primary} style={{ marginRight: 4 }} />
+                    <Ionicons name="navigate" size={14} color={colors.primary} style={{ marginRight: 4 }} />
                     <Text style={styles.floatingMetricVal}>
                       {previewSummary?.distanceFormatted || (legs[0] ? fmtDistance(legs[0].distanceM) : '--')}
                     </Text>
                   </View>
                   <View style={styles.floatingMetricDivider} />
                   <View style={styles.floatingMetricItem}>
-                    <Ionicons name="time" size={14} color={C.primary} style={{ marginRight: 4 }} />
+                    <Ionicons name="time" size={14} color={colors.primary} style={{ marginRight: 4 }} />
                     <Text style={styles.floatingMetricVal}>
                       {previewSummary?.durationFormatted || (legs[0] ? fmtDuration(legs[0].durationS) : '--')}
                     </Text>
@@ -1006,7 +1158,7 @@ export const CreateRouteScreen: React.FC = () => {
           ) : null}
           {routeLoading && (
             <View style={styles.routeLoader}>
-              <ActivityIndicator color={C.primary} size="large" />
+              <ActivityIndicator color={colors.primary} size="large" />
               <Text style={styles.routeLoaderText}>Đang tính lộ trình xe máy qua backend...</Text>
             </View>
           )}
@@ -1081,7 +1233,7 @@ export const CreateRouteScreen: React.FC = () => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
     paddingTop: 0,
     paddingBottom: 4,
   },
@@ -1091,9 +1243,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingVertical: 13,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
     borderBottomWidth: 1,
-    borderBottomColor: C.border,
+    borderBottomColor: colors.border,
   },
   backBtn: {
     width: 40,
@@ -1106,30 +1258,30 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   phaseBar: {
     flexDirection: 'row',
     height: 3,
-    backgroundColor: C.border,
+    backgroundColor: colors.border,
   },
   phaseSegment: {
     flex: 1,
     backgroundColor: 'transparent',
   },
   phaseSegmentActive: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
   },
   mapWrap: {
-    backgroundColor: C.mapDark,
+    backgroundColor: MAP_DARK,
     position: 'relative',
     overflow: 'hidden',
   },
   phase0Container: {
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   scrollPhase0: {
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   scrollContentPhase0: {
     paddingHorizontal: 16,
@@ -1138,7 +1290,7 @@ const styles = StyleSheet.create({
   },
   webview: {
     flex: 1,
-    backgroundColor: C.mapBg,
+    backgroundColor: MAP_BG,
   },
   mapBadge: {
     position: 'absolute',
@@ -1198,7 +1350,7 @@ const styles = StyleSheet.create({
   },
   floatingMetricLoadingText: {
     fontSize: 12,
-    color: C.heading,
+    color: colors.heading,
     fontWeight: '600',
   },
   routeLoader: {
@@ -1215,30 +1367,30 @@ const styles = StyleSheet.create({
   },
   scroll: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   scrollContent: {
     padding: 16,
     paddingBottom: 24,
   },
   panel: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 14,
     padding: 10,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     overflow: 'hidden',
   },
   panelLabel: {
     fontSize: 10,
     fontWeight: '800',
-    color: C.sub,
+    color: colors.textSecondary,
     letterSpacing: 0.6,
     marginBottom: 2,
   },
   panelHint: {
     fontSize: 12,
-    color: C.sub,
+    color: colors.textSecondary,
     marginBottom: 8,
     lineHeight: 16,
   },
@@ -1251,7 +1403,7 @@ const styles = StyleSheet.create({
   swapDividerLine: {
     flex: 1,
     height: 1,
-    backgroundColor: C.border,
+    backgroundColor: colors.border,
   },
   swapCircleBtn: {
     flexDirection: 'row',
@@ -1261,7 +1413,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     marginHorizontal: 8,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
@@ -1272,7 +1424,7 @@ const styles = StyleSheet.create({
   swapBtnText: {
     fontSize: 11,
     fontWeight: '700',
-    color: C.primary,
+    color: colors.primary,
   },
   routeSummary: {
     flexDirection: 'row',
@@ -1338,7 +1490,7 @@ const styles = StyleSheet.create({
   stayTimeLabel: {
     fontSize: 12,
     fontWeight: '600',
-    color: C.heading,
+    color: colors.heading,
     flex: 1,
   },
   stayInputWrapper: {
@@ -1347,7 +1499,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAF5EE',
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     paddingHorizontal: 8,
     paddingVertical: 3,
     gap: 4,
@@ -1355,14 +1507,14 @@ const styles = StyleSheet.create({
   stayInput: {
     fontSize: 13,
     fontWeight: '700',
-    color: C.primaryDark,
+    color: colors.primaryDark,
     textAlign: 'center',
     minWidth: 28,
     padding: 0,
   },
   stayInputUnit: {
     fontSize: 11,
-    color: C.sub,
+    color: colors.textSecondary,
     fontWeight: '500',
   },
   quickStayRow: {
@@ -1380,13 +1532,13 @@ const styles = StyleSheet.create({
     borderColor: '#EFE6DE',
   },
   quickStayChipActive: {
-    backgroundColor: C.primary,
-    borderColor: C.primary,
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
   },
   quickStayChipText: {
     fontSize: 11,
     fontWeight: '600',
-    color: C.sub,
+    color: colors.textSecondary,
   },
   quickStayChipTextActive: {
     color: '#FFFFFF',
@@ -1396,9 +1548,39 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  phase1HeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  optimizeStopsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: '#FAF5EE',
+    borderWidth: 1,
+    borderColor: colors.primary,
+    flexShrink: 0,
+  },
+  optimizeStopsBtnMuted: {
+    backgroundColor: '#F5EFE9',
+    borderColor: colors.border,
+  },
+  optimizeStopsBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  optimizeStopsBtnTextMuted: {
+    color: colors.textSecondary,
   },
   stopBadgeText: {
     color: '#FFF',
@@ -1411,23 +1593,23 @@ const styles = StyleSheet.create({
   stopName: {
     fontSize: 13,
     fontWeight: '600',
-    color: C.heading,
+    color: colors.heading,
   },
   stopAddr: {
     fontSize: 11,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 1,
   },
   ctaBar: {
     paddingHorizontal: 20,
     paddingTop: 10,
     paddingBottom: 16,
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderTopWidth: 1,
-    borderTopColor: C.border,
+    borderTopColor: colors.border,
   },
   ctaBtn: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     borderRadius: 14,
     minHeight: 52,
     paddingVertical: 12,
@@ -1435,14 +1617,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: C.primary,
+    shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
     elevation: 4,
   },
   ctaBtnOff: {
-    backgroundColor: C.border,
+    backgroundColor: colors.border,
     shadowOpacity: 0,
     elevation: 0,
   },

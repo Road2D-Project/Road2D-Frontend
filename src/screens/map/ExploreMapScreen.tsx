@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { ExploreMapScreenNavigationProp } from '../../types/navigation';
 import { colors } from '../../theme/colors';
 import { SharedGoongMap, MapWaypoint } from '../../components/map/SharedGoongMap';
@@ -22,28 +22,34 @@ import tripService from '../../services/api/tripService';
 interface RouteCard {
   id: string;
   name: string;
-  rating: number;
-  reviews: number;
   km: number;
   tags: string[];
-  riders: number;
-  image: string;
-  coords: { latitude: number; longitude: number };
+  riders?: number;
+  image?: string;
+  coords?: { latitude: number; longitude: number };
   destCoords?: { latitude: number; longitude: number };
   destName?: string;
   isBackendTrip?: boolean;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidCoord(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(lat === 0 && lng === 0)
+  );
 }
 
 const CATALOG_ROUTES: RouteCard[] = [
   {
     id: 'cat_ha_giang',
     name: 'Hà Giang Loop',
-    rating: 4.8,
-    reviews: 247,
     km: 350,
-    tags: ['Khó', 'Đường núi'],
-    riders: 12,
-    image: 'https://images.unsplash.com/photo-1599423423926-17b5db30303a?q=80&w=300',
+    tags: ['Gợi ý mẫu', 'Đường núi'],
     coords: { latitude: 22.8233, longitude: 104.9836 },
     destCoords: { latitude: 23.2756, longitude: 105.3623 },
     destName: 'Đồng Văn - Mã Pí Lèng',
@@ -51,12 +57,8 @@ const CATALOG_ROUTES: RouteCard[] = [
   {
     id: 'cat_bau_trang',
     name: 'Bàu Trắng - Mũi Né',
-    rating: 4.5,
-    reviews: 120,
     km: 65,
-    tags: ['Cảnh đẹp', 'Dễ'],
-    riders: 5,
-    image: 'https://images.unsplash.com/photo-1549880181-56a44cf4a9a5?q=80&w=300',
+    tags: ['Gợi ý mẫu', 'Ven biển'],
     coords: { latitude: 10.9333, longitude: 108.2833 },
     destCoords: { latitude: 11.085, longitude: 108.244 },
     destName: 'Đồi Cát Bàu Trắng',
@@ -64,12 +66,8 @@ const CATALOG_ROUTES: RouteCard[] = [
   {
     id: 'cat_ta_xua',
     name: 'Tà Xùa - Săn Mây',
-    rating: 4.9,
-    reviews: 183,
     km: 285,
-    tags: ['Mây mù', 'Camping'],
-    riders: 8,
-    image: 'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=300',
+    tags: ['Gợi ý mẫu', 'Săn mây'],
     coords: { latitude: 21.0285, longitude: 105.8542 },
     destCoords: { latitude: 21.2167, longitude: 104.5667 },
     destName: 'Đỉnh Tà Xùa, Sơn La',
@@ -77,19 +75,15 @@ const CATALOG_ROUTES: RouteCard[] = [
   {
     id: 'cat_da_lat',
     name: 'Đà Lạt - Nha Trang',
-    rating: 4.3,
-    reviews: 95,
     km: 130,
-    tags: ['Đèo Ngoạn Mục', 'Trung bình'],
-    riders: 3,
-    image: 'https://images.unsplash.com/photo-1568853118939-f9f257ceeeeb?q=80&w=300',
+    tags: ['Gợi ý mẫu', 'Đèo núi'],
     coords: { latitude: 11.9404, longitude: 108.4583 },
     destCoords: { latitude: 12.2388, longitude: 109.1967 },
     destName: 'TP. Nha Trang',
   },
 ];
 
-const FILTERS = ['Tất cả', 'Gần tôi', 'Trending', 'Đang có rider'];
+const FILTERS = ['Tất cả', 'Cộng đồng', 'Dưới 200 km', 'Gợi ý mẫu'];
 
 const ExploreMapScreen = () => {
   const navigation = useNavigation<ExploreMapScreenNavigationProp>();
@@ -112,32 +106,60 @@ const ExploreMapScreen = () => {
   } | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Load public trips from Backend (`GET /v1/trips/public`) and merge with catalog routes
+  // Load public trips from Backend (`GET /v1/trips/public`) when Map tab gains focus
+  useFocusEffect(
+    useCallback(() => {
+      let isMounted = true;
+      tripService
+        .getPublicTrips()
+        .then((pubTrips) => {
+          if (!isMounted || !Array.isArray(pubTrips)) return;
+          const mappedPublic: RouteCard[] = pubTrips.map((t) => {
+            const firstWp = t.waypoints?.[0];
+            const rawTrip = t as unknown as {
+              lat?: number;
+              lng?: number;
+              latitude?: number;
+              longitude?: number;
+            };
+            const lat = firstWp?.lat ?? rawTrip.lat ?? rawTrip.latitude;
+            const lng = firstWp?.lng ?? rawTrip.lng ?? rawTrip.longitude;
+            const hasOrigin = isValidCoord(lat, lng) && typeof lng === 'number';
+
+            const lastWp =
+              t.waypoints && t.waypoints.length > 1
+                ? t.waypoints[t.waypoints.length - 1]
+                : undefined;
+            const hasDest = lastWp ? isValidCoord(lastWp.lat, lastWp.lng) : false;
+
+            return {
+              id: t.id,
+              name: t.name,
+              km: t.distanceKm || 0,
+              tags: ['Cộng đồng', 'Công khai'],
+              riders: t.members?.length || t.currentMembers || undefined,
+              image: t.coverImage || undefined,
+              coords: hasOrigin ? { latitude: lat, longitude: lng as number } : undefined,
+              destCoords:
+                hasDest && lastWp
+                  ? { latitude: lastWp.lat, longitude: lastWp.lng }
+                  : undefined,
+              destName: lastWp?.name,
+              isBackendTrip: true,
+            };
+          });
+          setRoutesList([...mappedPublic, ...CATALOG_ROUTES]);
+        })
+        .catch(() => {});
+      return () => {
+        isMounted = false;
+      };
+    }, [])
+  );
+
   useEffect(() => {
-    let isMounted = true;
-    tripService
-      .getPublicTrips()
-      .then((pubTrips) => {
-        if (!isMounted || !Array.isArray(pubTrips) || pubTrips.length === 0) return;
-        const mappedPublic: RouteCard[] = pubTrips.map((t, idx) => ({
-          id: t.id,
-          name: t.name,
-          rating: 4.9,
-          reviews: 18 + idx * 7,
-          km: t.distanceKm || 120,
-          tags: ['Cộng đồng', 'Công khai'],
-          riders: t.members?.length || t.currentMembers || 2,
-          image:
-            t.coverImage ||
-            'https://images.unsplash.com/photo-1558981806-ec527fa84c39?q=80&w=300',
-          coords: { latitude: 10.7725 + idx * 0.05, longitude: 106.698 + idx * 0.05 },
-          isBackendTrip: true,
-        }));
-        setRoutesList([...mappedPublic, ...CATALOG_ROUTES]);
-      })
-      .catch(() => { });
     return () => {
-      isMounted = false;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, []);
 
@@ -190,11 +212,13 @@ const ExploreMapScreen = () => {
   }, []);
 
   const handleNavigateFromRouteCard = (routeItem: RouteCard) => {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      routeItem.id
-    );
-    if (routeItem.isBackendTrip && isUuid) {
+    if (routeItem.isBackendTrip && UUID_REGEX.test(routeItem.id)) {
       navigation.navigate('TripDetails', { tripId: routeItem.id });
+      return;
+    }
+
+    if (!routeItem.coords) {
+      navigation.navigate('CreateRoute');
       return;
     }
 
@@ -225,20 +249,25 @@ const ExploreMapScreen = () => {
         return false;
       }
     }
-    if (activeFilter === 'Trending') return r.rating >= 4.7;
-    if (activeFilter === 'Đang có rider') return r.riders >= 5;
-    if (activeFilter === 'Gần tôi') return r.km <= 200;
+    if (activeFilter === 'Cộng đồng') return Boolean(r.isBackendTrip);
+    if (activeFilter === 'Gợi ý mẫu') return !r.isBackendTrip;
+    if (activeFilter === 'Dưới 200 km') return r.km > 0 && r.km <= 200;
     return true;
   });
 
-  const mapWaypoints: MapWaypoint[] = filteredRoutes.map((r) => ({
-    id: r.id,
-    name: r.name,
-    label: `${r.name} (${r.km}km)`,
-    lat: r.coords.latitude,
-    lng: r.coords.longitude,
-    type: 'stop',
-  }));
+  const mapWaypoints: MapWaypoint[] = filteredRoutes
+    .filter(
+      (r): r is RouteCard & { coords: { latitude: number; longitude: number } } =>
+        Boolean(r.coords && isValidCoord(r.coords.latitude, r.coords.longitude))
+    )
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      label: `${r.name} (${r.km}km)`,
+      lat: r.coords.latitude,
+      lng: r.coords.longitude,
+      type: 'stop',
+    }));
 
   return (
     <View style={styles.container}>
@@ -260,10 +289,10 @@ const ExploreMapScreen = () => {
         {/* Top: Search + filters */}
         <View style={styles.topSection}>
           <View style={styles.searchBar}>
-            <Ionicons name="search-outline" size={20} color="#A0938C" style={{ marginRight: 10 }} />
+            <Ionicons name="search-outline" size={20} color={colors.textMuted} style={{ marginRight: 10 }} />
             <TextInput
               placeholder="Tìm kiếm địa điểm hoặc cung đường..."
-              placeholderTextColor="#A0938C"
+              placeholderTextColor={colors.textMuted}
               style={styles.searchInput}
               value={searchQuery}
               onChangeText={handleSearchChange}
@@ -279,7 +308,7 @@ const ExploreMapScreen = () => {
                   mapRef.current?.postMessage(JSON.stringify({ type: 'CLEAR_SEARCHED_LOCATION' }));
                 }}
               >
-                <Ionicons name="close-circle" size={18} color="#A0938C" />
+                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
               </TouchableOpacity>
             ) : null}
           </View>
@@ -379,20 +408,27 @@ const ExploreMapScreen = () => {
                   style={styles.routeCard}
                   onPress={() => handleNavigateFromRouteCard(selectedRoute)}
                 >
-                  <Image source={{ uri: selectedRoute.image }} style={styles.cardImage} />
+                  {selectedRoute.image ? (
+                    <Image source={{ uri: selectedRoute.image }} style={styles.cardImage} />
+                  ) : (
+                    <View style={[styles.cardImage, styles.cardImagePlaceholder]}>
+                      <Ionicons name="map-outline" size={28} color={colors.primary} />
+                    </View>
+                  )}
                   <View style={styles.cardInfo}>
                     <Text style={styles.cardTitle}>{selectedRoute.name}</Text>
                     <View style={styles.cardStatsRow}>
-                      <Text style={styles.cardStatText}>{selectedRoute.km} km</Text>
                       <Text style={styles.cardStatText}>
-                        {selectedRoute.rating} ({selectedRoute.reviews} đánh giá)
+                        {selectedRoute.km > 0 ? `${selectedRoute.km} km` : 'Chưa tính quãng đường'}
                       </Text>
                     </View>
                     <View style={styles.tagsRow}>
-                      <View style={styles.riderTag}>
-                        <View style={styles.dotSmall} />
-                        <Text style={styles.riderTagText}>{selectedRoute.riders} riders</Text>
-                      </View>
+                      {selectedRoute.isBackendTrip && selectedRoute.riders ? (
+                        <View style={styles.riderTag}>
+                          <View style={styles.dotSmall} />
+                          <Text style={styles.riderTagText}>{selectedRoute.riders} thành viên</Text>
+                        </View>
+                      ) : null}
                       {selectedRoute.tags.map((tag) => (
                         <View key={tag} style={styles.tagPill}>
                           <Text style={styles.tagText}>{tag}</Text>
@@ -407,7 +443,7 @@ const ExploreMapScreen = () => {
                 onPress={() => handleNavigateFromRouteCard(selectedRoute)}
               >
                 <Text style={styles.createRouteText}>
-                  {selectedRoute.isBackendTrip
+                  {selectedRoute.isBackendTrip && UUID_REGEX.test(selectedRoute.id)
                     ? 'Xem chi tiết chuyến đi'
                     : 'Tạo chuyến mới từ tuyến này'}
                 </Text>
@@ -429,32 +465,41 @@ const ExploreMapScreen = () => {
                     style={styles.routeCard}
                     onPress={() => {
                       setSelectedRoute(route);
-                      mapRef.current?.postMessage(
-                        JSON.stringify({
-                          type: 'FLY_TO',
-                          lat: route.coords.latitude,
-                          lng: route.coords.longitude,
-                          zoom: 10,
-                        })
-                      );
+                      if (route.coords) {
+                        mapRef.current?.postMessage(
+                          JSON.stringify({
+                            type: 'FLY_TO',
+                            lat: route.coords.latitude,
+                            lng: route.coords.longitude,
+                            zoom: 10,
+                          })
+                        );
+                      }
                     }}
                   >
-                    <Image source={{ uri: route.image }} style={styles.cardImage} />
+                    {route.image ? (
+                      <Image source={{ uri: route.image }} style={styles.cardImage} />
+                    ) : (
+                      <View style={[styles.cardImage, styles.cardImagePlaceholder]}>
+                        <Ionicons name="map-outline" size={28} color={colors.primary} />
+                      </View>
+                    )}
                     <View style={styles.cardInfo}>
                       <Text style={styles.cardTitle} numberOfLines={1}>
                         {route.name}
                       </Text>
                       <View style={styles.cardStatsRow}>
-                        <Text style={styles.cardStatText}>{route.km} km</Text>
                         <Text style={styles.cardStatText}>
-                          {route.rating} ({route.reviews})
+                          {route.km > 0 ? `${route.km} km` : 'Chưa tính quãng đường'}
                         </Text>
                       </View>
                       <View style={styles.tagsRow}>
-                        <View style={styles.riderTag}>
-                          <View style={styles.dotSmall} />
-                          <Text style={styles.riderTagText}>{route.riders} riders</Text>
-                        </View>
+                        {route.isBackendTrip && route.riders ? (
+                          <View style={styles.riderTag}>
+                            <View style={styles.dotSmall} />
+                            <Text style={styles.riderTagText}>{route.riders} thành viên</Text>
+                          </View>
+                        ) : null}
                         {route.tags.map((tag) => (
                           <View key={tag} style={styles.tagPill}>
                             <Text style={styles.tagText}>{tag}</Text>
@@ -481,7 +526,7 @@ const ExploreMapScreen = () => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#3E2723' },
+  container: { flex: 1, backgroundColor: colors.textPrimary },
   map: { ...StyleSheet.absoluteFill },
   safeArea: {
     flex: 1,
@@ -498,9 +543,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.15)',
   },
-  searchInput: { flex: 1, color: '#FFFFFF', fontSize: 15 },
+  searchInput: { flex: 1, color: colors.textLight, fontSize: 15 },
   predDropdown: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 16,
     marginBottom: 10,
     paddingVertical: 6,
@@ -514,7 +559,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#F5EFE9',
+    borderBottomColor: colors.borderLight,
   },
   predTitle: {
     fontSize: 13.5,
@@ -536,9 +581,9 @@ const styles = StyleSheet.create({
   },
   filterChipActive: { backgroundColor: colors.primary },
   filterChipText: { fontSize: 13, fontWeight: '600', color: colors.textPrimary },
-  filterChipTextActive: { color: '#FFFFFF' },
+  filterChipTextActive: { color: colors.textLight },
   bottomSheet: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingTop: 12,
@@ -552,7 +597,7 @@ const styles = StyleSheet.create({
   dragHandle: {
     width: 40,
     height: 4,
-    backgroundColor: '#E0E0E0',
+    backgroundColor: colors.borderLight,
     borderRadius: 2,
     alignSelf: 'center',
     marginBottom: 16,
@@ -575,7 +620,7 @@ const styles = StyleSheet.create({
   cardsScroll: { paddingLeft: 20, marginBottom: 16 },
   routeCard: {
     width: 260,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 16,
     marginRight: 16,
     borderWidth: 1,
@@ -583,6 +628,11 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   cardImage: { width: '100%', height: 110 },
+  cardImagePlaceholder: {
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   cardInfo: { padding: 12 },
   cardTitle: { fontSize: 15, fontWeight: 'bold', color: colors.textPrimary, marginBottom: 6 },
   cardStatsRow: { flexDirection: 'row', marginBottom: 8, gap: 10 },
@@ -600,12 +650,12 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#4CAF50',
+    backgroundColor: colors.success,
     marginRight: 4,
   },
   riderTagText: { fontSize: 10, color: '#2E7D32', fontWeight: 'bold' },
   tagPill: {
-    backgroundColor: '#F5F5F5',
+    backgroundColor: colors.surface,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
@@ -619,7 +669,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  createRouteText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
+  createRouteText: { color: colors.textLight, fontSize: 15, fontWeight: 'bold' },
 });
 
 export default ExploreMapScreen;

@@ -14,8 +14,6 @@ export interface TripState {
   completedTripIds: string[];
   /** Trip vừa tạo / đang xem (dùng truyền sang TeamRoster, LiveTracking) */
   currentTripId: string | null;
-  /** Bản nháp wizard CreateTrip (giữ khi back / thoát giữa chừng) */
-  draft: Partial<CreateTripPayload>;
 
   fetchTrips: () => Promise<void>;
   getTripById: (id: string) => Promise<Trip | undefined>;
@@ -23,8 +21,6 @@ export interface TripState {
   leaveTrip: (id: string) => Promise<void>;
   deleteTrip: (id: string) => Promise<void>;
   setCurrentTrip: (id: string | null) => void;
-  updateDraft: (patch: Partial<CreateTripPayload>) => void;
-  clearDraft: () => void;
   startTrip: (id: string) => Promise<void>;
   completeTrip: (id: string) => Promise<void>;
   stopTripMidway: (id: string) => Promise<void>;
@@ -97,7 +93,6 @@ export const useTripStore = create<TripState>()((set, get) => ({
   activeTripId: null,
   completedTripIds: [],
   currentTripId: null,
-  draft: {},
 
   fetchTrips: async () => {
     set({ loading: true, error: null });
@@ -182,7 +177,6 @@ export const useTripStore = create<TripState>()((set, get) => ({
       return {
         trips: sorted,
         currentTripId: trip.id,
-        draft: {},
       };
     });
     return trip;
@@ -217,8 +211,6 @@ export const useTripStore = create<TripState>()((set, get) => ({
   },
 
   setCurrentTrip: (id) => set({ currentTripId: id }),
-  updateDraft: (patch) => set((s) => ({ draft: { ...s.draft, ...patch } })),
-  clearDraft: () => set({ draft: {} }),
 
   startTrip: async (id: string) => {
     // Ràng buộc quy định: Mỗi thời điểm chỉ được phép CÓ DUY NHẤT 1 chuyến đi đang hoạt động
@@ -250,14 +242,10 @@ export const useTripStore = create<TripState>()((set, get) => ({
   },
 
   completeTrip: async (id: string) => {
-    // Gọi API Backend để hoàn tất chuyến đi
-    try {
-      await tripService.completeTrip(id);
-    } catch {
-      // Fallback: non-leader hoặc trip đã completed trên backend
-    }
+    // Gọi API Backend để hoàn tất chuyến đi; ném lỗi nếu thất bại để UI xử lý trung thực
+    await tripService.completeTrip(id);
 
-    // Cập nhật in-memory state ngay lập tức, hoàn toàn không lưu AsyncStorage
+    // Cập nhật in-memory state ngay lập tức sau khi server xác nhận
     set((s) => {
       const updated = s.trips.map((t) =>
         t.id === id ? { ...t, status: 'COMPLETED' as const } : t
@@ -307,7 +295,6 @@ export const useTripStore = create<TripState>()((set, get) => ({
     set({
       trips: [],
       currentTripId: null,
-      draft: {},
       error: null,
       loading: false,
       hasFetched: false,

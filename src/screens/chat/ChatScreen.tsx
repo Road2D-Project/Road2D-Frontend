@@ -3,13 +3,11 @@ import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   ScrollView,
   Image,
   TouchableOpacity,
-  Platform,
-  StatusBar,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors } from '../../theme/colors';
 import { useNavigation } from '@react-navigation/native';
 import type { ChatScreenNavigationProp } from '../../types/navigation';
@@ -76,7 +74,7 @@ const ChatScreen = () => {
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
       {/* Header — gọn, không icon dư */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Trò Chuyện</Text>
@@ -150,7 +148,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: colors.background,
-    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   header: {
     paddingHorizontal: 20,
@@ -160,7 +157,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 28,
     fontWeight: '800',
-    color: '#5D3A29',
+    color: colors.heading,
   },
   container: { padding: 16 },
 

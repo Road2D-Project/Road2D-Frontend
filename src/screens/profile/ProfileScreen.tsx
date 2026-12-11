@@ -20,21 +20,29 @@ import * as ImagePicker from 'expo-image-picker';
 import type { ProfileScreenNavigationProp } from '../../types/navigation';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTripStore } from '../../store/useTripStore';
+import { useSimulationStore } from '../../store/useSimulationStore';
+import { clearRuntimeCache } from '../../services/storage/runtimeCache';
+import { colors } from '../../theme/colors';
 import authService from '../../services/api/authService';
 import friendService from '../../services/api/friendService';
 import groupService from '../../services/api/groupService';
 import tokenStorage from '../../services/storage/tokenStorage';
+import { getApiErrorMessage, getApiStatus } from '../../utils/apiError';
 
 const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  error: '#E53935',
+  primary: colors.primary,
+  primaryDark: colors.primaryDark,
+  heading: colors.heading,
+  text: colors.textPrimary,
+  sub: colors.textSecondary,
+  bg: colors.background,
+  card: colors.card,
+  border: colors.border,
+  borderLight: colors.borderLight,
+  success: colors.success,
+  warning: colors.warning,
+  danger: colors.danger,
+  dangerBg: colors.dangerBg,
 };
 
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800';
@@ -48,27 +56,28 @@ const ProfileScreen = () => {
   const trips = useTripStore((s) => s.trips);
   const fetchTrips = useTripStore((s) => s.fetchTrips);
 
-  const [friendsCount, setFriendsCount] = useState<number>(0);
-  const [groupsCount, setGroupsCount] = useState<number>(0);
+  const [friendsCount, setFriendsCount] = useState<number | null>(null);
+  const [groupsCount, setGroupsCount] = useState<number | null>(null);
+  const [friendsCountError, setFriendsCountError] = useState(false);
+  const [groupsCountError, setGroupsCountError] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
-  // Edit Profile Modal
+  // Edit Profile Modal (thông tin giới thiệu / phương tiện lưu trên thiết bị)
   const [showEditModal, setShowEditModal] = useState(false);
   const [editNickname, setEditNickname] = useState(user?.nickname || user?.name || '');
-  const [editBio, setEditBio] = useState(user?.bio || 'Đam mê xê dịch · Cùng nhau trên mọi chặng đường');
-  const [editVehicle, setEditVehicle] = useState(user?.vehicle || 'Honda Winner X 150cc');
-  const [editVehicleId, setEditVehicleId] = useState(user?.vehicleId || 'Biển 30A-456.78');
+  const [editBio, setEditBio] = useState(user?.bio || '');
+  const [editVehicle, setEditVehicle] = useState(user?.vehicle || '');
+  const [editVehicleId, setEditVehicleId] = useState(user?.vehicleId || '');
 
   // SOS Emergency Contacts Modal
   const [showSosModal, setShowSosModal] = useState(false);
   const [sosContacts, setSosContacts] = useState([
-    { id: '1', name: 'Cứu hộ giao thông 24/7', phone: '115' },
-    { id: '2', name: 'Trưởng đoàn / Đội hỗ trợ kỹ thuật', phone: '0901234567' },
+    { id: '1', name: 'Cấp cứu Y tế', phone: '115' },
   ]);
   const [newSosName, setNewSosName] = useState('');
   const [newSosPhone, setNewSosPhone] = useState('');
 
-  // Sync user from Backend `/auth/user/me` & friends count
+  // Sync user from Backend `/auth/user/me` & friends/groups counts
   useFocusEffect(
     useCallback(() => {
       let isMounted = true;
@@ -78,59 +87,83 @@ const ProfileScreen = () => {
         .getMe()
         .then((me) => {
           if (!isMounted) return;
+          const current = useAuthStore.getState().user;
           updateUser({
             id: me.id,
             username: me.username,
-            name: user?.nickname || me.username,
+            name: current?.nickname || me.username,
             email: me.email,
             numberPhone: me.numberPhone,
-            phone: me.numberPhone || user?.phone,
-            avatar: me.avatarUrl || user?.avatar || DEFAULT_AVATAR,
+            phone: me.numberPhone || current?.phone,
+            avatar: me.avatarUrl || current?.avatar || DEFAULT_AVATAR,
             avatarUrl: me.avatarUrl,
           });
         })
-        .catch(() => { });
+        .catch(() => {
+          // Giữ thông tin hồ sơ hiện có trong store nếu chưa đồng bộ được
+        });
 
       friendService
         .getFriends()
         .then((res) => {
           if (!isMounted) return;
           setFriendsCount(res.count ?? res.friends.length);
+          setFriendsCountError(false);
         })
-        .catch(() => { });
+        .catch(() => {
+          if (!isMounted) return;
+          setFriendsCountError(true);
+        });
 
       groupService
         .listMyGroups()
         .then((groups) => {
           if (!isMounted) return;
           setGroupsCount(groups.length);
+          setGroupsCountError(false);
         })
-        .catch(() => { });
+        .catch(() => {
+          if (!isMounted) return;
+          setGroupsCountError(true);
+        });
 
       return () => {
         isMounted = false;
       };
-    }, [fetchTrips])
+    }, [fetchTrips, updateUser])
   );
 
-  // Thống kê thực tế từ danh sách chuyến đi
+  // Thống kê thực tế từ danh sách chuyến đi đã hoàn thành
   const totalKm = useMemo(() => {
-    return Math.round(trips.reduce((acc, t) => acc + (t.distanceKm || 0), 0));
+    return Math.round(
+      trips
+        .filter((t) => t.status === 'COMPLETED')
+        .reduce((acc, t) => acc + (t.distanceKm || 0), 0)
+    );
   }, [trips]);
 
   const recentTrips = useMemo(() => {
     return trips.slice(0, 6);
   }, [trips]);
 
-  const displayName = user?.nickname || user?.name || user?.username || 'Phượt Thủ Road2D';
-  const displayUsername = user?.username ? `@${user.username}` : '@road2d_rider';
-  const displayBio = user?.bio || 'Đam mê xê dịch · Cùng nhau trên mọi chặng đường';
-  const displayVehicle = user?.vehicle || 'Honda Winner X 150cc';
-  const displayVehicleId = user?.vehicleId || (user?.email ? `Email: ${user.email}` : 'Biển 30A-456.78');
+  const displayName = user?.nickname || user?.name || user?.username || 'Thành viên Road2D';
+  const displayUsername = user?.username ? `@${user.username}` : '';
+  const localBio = user?.bio?.trim() || '';
+  const localVehicle = user?.vehicle?.trim() || '';
+  const localVehicleId = user?.vehicleId?.trim() || '';
+  const hasLocalVehicle = Boolean(localVehicle || localVehicleId);
   const displayAvatar =
     user?.avatarUrl ||
     user?.avatar ||
     `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`;
+
+  const openEditProfileModal = () => {
+    setEditNickname(user?.nickname || user?.name || '');
+    setEditBio(localBio);
+    setEditVehicle(localVehicle);
+    setEditVehicleId(localVehicleId);
+    setShowEditModal(true);
+  };
 
   // Upload Avatar thật lên Backend Object Storage
   const handlePickAndUploadAvatar = async () => {
@@ -151,38 +184,51 @@ const ProfileScreen = () => {
       );
       updateUser({ avatar: uploadedUrl, avatarUrl: uploadedUrl });
       Alert.alert('Thành công', 'Ảnh đại diện của bạn đã được cập nhật!');
-    } catch (err: any) {
-      // Fallback local URI nếu Object Storage chưa bật
+    } catch (err: unknown) {
       Alert.alert(
-        'Thông báo',
-        err?.response?.data?.message || 'Không thể tải ảnh lên máy chủ lúc này.'
+        'Không thể cập nhật ảnh đại diện',
+        getApiErrorMessage(err, 'Không thể tải ảnh lên máy chủ lúc này.')
       );
     } finally {
       setUploadingAvatar(false);
     }
   };
 
-  const handleDeleteAvatar = async () => {
-    try {
-      setUploadingAvatar(true);
-      await authService.deleteAvatar();
-      const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`;
-      updateUser({ avatar: fallback, avatarUrl: undefined });
-      Alert.alert('Đã xoá', 'Đã gỡ ảnh đại diện hiện tại.');
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể xoá ảnh đại diện.');
-    } finally {
-      setUploadingAvatar(false);
-    }
+  const handleDeleteAvatar = () => {
+    Alert.alert(
+      'Xoá ảnh đại diện',
+      'Bạn có chắc chắn muốn gỡ ảnh đại diện hiện tại không?',
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Xoá',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setUploadingAvatar(true);
+              await authService.deleteAvatar();
+              const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`;
+              updateUser({ avatar: fallback, avatarUrl: undefined });
+              Alert.alert('Đã xoá', 'Đã gỡ ảnh đại diện hiện tại.');
+            } catch (err: unknown) {
+              Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá ảnh đại diện.'));
+            } finally {
+              setUploadingAvatar(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleSaveProfile = () => {
+    const cleanNickname = editNickname.trim();
     updateUser({
-      nickname: editNickname.trim() || displayName,
-      name: editNickname.trim() || displayName,
-      bio: editBio.trim(),
-      vehicle: editVehicle.trim(),
-      vehicleId: editVehicleId.trim(),
+      nickname: cleanNickname || undefined,
+      name: cleanNickname || user?.username || displayName,
+      bio: editBio.trim() || undefined,
+      vehicle: editVehicle.trim() || undefined,
+      vehicleId: editVehicleId.trim() || undefined,
     });
     setShowEditModal(false);
   };
@@ -197,22 +243,51 @@ const ProfileScreen = () => {
     setNewSosPhone('');
   };
 
+  const handleDeleteSosContact = (contact: { id: string; name: string; phone: string }) => {
+    Alert.alert(
+      'Xoá liên hệ SOS',
+      `Bạn có chắc chắn muốn xoá "${contact.name}" khỏi danh bạ khẩn cấp không?`,
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Xoá',
+          style: 'destructive',
+          onPress: () => {
+            setSosContacts((prev) => prev.filter((item) => item.id !== contact.id));
+          },
+        },
+      ]
+    );
+  };
+
   // Đăng xuất chuẩn: Thu hồi RefreshToken trên Backend trước khi xoá token ở máy
   const handleLogout = async () => {
+    let serverLogoutError: unknown = null;
     try {
       const refreshToken = await tokenStorage.getRefreshToken();
       if (refreshToken) {
-        await authService.logout(refreshToken).catch(() => { });
+        await authService.logout(refreshToken);
       }
+    } catch (err: unknown) {
+      serverLogoutError = err;
     } finally {
       await tokenStorage.clearTokens();
       useAuthStore.getState().logout();
+      useTripStore.getState().reset();
+      useSimulationStore.getState().stop();
+      clearRuntimeCache();
+    }
+    if (serverLogoutError && getApiStatus(serverLogoutError) !== undefined) {
+      Alert.alert(
+        'Đã đăng xuất trên thiết bị',
+        `Phiên đăng nhập cục bộ đã được xoá, nhưng máy chủ phản hồi lỗi: ${getApiErrorMessage(serverLogoutError)}`
+      );
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <StatusBar barStyle="light-content" />
       <ScrollView showsVerticalScrollIndicator={false} bounces={false}>
         {/* Cover Photo */}
         <View style={styles.coverContainer}>
@@ -220,13 +295,7 @@ const ProfileScreen = () => {
           <View style={styles.coverGradient} />
           <TouchableOpacity
             style={styles.settingsOverlay}
-            onPress={() => {
-              setEditNickname(user?.nickname || user?.name || '');
-              setEditBio(displayBio);
-              setEditVehicle(displayVehicle);
-              setEditVehicleId(displayVehicleId);
-              setShowEditModal(true);
-            }}
+            onPress={openEditProfileModal}
           >
             <Ionicons name="settings-outline" size={22} color="#FFFFFF" />
           </TouchableOpacity>
@@ -258,7 +327,9 @@ const ProfileScreen = () => {
             </View>
           </View>
 
-          <Text style={styles.bio}>{displayBio}</Text>
+          <Text style={localBio ? styles.bio : styles.bioPlaceholder}>
+            {localBio || 'Chưa có giới thiệu bản thân (chỉ lưu trên thiết bị)'}
+          </Text>
 
           {/* Stats */}
           <View style={styles.statsRow}>
@@ -282,7 +353,9 @@ const ProfileScreen = () => {
               style={styles.statItem}
               onPress={() => navigation.navigate('Groups')}
             >
-              <Text style={styles.statValue}>{groupsCount}</Text>
+              <Text style={styles.statValue}>
+                {groupsCountError || groupsCount === null ? '—' : groupsCount}
+              </Text>
               <Text style={styles.statLabel}>Hội nhóm</Text>
             </TouchableOpacity>
             <View style={styles.statDivider} />
@@ -290,7 +363,9 @@ const ProfileScreen = () => {
               style={styles.statItem}
               onPress={() => navigation.navigate('Friends')}
             >
-              <Text style={styles.statValue}>{friendsCount}</Text>
+              <Text style={styles.statValue}>
+                {friendsCountError || friendsCount === null ? '—' : friendsCount}
+              </Text>
               <Text style={styles.statLabel}>Bạn bè</Text>
             </TouchableOpacity>
           </View>
@@ -299,13 +374,7 @@ const ProfileScreen = () => {
           <View style={styles.actionsRow}>
             <TouchableOpacity
               style={styles.editBtn}
-              onPress={() => {
-                setEditNickname(user?.nickname || user?.name || '');
-                setEditBio(displayBio);
-                setEditVehicle(displayVehicle);
-                setEditVehicleId(displayVehicleId);
-                setShowEditModal(true);
-              }}
+              onPress={openEditProfileModal}
             >
               <Ionicons name="pencil-outline" size={16} color="#FFFFFF" />
               <Text style={styles.editBtnText}>Chỉnh sửa hồ sơ</Text>
@@ -325,19 +394,19 @@ const ProfileScreen = () => {
               <MaterialCommunityIcons name="motorbike" size={22} color={C.primary} />
             </View>
             <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.vehicleName}>{displayVehicle}</Text>
-              <Text style={styles.vehicleId}>{displayVehicleId}</Text>
+              <Text style={styles.vehicleName}>
+                {hasLocalVehicle ? localVehicle || 'Chưa nhập tên xe' : 'Chưa cập nhật phương tiện'}
+              </Text>
+              <Text style={styles.vehicleId}>
+                {hasLocalVehicle
+                  ? localVehicleId
+                    ? `${localVehicleId} · Lưu trên thiết bị`
+                    : 'Lưu trên thiết bị'
+                  : 'Thông tin phương tiện chỉ lưu trên thiết bị'}
+              </Text>
             </View>
-            <TouchableOpacity
-              onPress={() => {
-                setEditNickname(user?.nickname || user?.name || '');
-                setEditBio(displayBio);
-                setEditVehicle(displayVehicle);
-                setEditVehicleId(displayVehicleId);
-                setShowEditModal(true);
-              }}
-            >
-              <Text style={styles.changeVehicle}>Đổi xe</Text>
+            <TouchableOpacity onPress={openEditProfileModal}>
+              <Text style={styles.changeVehicle}>{hasLocalVehicle ? 'Đổi xe' : 'Thêm xe'}</Text>
             </TouchableOpacity>
           </View>
 
@@ -461,10 +530,10 @@ const ProfileScreen = () => {
               }
             >
               <View style={styles.menuItemLeft}>
-                <View style={[styles.menuIconWrap, { backgroundColor: '#FDECEA' }]}>
-                  <Ionicons name="log-out-outline" size={20} color={C.error} />
+                <View style={[styles.menuIconWrap, { backgroundColor: C.dangerBg }]}>
+                  <Ionicons name="log-out-outline" size={20} color={C.danger} />
                 </View>
-                <Text style={[styles.menuText, { color: C.error }]}>Đăng xuất</Text>
+                <Text style={[styles.menuText, { color: C.danger }]}>Đăng xuất</Text>
               </View>
             </TouchableOpacity>
           </View>
@@ -512,12 +581,16 @@ const ProfileScreen = () => {
               </View>
             </View>
 
+            <Text style={styles.localOnlyHint}>
+              Ảnh đại diện được đồng bộ với máy chủ. Các thông tin bên dưới hiện chỉ lưu trên thiết bị này.
+            </Text>
+
             <Text style={styles.fieldLabel}>Tên hiển thị / Biệt danh</Text>
             <TextInput
               style={styles.input}
               value={editNickname}
               onChangeText={setEditNickname}
-              placeholder="Nhập tên hiển thị"
+              placeholder="Nhập tên hiển thị (tuỳ chọn)"
               placeholderTextColor="#A0938C"
             />
 
@@ -526,7 +599,7 @@ const ProfileScreen = () => {
               style={styles.input}
               value={editBio}
               onChangeText={setEditBio}
-              placeholder="Sở thích, cung đường yêu thích..."
+              placeholder="Sở thích, cung đường yêu thích... (tuỳ chọn)"
               placeholderTextColor="#A0938C"
             />
 
@@ -535,7 +608,7 @@ const ProfileScreen = () => {
               style={styles.input}
               value={editVehicle}
               onChangeText={setEditVehicle}
-              placeholder="VD: Honda Winner X 150cc"
+              placeholder="Nhập tên xe của bạn (tuỳ chọn)"
               placeholderTextColor="#A0938C"
             />
 
@@ -544,7 +617,7 @@ const ProfileScreen = () => {
               style={styles.input}
               value={editVehicleId}
               onChangeText={setEditVehicleId}
-              placeholder="VD: Biển 30A-456.78"
+              placeholder="Nhập biển số hoặc ghi chú xe (tuỳ chọn)"
               placeholderTextColor="#A0938C"
             />
 
@@ -577,12 +650,8 @@ const ProfileScreen = () => {
                   <Text style={styles.vehicleName}>{c.name}</Text>
                   <Text style={styles.vehicleId}>{c.phone}</Text>
                 </View>
-                <TouchableOpacity
-                  onPress={() =>
-                    setSosContacts((prev) => prev.filter((item) => item.id !== c.id))
-                  }
-                >
-                  <Ionicons name="trash-outline" size={18} color={C.error} />
+                <TouchableOpacity onPress={() => handleDeleteSosContact(c)}>
+                  <Ionicons name="trash-outline" size={18} color={C.danger} />
                 </TouchableOpacity>
               </View>
             ))}
@@ -618,7 +687,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: C.bg,
-    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   coverContainer: { width: '100%', height: 200, position: 'relative' },
   coverImage: { width: '100%', height: '100%' },
@@ -686,6 +754,22 @@ const styles = StyleSheet.create({
     color: C.sub,
     marginBottom: 16,
     lineHeight: 20,
+  },
+  bioPlaceholder: {
+    fontSize: 13,
+    color: '#A0938C',
+    fontStyle: 'italic',
+    marginBottom: 16,
+    lineHeight: 19,
+  },
+  localOnlyHint: {
+    fontSize: 12,
+    color: C.sub,
+    backgroundColor: '#FAF5EE',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 4,
+    lineHeight: 17,
   },
   statsRow: {
     flexDirection: 'row',

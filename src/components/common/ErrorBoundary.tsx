@@ -1,5 +1,6 @@
 import React, { Component, ReactNode } from 'react';
-import { View, StyleSheet, SafeAreaView } from 'react-native';
+import { View, StyleSheet } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Typography } from '../ui/Typography';
 import { Button } from '../ui/Button';
 import { colors } from '../../theme/colors';

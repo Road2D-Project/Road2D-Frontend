@@ -87,3 +87,13 @@ export const runtimeArchivedTripIds = new Set<string>();
 
 // Danh sách thành viên bị chặn chat theo từng tripId trong phiên chạy
 export const runtimeBlockedChatUsersByTrip = new Map<string, Set<string>>();
+
+/** Xoá sạch toàn bộ bộ nhớ đệm phiên chạy khi người dùng đăng xuất hoặc hết phiên. */
+export function clearRuntimeCache(): void {
+  runtimeTripBranchesCache.clear();
+  runtimeTripRouteCache.clear();
+  runtimeCreatedReturnTripIds.clear();
+  runtimeHiddenTripIds.clear();
+  runtimeArchivedTripIds.clear();
+  runtimeBlockedChatUsersByTrip.clear();
+}

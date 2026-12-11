@@ -24,23 +24,8 @@ import { useAuthStore } from '../../store/useAuthStore';
 import tripService from '../../services/api/tripService';
 import friendService, { FriendItem } from '../../services/api/friendService';
 import { runtimeBlockedChatUsersByTrip } from '../../services/storage/runtimeCache';
-
-// ─── Theme Tokens (Tuân thủ UI_GUIDELINES.md) ─────────────────────────────────
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-  warning: '#FF9800',
-  danger: '#D32F2F',
-  dangerBg: '#FFEBEE',
-};
+import { getTripErrorMessage } from '../../utils/tripError';
+import { colors } from '../../theme/colors';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList, 'TeamRoster'>;
 
@@ -67,6 +52,8 @@ const TeamRosterScreen = () => {
   // Modal mời thêm bạn bè & đổi biệt danh trong chuyến đi
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [friendsList, setFriendsList] = useState<FriendItem[]>([]);
+  const [totalFriendsCount, setTotalFriendsCount] = useState(0);
+  const [invitingUserIds, setInvitingUserIds] = useState<string[]>([]);
   const [loadingFriends, setLoadingFriends] = useState(false);
   const [showNicknameModal, setShowNicknameModal] = useState(false);
   const [nicknameText, setNicknameText] = useState('');
@@ -132,6 +119,7 @@ const TeamRosterScreen = () => {
     trip?.myRole === 'admin' ||
     (trip?.myRole as string) === 'ADMIN' ||
     String(members.find((m) => m.userId === currentUserId)?.role || '').toUpperCase() === 'ADMIN';
+  const isRosterLocked = trip?.status === 'ACTIVE' || trip?.status === 'STAY';
 
   // Mở menu 3 chấm cho thành viên
   const handleOpenMemberMenu = (member: any) => {
@@ -191,12 +179,12 @@ const TeamRosterScreen = () => {
           useTripStore.getState().removeTripMember(tripId, memberToKick.userId);
           // 3. Đóng modal ngay khi xong để người dùng nhìn thấy danh sách và số lượng mới ngay
           setConfirmModal((prev) => ({ ...prev, visible: false }));
-        } catch (err: any) {
+        } catch (err: unknown) {
           setConfirmModal({
             visible: true,
             type: 'error',
             title: 'Lỗi',
-            message: err?.response?.data?.message || 'Không thể xoá thành viên khỏi đoàn.',
+            message: getTripErrorMessage(err, 'Không thể xoá thành viên khỏi đoàn.'),
             confirmText: 'Đóng',
           });
         } finally {
@@ -218,6 +206,7 @@ const TeamRosterScreen = () => {
         role: nextRole,
       });
       await fetchMembers();
+      useTripStore.getState().fetchTrips().catch(() => {});
       setConfirmModal({
         visible: true,
         type: 'success',
@@ -228,12 +217,12 @@ const TeamRosterScreen = () => {
             : `${selectedMember.name} đã được chuyển về vai trò Thành viên.`,
         confirmText: 'Đóng',
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setConfirmModal({
         visible: true,
         type: 'error',
         title: 'Lỗi phân quyền',
-        message: err?.response?.data?.message || 'Không thể cập nhật vai trò thành viên.',
+        message: getTripErrorMessage(err, 'Không thể cập nhật vai trò thành viên.'),
         confirmText: 'Đóng',
       });
     } finally {
@@ -250,20 +239,29 @@ const TeamRosterScreen = () => {
       });
       setShowNicknameModal(false);
       await fetchMembers();
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể cập nhật biệt danh.');
+      useTripStore.getState().fetchTrips().catch(() => {});
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getTripErrorMessage(err, 'Không thể cập nhật biệt danh.'));
     } finally {
       setIsActionLoading(false);
     }
   };
 
   const handleOpenInviteFriendsModal = async () => {
+    if (isRosterLocked) {
+      Alert.alert('Đội hình đang khoá', 'Đội hình đã bị khoá trong lúc chuyến đi đang diễn ra.');
+      return;
+    }
     setShowInviteModal(true);
     setLoadingFriends(true);
     try {
       const res = await friendService.getFriends();
-      setFriendsList(res.friends || []);
+      const allFriends = res.friends || [];
+      setTotalFriendsCount(allFriends.length);
+      const memberIds = new Set(members.map((m) => m.userId));
+      setFriendsList(allFriends.filter((f) => !memberIds.has(f.userId)));
     } catch {
+      setTotalFriendsCount(0);
       setFriendsList([]);
     } finally {
       setLoadingFriends(false);
@@ -271,13 +269,17 @@ const TeamRosterScreen = () => {
   };
 
   const handleInviteFriendToTrip = async (friend: FriendItem) => {
-    if (!tripId) return;
+    if (!tripId || invitingUserIds.includes(friend.userId)) return;
+    setInvitingUserIds((prev) => [...prev, friend.userId]);
     try {
       await tripService.inviteTripMember(tripId, friend.userId);
       Alert.alert('Đã gửi lời mời', `Đã mời @${friend.username} tham gia chuyến đi.`);
+      setFriendsList((prev) => prev.filter((f) => f.userId !== friend.userId));
       await fetchMembers();
-    } catch (err: any) {
-      Alert.alert('Thông báo', err?.response?.data?.message || 'Không thể mời người dùng này.');
+    } catch (err: unknown) {
+      Alert.alert('Thông báo', getTripErrorMessage(err, 'Không thể mời người dùng này.'));
+    } finally {
+      setInvitingUserIds((prev) => prev.filter((id) => id !== friend.userId));
     }
   };
 
@@ -285,12 +287,12 @@ const TeamRosterScreen = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header Bar */}
       <View style={styles.header}>
         <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
-          <Feather name="arrow-left" size={24} color={C.heading} />
+          <Feather name="arrow-left" size={24} color={colors.heading} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
           Thành viên đoàn ({members.length}/{maxMembers})
@@ -304,31 +306,54 @@ const TeamRosterScreen = () => {
               setShowNicknameModal(true);
             }}
           >
-            <Feather name="edit-2" size={17} color={C.primary} />
+            <Feather name="edit-2" size={17} color={colors.primary} />
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.actionBtn}
+            style={[styles.actionBtn, isRosterLocked && { opacity: 0.45 }]}
             onPress={handleOpenInviteFriendsModal}
           >
-            <Feather name="user-plus" size={18} color={C.primary} />
+            <Feather name="user-plus" size={18} color={colors.primary} />
           </TouchableOpacity>
         </View>
       </View>
 
+      {isRosterLocked && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            marginHorizontal: 16,
+            marginTop: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderRadius: 12,
+            backgroundColor: '#FFF8E1',
+            borderWidth: 1,
+            borderColor: '#FFE082',
+          }}
+        >
+          <Ionicons name="lock-closed-outline" size={16} color={colors.warning} />
+          <Text style={{ flex: 1, fontSize: 12.5, color: colors.heading, fontWeight: '600' }}>
+            Đội hình đã bị khoá trong lúc chuyến đi đang diễn ra. Không thể mời, xoá hoặc đổi vai trò thành viên.
+          </Text>
+        </View>
+      )}
+
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.container}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />}
       >
         {loading && members.length === 0 ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={C.primary} />
+            <ActivityIndicator size="small" color={colors.primary} />
             <Text style={styles.loadingText}>Đang tải danh sách thành viên...</Text>
           </View>
         ) : members.length === 0 ? (
           <View style={styles.centerBox}>
             <View style={styles.emptyIconCircle}>
-              <Feather name="users" size={36} color={C.primary} />
+              <Feather name="users" size={36} color={colors.primary} />
             </View>
             <Text style={styles.emptyTitle}>Chưa có thành viên nào</Text>
             <Text style={styles.emptySub}>Chưa có ai tham gia chuyến đi này.</Text>
@@ -394,7 +419,7 @@ const TeamRosterScreen = () => {
                     {/* Badge Chặn chat nếu có */}
                     {isChatBlocked && (
                       <View style={styles.blockedPill}>
-                        <Ionicons name="chatbubble-ellipses-outline" size={11} color={C.warning} />
+                        <Ionicons name="chatbubble-ellipses-outline" size={11} color={colors.warning} />
                         <Text style={styles.blockedPillText}>Đã chặn chat</Text>
                       </View>
                     )}
@@ -408,7 +433,7 @@ const TeamRosterScreen = () => {
                     onPress={() => handleOpenMemberMenu(member)}
                     activeOpacity={0.7}
                   >
-                    <Feather name="more-vertical" size={20} color={C.heading} />
+                    <Feather name="more-vertical" size={20} color={colors.heading} />
                   </TouchableOpacity>
                 ) : (
                   <View style={{ width: 28 }} />
@@ -454,12 +479,12 @@ const TeamRosterScreen = () => {
             )}
 
             {/* Tuỳ chọn 0: Phân quyền Phó đoàn (Admin) — Chỉ Trưởng đoàn mới được thay đổi vai trò */}
-            {isLeader && (
+            {isLeader && !isRosterLocked && (
               <TouchableOpacity style={styles.actionModalItem} onPress={handleToggleAdminRole}>
                 <Ionicons
                   name="shield-checkmark-outline"
                   size={20}
-                  color={C.primary}
+                  color={colors.primary}
                   style={{ marginRight: 12 }}
                 />
                 <Text style={styles.actionModalItemText}>
@@ -475,7 +500,7 @@ const TeamRosterScreen = () => {
               <Ionicons
                 name={selectedMember && blockedChatUsers.has(selectedMember.userId) ? 'chatbubbles-outline' : 'chatbubble-ellipses-outline'}
                 size={20}
-                color={C.heading}
+                color={colors.heading}
                 style={{ marginRight: 12 }}
               />
               <Text style={styles.actionModalItemText}>
@@ -486,20 +511,22 @@ const TeamRosterScreen = () => {
             </TouchableOpacity>
 
             {/* Tuỳ chọn 2: Xoá thành viên khỏi đoàn (Kick) */}
-            <TouchableOpacity style={styles.actionModalItem} onPress={handleConfirmKick}>
-              <Ionicons name="person-remove-outline" size={20} color={C.danger} style={{ marginRight: 12 }} />
-              <Text style={[styles.actionModalItemText, { color: C.danger }]}>
-                Xoá khỏi đoàn (Kick)
-              </Text>
-            </TouchableOpacity>
+            {!isRosterLocked && (
+              <TouchableOpacity style={styles.actionModalItem} onPress={handleConfirmKick}>
+                <Ionicons name="person-remove-outline" size={20} color={colors.danger} style={{ marginRight: 12 }} />
+                <Text style={[styles.actionModalItemText, { color: colors.danger }]}>
+                  Xoá khỏi đoàn (Kick)
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* Nút Đóng */}
             <TouchableOpacity
               style={[styles.actionModalItem, { borderBottomWidth: 0, marginTop: 4 }]}
               onPress={() => setShowActionModal(false)}
             >
-              <Ionicons name="close" size={20} color={C.sub} style={{ marginRight: 12 }} />
-              <Text style={[styles.actionModalItemText, { color: C.sub }]}>Đóng</Text>
+              <Ionicons name="close" size={20} color={colors.textSecondary} style={{ marginRight: 12 }} />
+              <Text style={[styles.actionModalItemText, { color: colors.textSecondary }]}>Đóng</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -533,10 +560,10 @@ const TeamRosterScreen = () => {
                 size={44}
                 color={
                   confirmModal.type === 'kick' || confirmModal.type === 'error'
-                    ? C.danger
+                    ? colors.danger
                     : confirmModal.type === 'success'
-                      ? C.success
-                      : C.primary
+                      ? colors.success
+                      : colors.primary
                 }
               />
             </View>
@@ -549,8 +576,8 @@ const TeamRosterScreen = () => {
                 style={[
                   styles.customModalPrimaryBtn,
                   confirmModal.type === 'kick' || confirmModal.type === 'error'
-                    ? { backgroundColor: C.danger }
-                    : { backgroundColor: C.primary },
+                    ? { backgroundColor: colors.danger }
+                    : { backgroundColor: colors.primary },
                   isActionLoading && { opacity: 0.7 },
                 ]}
                 disabled={isActionLoading}
@@ -598,11 +625,11 @@ const TeamRosterScreen = () => {
                 backgroundColor: '#FAF5EE',
                 borderRadius: 12,
                 borderWidth: 1,
-                borderColor: C.border,
+                borderColor: colors.border,
                 paddingHorizontal: 14,
                 paddingVertical: 10,
                 fontSize: 14,
-                color: C.text,
+                color: colors.textPrimary,
                 marginVertical: 14,
               }}
               value={nicknameText}
@@ -612,7 +639,7 @@ const TeamRosterScreen = () => {
             />
             <View style={styles.customModalButtonColumn}>
               <TouchableOpacity
-                style={[styles.customModalPrimaryBtn, { backgroundColor: C.primary }]}
+                style={[styles.customModalPrimaryBtn, { backgroundColor: colors.primary }]}
                 disabled={isActionLoading}
                 onPress={handleSaveMyNickname}
               >
@@ -643,15 +670,18 @@ const TeamRosterScreen = () => {
               Mời thêm bạn bè vào đoàn
             </Text>
             {loadingFriends ? (
-              <ActivityIndicator size="small" color={C.primary} style={{ marginVertical: 20 }} />
+              <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 20 }} />
             ) : friendsList.length === 0 ? (
               <Text style={styles.customModalMessage}>
-                Bạn chưa có bạn bè nào trong danh sách.
+                {totalFriendsCount > 0
+                  ? 'Tất cả bạn bè của bạn đã có mặt trong đoàn.'
+                  : 'Bạn chưa có bạn bè nào.'}
               </Text>
             ) : (
               <ScrollView style={{ maxHeight: 340 }}>
                 {friendsList.map((f) => {
                   const alreadyInTrip = members.some((m) => m.userId === f.userId);
+                  const isInviting = invitingUserIds.includes(f.userId);
                   return (
                     <View key={f.userId} style={styles.actionModalItem}>
                       <Image
@@ -666,22 +696,28 @@ const TeamRosterScreen = () => {
                       />
                       <Text style={[styles.actionModalName, { flex: 1 }]}>@{f.username}</Text>
                       {alreadyInTrip ? (
-                        <Text style={{ fontSize: 12, color: C.sub, fontWeight: '600' }}>
+                        <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '600' }}>
                           Đã trong đoàn
                         </Text>
                       ) : (
                         <TouchableOpacity
                           style={{
-                            backgroundColor: C.primary,
+                            backgroundColor: colors.primary,
                             paddingHorizontal: 14,
                             paddingVertical: 7,
                             borderRadius: 10,
+                            opacity: isInviting ? 0.6 : 1,
                           }}
+                          disabled={isInviting}
                           onPress={() => handleInviteFriendToTrip(f)}
                         >
-                          <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: '700' }}>
-                            Mời
-                          </Text>
+                          {isInviting ? (
+                            <ActivityIndicator size="small" color="#FFF" />
+                          ) : (
+                            <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: '700' }}>
+                              Mời
+                            </Text>
+                          )}
                         </TouchableOpacity>
                       )}
                     </View>
@@ -705,7 +741,7 @@ const TeamRosterScreen = () => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   header: {
     flexDirection: 'row',
@@ -713,9 +749,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 14,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
+    borderBottomColor: colors.borderLight,
   },
   backButton: {
     width: 38,
@@ -726,7 +762,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 17,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
   },
   container: {
     paddingHorizontal: 16,
@@ -741,7 +777,7 @@ const styles = StyleSheet.create({
   loadingText: {
     marginTop: 10,
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     fontWeight: '500',
   },
   emptyIconCircle: {
@@ -756,12 +792,12 @@ const styles = StyleSheet.create({
   emptyTitle: {
     fontSize: 16,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
     marginBottom: 4,
   },
   emptySub: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
   },
 
@@ -769,12 +805,12 @@ const styles = StyleSheet.create({
   memberCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 16,
     padding: 12,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.03,
@@ -786,7 +822,7 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     marginRight: 12,
   },
   memberInfo: {
@@ -801,12 +837,12 @@ const styles = StyleSheet.create({
   memberName: {
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   meTag: {
     fontSize: 12,
     fontWeight: '600',
-    color: C.primary,
+    color: colors.primary,
     marginLeft: 6,
   },
   badgeRow: {
@@ -823,22 +859,22 @@ const styles = StyleSheet.create({
   leaderRolePill: {
     backgroundColor: '#FDF0E6',
     borderWidth: 1,
-    borderColor: C.primary,
+    borderColor: colors.primary,
   },
   leaderRolePillText: {
     fontSize: 11,
     fontWeight: '700',
-    color: C.primary,
+    color: colors.primary,
   },
   memberRolePill: {
     backgroundColor: '#FAF5EE',
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
   },
   memberRolePillText: {
     fontSize: 11,
     fontWeight: '600',
-    color: C.sub,
+    color: colors.textSecondary,
   },
   blockedPill: {
     flexDirection: 'row',
@@ -893,7 +929,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingBottom: 14,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
+    borderBottomColor: colors.borderLight,
     marginBottom: 4,
   },
   actionModalAvatar: {
@@ -901,17 +937,17 @@ const styles = StyleSheet.create({
     height: 40,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     marginRight: 12,
   },
   actionModalName: {
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   actionModalSub: {
     fontSize: 12,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 2,
   },
   actionModalItem: {
@@ -919,12 +955,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
+    borderBottomColor: colors.borderLight,
   },
   actionModalItemText: {
     fontSize: 15,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
 
   // ScanQR Style Custom Modal
@@ -936,7 +972,7 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   customModalBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 24,
     paddingVertical: 26,
     paddingHorizontal: 22,
@@ -944,7 +980,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 340,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
   },
   customModalIconWrap: {
     width: 72,
@@ -963,13 +999,13 @@ const styles = StyleSheet.create({
   customModalTitle: {
     fontSize: 19,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     textAlign: 'center',
     marginBottom: 8,
   },
   customModalMessage: {
     fontSize: 14.5,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 21,
     marginBottom: 22,
@@ -999,7 +1035,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   customModalSecondaryBtnText: {
-    color: C.heading,
+    color: colors.heading,
     fontSize: 15,
     fontWeight: '600',
   },

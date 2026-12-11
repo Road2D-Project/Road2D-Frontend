@@ -4,7 +4,9 @@
  * Tự động scale font size toàn app: tăng 1.5 đơn vị cho tất cả TextStyle được tạo qua StyleSheet.create.
  * Giữ nguyên tỉ lệ, không làm vỡ bố cục, hỗ trợ mọi component và màn hình.
  */
-import { StyleSheet } from 'react-native';
+import { ImageStyle, StyleSheet, TextStyle, ViewStyle } from 'react-native';
+
+type NamedStyles<T> = { [P in keyof T]: ViewStyle | TextStyle | ImageStyle };
 
 export const FONT_INCREMENT = 1.5;
 
@@ -36,7 +38,7 @@ function scaleStyle(styleObj: any): any {
 }
 
 (StyleSheet as any).create = function <
-  T extends StyleSheet.NamedStyles<T> | StyleSheet.NamedStyles<any>
+  T extends NamedStyles<T> | NamedStyles<any>
 >(styles: T): T {
   if (!styles || typeof styles !== 'object') {
     return originalCreate(styles);

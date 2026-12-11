@@ -11,7 +11,7 @@
  *   kèm nút "Xem chuyến đi" để mở trực tiếp chi tiết chuyến đi.
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -28,26 +28,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions, scanFromURLAsync } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { useNavigation } from '@react-navigation/native';
-import type { ScanQRScreenNavigationProp } from '../../types/navigation';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { ScanQRScreenNavigationProp, ScanQRRouteProp } from '../../types/navigation';
 import tripService from '../../services/api/tripService';
+import { colors } from '../../theme/colors';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const SCAN_BOX_SIZE = Math.min(SCREEN_WIDTH * 0.72, 280);
-
-// ─── Brand Colors ─────────────────────────────────────────────────────────────
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E0D5CC',
-  success: '#4CAF50',
-  mask: 'rgba(0, 0, 0, 0.62)',
-};
+const SCAN_MASK = 'rgba(0, 0, 0, 0.62)';
 
 /** Trích xuất token và tripId từ chuỗi QR (hỗ trợ JSON, URL deep link, hoặc raw UUID) */
 function parseQRData(raw: string): { token: string; tripId?: string } {
@@ -85,11 +73,14 @@ function parseQRData(raw: string): { token: string; tripId?: string } {
 
 const ScanQRScreen = () => {
   const navigation = useNavigation<ScanQRScreenNavigationProp>();
+  const route = useRoute<ScanQRRouteProp>();
   const [permission, requestPermission] = useCameraPermissions();
 
   const [torch, setTorch] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [scanned, setScanned] = useState(false);
+  const isProcessingRef = useRef(false);
+  const initialTokenHandledRef = useRef(false);
 
   // Modal trạng thái: Đã ở trong chuyến đi
   const [alreadyMemberModal, setAlreadyMemberModal] = useState<{
@@ -105,19 +96,22 @@ const ScanQRScreen = () => {
     isPending?: boolean;
   }>({ visible: false });
 
-  /** Xử lý mã QR sau khi quét được từ camera hoặc tải ảnh */
-  const handleProcessCode = useCallback(async (rawCode: string) => {
-    if (!rawCode || isProcessing) return;
+  /** Xử lý mã QR / token tham gia chuyến đi (từ camera, ảnh hoặc deep link) */
+  const handleJoinByToken = useCallback(async (rawCode: string) => {
+    if (!rawCode || isProcessingRef.current) return;
+    isProcessingRef.current = true;
     setIsProcessing(true);
     setScanned(true);
 
     const { token, tripId } = parseQRData(rawCode);
 
     if (!token) {
+      isProcessingRef.current = false;
+      setIsProcessing(false);
       Alert.alert(
         'Mã không hợp lệ',
         'Nội dung mã QR không đúng định dạng của Road2D.',
-        [{ text: 'Quét lại', onPress: () => { setScanned(false); setIsProcessing(false); } }]
+        [{ text: 'Quét lại', onPress: () => { setScanned(false); } }]
       );
       return;
     }
@@ -165,24 +159,34 @@ const ScanQRScreen = () => {
         Alert.alert(
           'Không tìm thấy chuyến đi',
           'Mã mời không tồn tại hoặc đã bị hủy bỏ bởi trưởng nhóm.',
-          [{ text: 'Quét lại', onPress: () => { setScanned(false); setIsProcessing(false); } }]
+          [{ text: 'Quét lại', onPress: () => { setScanned(false); } }]
         );
       } else {
         Alert.alert(
           'Không thể tham gia',
           errorMsg || 'Đã có lỗi xảy ra khi tham gia chuyến đi. Vui lòng thử lại sau.',
-          [{ text: 'Thử lại', onPress: () => { setScanned(false); setIsProcessing(false); } }]
+          [{ text: 'Thử lại', onPress: () => { setScanned(false); } }]
         );
       }
     } finally {
+      isProcessingRef.current = false;
       setIsProcessing(false);
     }
-  }, [isProcessing]);
+  }, []);
+
+  // Tự động xử lý token khi mở qua deep link road2d://join/:initialToken
+  useEffect(() => {
+    const initialToken = route.params?.initialToken?.trim();
+    if (initialToken && !initialTokenHandledRef.current) {
+      initialTokenHandledRef.current = true;
+      handleJoinByToken(initialToken);
+    }
+  }, [route.params?.initialToken, handleJoinByToken]);
 
   /** Callback từ CameraView */
   const onBarcodeScanned = (result: { data?: string }) => {
-    if (scanned || isProcessing || !result.data) return;
-    handleProcessCode(result.data);
+    if (scanned || isProcessingRef.current || !result.data) return;
+    handleJoinByToken(result.data);
   };
 
   /** Chọn ảnh từ máy và quét QR qua scanFromURLAsync */
@@ -203,7 +207,7 @@ const ScanQRScreen = () => {
 
       const scanResults = await scanFromURLAsync(imageUri, ['qr']);
       if (scanResults && scanResults.length > 0 && scanResults[0].data) {
-        await handleProcessCode(scanResults[0].data);
+        await handleJoinByToken(scanResults[0].data);
       } else {
         setIsProcessing(false);
         Alert.alert(
@@ -221,141 +225,136 @@ const ScanQRScreen = () => {
     }
   };
 
-  // ─── Giao diện xin quyền Camera ───────────────────────────────────────────
-  if (!permission) {
-    return (
-      <View style={styles.loadingCenter}>
-        <ActivityIndicator size="large" color={C.primary} />
-      </View>
-    );
-  }
-
-  if (!permission.granted) {
-    return (
-      <SafeAreaView style={styles.permissionContainer}>
-        <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-        {/* Header */}
-        <View style={styles.topHeader}>
-          <TouchableOpacity style={styles.headerBackBtn} onPress={() => navigation.goBack()}>
-            <Ionicons name="arrow-back" size={24} color={C.heading} />
-          </TouchableOpacity>
-          <Text style={styles.headerTitle}>Quét mã QR</Text>
-          <View style={{ width: 40 }} />
-        </View>
-
-        <View style={styles.permissionCard}>
-          <View style={styles.permissionIconCircle}>
-            <Ionicons name="camera-outline" size={52} color={C.primary} />
-          </View>
-          <Text style={styles.permissionTitle}>Cần quyền truy cập Máy ảnh</Text>
-          <Text style={styles.permissionDesc}>
-            Road2D cần quyền sử dụng máy ảnh để quét mã QR và kết nối bạn vào các chuyến đi cùng bạn bè.
-          </Text>
-
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={requestPermission}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="camera" size={18} color="#FFF" style={{ marginRight: 8 }} />
-            <Text style={styles.primaryBtnText}>Cấp quyền máy ảnh</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={handlePickImage}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="images-outline" size={18} color={C.primary} style={{ marginRight: 8 }} />
-            <Text style={styles.secondaryBtnText}>Tải ảnh từ thư viện</Text>
-          </TouchableOpacity>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  // ─── Giao diện quét QR trực tiếp ──────────────────────────────────────────
   return (
-    <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
-
-      {/* Camera Fullscreen */}
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        enableTorch={torch}
-        barcodeScannerSettings={{
-          barcodeTypes: ['qr'],
-        }}
-        onBarcodeScanned={scanned ? undefined : onBarcodeScanned}
-      />
-
-      {/* Mask tối màu xung quanh khung quét */}
-      <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-        {/* Vùng tối phía trên */}
-        <View style={[styles.maskTop, { height: (SCREEN_HEIGHT - SCAN_BOX_SIZE) / 2 - 40 }]} />
-
-        {/* Dải giữa chứa khung quét */}
-        <View style={[styles.maskCenterRow, { height: SCAN_BOX_SIZE }]}>
-          <View style={[styles.maskSide, { width: (SCREEN_WIDTH - SCAN_BOX_SIZE) / 2 }]} />
-
-          {/* Khung ngắm quét QR */}
-          <View style={[styles.scanBox, { width: SCAN_BOX_SIZE, height: SCAN_BOX_SIZE }]}>
-            {/* 4 góc bo của khung */}
-            <View style={[styles.corner, styles.cornerTL]} />
-            <View style={[styles.corner, styles.cornerTR]} />
-            <View style={[styles.corner, styles.cornerBL]} />
-            <View style={[styles.corner, styles.cornerBR]} />
+    <View style={styles.root}>
+      {!permission ? (
+        <View style={styles.loadingCenter}>
+          <ActivityIndicator size="large" color={colors.primary} />
+        </View>
+      ) : !permission.granted ? (
+        <SafeAreaView style={styles.permissionContainer}>
+          <StatusBar barStyle="dark-content" />
+          {/* Header */}
+          <View style={styles.topHeader}>
+            <TouchableOpacity style={styles.headerBackBtn} onPress={() => navigation.goBack()}>
+              <Ionicons name="arrow-back" size={24} color={colors.heading} />
+            </TouchableOpacity>
+            <Text style={styles.headerTitle}>Quét mã QR</Text>
+            <View style={{ width: 40 }} />
           </View>
 
-          <View style={[styles.maskSide, { width: (SCREEN_WIDTH - SCAN_BOX_SIZE) / 2 }]} />
+          <View style={styles.permissionCard}>
+            <View style={styles.permissionIconCircle}>
+              <Ionicons name="camera-outline" size={52} color={colors.primary} />
+            </View>
+            <Text style={styles.permissionTitle}>Cần quyền truy cập Máy ảnh</Text>
+            <Text style={styles.permissionDesc}>
+              Road2D cần quyền sử dụng máy ảnh để quét mã QR và kết nối bạn vào các chuyến đi cùng bạn bè.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={requestPermission}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="camera" size={18} color="#FFF" style={{ marginRight: 8 }} />
+              <Text style={styles.primaryBtnText}>Cấp quyền máy ảnh</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={handlePickImage}
+              disabled={isProcessing}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="images-outline" size={18} color={colors.primary} style={{ marginRight: 8 }} />
+              <Text style={styles.secondaryBtnText}>Tải ảnh từ thư viện</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      ) : (
+        <View style={styles.container}>
+          <StatusBar barStyle="light-content" />
+
+          {/* Camera Fullscreen */}
+          <CameraView
+            style={StyleSheet.absoluteFill}
+            facing="back"
+            enableTorch={torch}
+            barcodeScannerSettings={{
+              barcodeTypes: ['qr'],
+            }}
+            onBarcodeScanned={scanned ? undefined : onBarcodeScanned}
+          />
+
+          {/* Mask tối màu xung quanh khung quét */}
+          <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+            {/* Vùng tối phía trên */}
+            <View style={[styles.maskTop, { height: (SCREEN_HEIGHT - SCAN_BOX_SIZE) / 2 - 40 }]} />
+
+            {/* Dải giữa chứa khung quét */}
+            <View style={[styles.maskCenterRow, { height: SCAN_BOX_SIZE }]}>
+              <View style={[styles.maskSide, { width: (SCREEN_WIDTH - SCAN_BOX_SIZE) / 2 }]} />
+
+              {/* Khung ngắm quét QR */}
+              <View style={[styles.scanBox, { width: SCAN_BOX_SIZE, height: SCAN_BOX_SIZE }]}>
+                {/* 4 góc bo của khung */}
+                <View style={[styles.corner, styles.cornerTL]} />
+                <View style={[styles.corner, styles.cornerTR]} />
+                <View style={[styles.corner, styles.cornerBL]} />
+                <View style={[styles.corner, styles.cornerBR]} />
+              </View>
+
+              <View style={[styles.maskSide, { width: (SCREEN_WIDTH - SCAN_BOX_SIZE) / 2 }]} />
+            </View>
+
+            {/* Vùng tối phía dưới */}
+            <View style={styles.maskBottom}>
+              <Text style={styles.scanInstruction}>
+                Căn chỉnh mã QR chuyến đi vào giữa khung hình
+              </Text>
+
+              {/* Nút chọn ảnh từ thư viện */}
+              <TouchableOpacity
+                style={styles.galleryBtn}
+                onPress={handlePickImage}
+                disabled={isProcessing}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="images-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />
+                <Text style={styles.galleryBtnText}>Chọn ảnh từ máy</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Top Bar Header */}
+          <SafeAreaView style={styles.headerBar} edges={['top']}>
+            <TouchableOpacity
+              style={styles.headerCircleBtn}
+              onPress={() => navigation.goBack()}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="arrow-back" size={22} color="#FFF" />
+            </TouchableOpacity>
+
+            <Text style={styles.headerBarTitle}>Quét mã QR</Text>
+
+            <TouchableOpacity
+              style={[styles.headerCircleBtn, torch && styles.headerCircleBtnActive]}
+              onPress={() => setTorch((t) => !t)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name={torch ? 'flash' : 'flash-off'} size={20} color="#FFF" />
+            </TouchableOpacity>
+          </SafeAreaView>
         </View>
-
-        {/* Vùng tối phía dưới */}
-        <View style={styles.maskBottom}>
-          <Text style={styles.scanInstruction}>
-            Căn chỉnh mã QR chuyến đi vào giữa khung hình
-          </Text>
-
-          {/* Nút chọn ảnh từ thư viện */}
-          <TouchableOpacity
-            style={styles.galleryBtn}
-            onPress={handlePickImage}
-            disabled={isProcessing}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="images-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />
-            <Text style={styles.galleryBtnText}>Chọn ảnh từ máy</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Top Bar Header */}
-      <SafeAreaView style={styles.headerBar} edges={['top']}>
-        <TouchableOpacity
-          style={styles.headerCircleBtn}
-          onPress={() => navigation.goBack()}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="arrow-back" size={22} color="#FFF" />
-        </TouchableOpacity>
-
-        <Text style={styles.headerBarTitle}>Quét mã QR</Text>
-
-        <TouchableOpacity
-          style={[styles.headerCircleBtn, torch && styles.headerCircleBtnActive]}
-          onPress={() => setTorch((t) => !t)}
-          activeOpacity={0.8}
-        >
-          <Ionicons name={torch ? 'flash' : 'flash-off'} size={20} color="#FFF" />
-        </TouchableOpacity>
-      </SafeAreaView>
+      )}
 
       {/* Loading Overlay khi đang xử lý API */}
       {isProcessing && (
         <View style={styles.processingOverlay}>
           <View style={styles.processingCard}>
-            <ActivityIndicator size="large" color={C.primary} />
+            <ActivityIndicator size="large" color={colors.primary} />
             <Text style={styles.processingText}>Đang kiểm tra chuyến đi...</Text>
           </View>
         </View>
@@ -374,7 +373,7 @@ const ScanQRScreen = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalBox}>
             <View style={styles.modalIconCircleNotice}>
-              <Ionicons name="information-circle" size={46} color={C.primary} />
+              <Ionicons name="information-circle" size={46} color={colors.primary} />
             </View>
 
             <Text style={styles.modalTitle}>Đã ở trong chuyến đi</Text>
@@ -437,7 +436,7 @@ const ScanQRScreen = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalBox}>
             <View style={styles.modalIconCircleSuccess}>
-              <Ionicons name="checkmark-circle" size={46} color={C.success} />
+              <Ionicons name="checkmark-circle" size={46} color={colors.success} />
             </View>
 
             <Text style={styles.modalTitle}>
@@ -494,13 +493,16 @@ const ScanQRScreen = () => {
 export default ScanQRScreen;
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   container: {
     flex: 1,
     backgroundColor: '#000',
   },
   loadingCenter: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -532,24 +534,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerCircleBtnActive: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
   },
 
   // ── Viewfinder Mask ──
   maskTop: {
     width: '100%',
-    backgroundColor: C.mask,
+    backgroundColor: SCAN_MASK,
   },
   maskCenterRow: {
     flexDirection: 'row',
     width: '100%',
   },
   maskSide: {
-    backgroundColor: C.mask,
+    backgroundColor: SCAN_MASK,
   },
   maskBottom: {
     flex: 1,
-    backgroundColor: C.mask,
+    backgroundColor: SCAN_MASK,
     alignItems: 'center',
     paddingTop: 24,
     paddingHorizontal: 24,
@@ -563,7 +565,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 26,
     height: 26,
-    borderColor: C.primary,
+    borderColor: colors.primary,
   },
   cornerTL: {
     top: 0,
@@ -626,7 +628,7 @@ const styles = StyleSheet.create({
     zIndex: 20,
   },
   processingCard: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     paddingVertical: 24,
     paddingHorizontal: 32,
     borderRadius: 18,
@@ -636,13 +638,13 @@ const styles = StyleSheet.create({
     marginTop: 14,
     fontSize: 15,
     fontWeight: '600',
-    color: C.heading,
+    color: colors.heading,
   },
 
   // ── Permission State ──
   permissionContainer: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   topHeader: {
     flexDirection: 'row',
@@ -651,7 +653,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: C.border,
+    borderBottomColor: colors.border,
   },
   headerBackBtn: {
     width: 40,
@@ -662,7 +664,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 18,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   permissionCard: {
     flex: 1,
@@ -682,13 +684,13 @@ const styles = StyleSheet.create({
   permissionTitle: {
     fontSize: 20,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     textAlign: 'center',
     marginBottom: 10,
   },
   permissionDesc: {
     fontSize: 14.5,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 28,
@@ -697,7 +699,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     width: '100%',
     paddingVertical: 14,
     borderRadius: 14,
@@ -712,15 +714,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderWidth: 1.5,
-    borderColor: C.primary,
+    borderColor: colors.primary,
     width: '100%',
     paddingVertical: 13,
     borderRadius: 14,
   },
   secondaryBtnText: {
-    color: C.primary,
+    color: colors.primary,
     fontSize: 16,
     fontWeight: '700',
   },
@@ -734,7 +736,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
   },
   modalBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 22,
     paddingVertical: 28,
     paddingHorizontal: 24,
@@ -774,13 +776,13 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontSize: 19,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     textAlign: 'center',
     marginBottom: 8,
   },
   modalMessage: {
     fontSize: 15,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 24,
@@ -791,7 +793,7 @@ const styles = StyleSheet.create({
   },
   modalPrimaryBtn: {
     flexDirection: 'row',
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingVertical: 13,
     borderRadius: 12,
     alignItems: 'center',
@@ -812,7 +814,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   modalSecondaryBtnText: {
-    color: C.heading,
+    color: colors.heading,
     fontSize: 15,
     fontWeight: '600',
   },

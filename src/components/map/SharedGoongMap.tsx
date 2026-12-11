@@ -9,7 +9,11 @@
  */
 import React, { useMemo, forwardRef } from 'react';
 import { StyleSheet, View, ActivityIndicator, StyleProp, ViewStyle } from 'react-native';
-import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { WebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
+
+const NativeWebView = WebView as unknown as React.ComponentType<
+  WebViewProps & { ref?: React.Ref<WebView> }
+>;
 import { GOONG_MAP_KEY } from '../../config/env';
 
 export interface MapWaypoint {
@@ -926,7 +930,7 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
 
     return (
       <View style={[styles.container, style]}>
-        <WebView
+        <NativeWebView
           key={webviewKey}
           ref={ref}
           originWhitelist={['*']}

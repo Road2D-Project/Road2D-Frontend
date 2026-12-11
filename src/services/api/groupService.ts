@@ -13,7 +13,8 @@ import { USE_MOCK } from '../../config/env';
 import { delay } from '../../mocks/mockStore';
 
 export type GroupRole = 'owner' | 'admin' | 'member';
-export type GroupPolicy = 'public' | 'approval' | 'private';
+/** Quy tắc nhóm dạng văn bản tự do (tối đa 4000 ký tự theo Backend). */
+export type GroupPolicy = string;
 
 export interface GroupItem {
   id: string;
@@ -64,7 +65,7 @@ const MOCK_GROUPS: GroupItem[] = [
     id: 'g1000000-0000-0000-0000-000000000001',
     name: 'Hội Phượt Tây Bắc Road2D',
     description: 'Nhóm kết nối anh em đam mê chinh phục tứ đại đỉnh đèo Tây Bắc.',
-    policy: 'public',
+    policy: 'Tuân thủ luật giao thông, chạy đúng đội hình và hỗ trợ đồng đội trên đường.',
     ownerId: 'u_dev',
     myRole: 'owner',
     createdTime: new Date().toISOString(),
@@ -112,13 +113,16 @@ const groupService = {
 
   /** POST /v1/groups */
   createGroup: async (payload: CreateGroupPayload): Promise<GroupItem> => {
+    const cleanName = payload.name.trim();
+    const cleanDesc = payload.description?.trim() || '';
+    const cleanPolicy = payload.policy?.trim() || '';
     if (USE_MOCK) {
       await delay(400);
       const created: GroupItem = {
         id: 'g_' + Date.now(),
-        name: payload.name,
-        description: payload.description || '',
-        policy: payload.policy || 'public',
+        name: cleanName,
+        description: cleanDesc,
+        policy: cleanPolicy,
         ownerId: 'u_dev',
         myRole: 'owner',
         createdTime: new Date().toISOString(),
@@ -127,9 +131,9 @@ const groupService = {
       return created;
     }
     const res = await apiClient.post<GroupItem>('/groups', {
-      name: payload.name.trim(),
-      description: payload.description?.trim() || '',
-      policy: payload.policy || 'public',
+      name: cleanName,
+      description: cleanDesc,
+      policy: cleanPolicy,
       adminUsernames: payload.adminUsernames || [],
     });
     return res.data;
@@ -137,11 +141,15 @@ const groupService = {
 
   /** PATCH /v1/groups/:groupId */
   updateGroup: async (groupId: string, payload: UpdateGroupPayload): Promise<GroupItem> => {
+    const body: UpdateGroupPayload = {};
+    if (payload.name !== undefined) body.name = payload.name.trim();
+    if (payload.description !== undefined) body.description = payload.description.trim();
+    if (payload.policy !== undefined) body.policy = payload.policy.trim();
     if (USE_MOCK) {
       await delay(300);
-      return { ...MOCK_GROUPS[0], ...payload };
+      return { ...MOCK_GROUPS[0], ...body };
     }
-    const res = await apiClient.patch<GroupItem>(`/groups/${groupId}`, payload);
+    const res = await apiClient.patch<GroupItem>(`/groups/${groupId}`, body);
     return res.data;
   },
 

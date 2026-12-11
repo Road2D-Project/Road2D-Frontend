@@ -22,6 +22,18 @@ export interface EnsureLocationResponse {
   lng: number;
 }
 
+export interface DestinationDetailResponse {
+  id?: string;
+  destinationId?: string;
+  locationId?: string;
+  name: string;
+  lat: number;
+  lng: number;
+  stayOverTime?: number;
+  arriveTime?: string;
+  status?: 'Editing' | 'Confirm' | 'Deleted' | string;
+}
+
 export interface PreviewBranchStop {
   name: string;
   destinationId?: string;
@@ -95,8 +107,8 @@ const planningService = {
    * Lấy thông tin location từ catalog theo locationId
    * GET /v1/planning/location/:locationId
    */
-  getLocationById: async (locationId: string): Promise<any> => {
-    const res = await apiClient.get(`/planning/location/${locationId}`);
+  getLocationById: async (locationId: string): Promise<EnsureLocationResponse> => {
+    const res = await apiClient.get<EnsureLocationResponse>(`/planning/location/${locationId}`);
     return res.data;
   },
 
@@ -111,7 +123,7 @@ const planningService = {
     if (USE_MOCK) {
       return { destinationId: 'dest-mock-' + Date.now() };
     }
-    const payload: Record<string, any> = {
+    const payload: Record<string, string | number> = {
       name: data.name || '',
       stayOverTime: data.stayOverTime ?? 0,
     };
@@ -126,8 +138,8 @@ const planningService = {
    * Lấy thông tin chi tiết destination pin
    * GET /v1/planning/destination/:destinationId
    */
-  getDestinationById: async (destinationId: string): Promise<any> => {
-    const res = await apiClient.get(`/planning/destination/${destinationId}`);
+  getDestinationById: async (destinationId: string): Promise<DestinationDetailResponse> => {
+    const res = await apiClient.get<DestinationDetailResponse>(`/planning/destination/${destinationId}`);
     return res.data;
   },
 
@@ -145,8 +157,8 @@ const planningService = {
       arriveTime?: string;
       status?: 'Editing' | 'Confirm' | 'Deleted';
     }
-  ): Promise<any> => {
-    const res = await apiClient.put(`/planning/destination/${destinationId}`, data);
+  ): Promise<DestinationDetailResponse> => {
+    const res = await apiClient.put<DestinationDetailResponse>(`/planning/destination/${destinationId}`, data);
     return res.data;
   },
 
@@ -164,8 +176,8 @@ const planningService = {
       arriveTime?: string;
       status?: 'Editing' | 'Confirm' | 'Deleted';
     }
-  ): Promise<any> => {
-    const res = await apiClient.patch(`/planning/destination/${destinationId}`, data);
+  ): Promise<DestinationDetailResponse> => {
+    const res = await apiClient.patch<DestinationDetailResponse>(`/planning/destination/${destinationId}`, data);
     return res.data;
   },
 

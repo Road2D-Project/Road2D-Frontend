@@ -18,67 +18,87 @@ import tripService, { TripInvitationItem } from '../../services/api/tripService'
 import friendService, { FriendRequestItem } from '../../services/api/friendService';
 import groupService, { GroupInvitationItem } from '../../services/api/groupService';
 import { useTripStore } from '../../store/useTripStore';
-
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-};
-
-interface NotificationItem {
-  id: string;
-  title: string;
-  content: string;
-  time: string;
-  isRead: boolean;
-}
-
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: '1',
-    title: 'Chào mừng bạn đến với Road2D',
-    content: 'Chúc bạn có những chuyến đi phượt an toàn, gắn kết và đầy ắp trải nghiệm cùng đồng đội.',
-    time: 'Vừa xong',
-    isRead: false,
-  },
-  {
-    id: '2',
-    title: 'Sẵn sàng cho chuyến đi mới',
-    content: 'Tạo lộ trình hoặc quét mã QR từ trưởng đoàn để cùng nhau lên đường khám phá.',
-    time: 'Hôm nay',
-    isRead: true,
-  },
-];
+import { getApiErrorMessage } from '../../utils/apiError';
+import { colors } from '../../theme/colors';
 
 const NotificationScreen = () => {
   const navigation = useNavigation<NotificationScreenNavigationProp>();
   const fetchTrips = useTripStore((s) => s.fetchTrips);
 
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [tripInvitations, setTripInvitations] = useState<TripInvitationItem[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequestItem[]>([]);
   const [groupInvitations, setGroupInvitations] = useState<GroupInvitationItem[]>([]);
+  const [groupJoinRequests, setGroupJoinRequests] = useState<GroupInvitationItem[]>([]);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   const loadAllNotifications = useCallback(async () => {
+    setLoadWarning(null);
+    let firstError: unknown = null;
     try {
-      const [tInvs, fReqs, gInvs] = await Promise.all([
-        tripService.listMyTripInvitations().catch(() => []),
-        friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
-        groupService.listMyGroupInvitations().catch(() => []),
+      const [tInvsRes, fReqsRes, gInvsRes, myGroupsRes] = await Promise.allSettled([
+        tripService.listMyTripInvitations(),
+        friendService.getFriendRequests('in').then((r) => r.requests || []),
+        groupService.listMyGroupInvitations(),
+        groupService.listMyGroups(),
       ]);
-      setTripInvitations(tInvs);
-      setFriendRequests(fReqs);
-      setGroupInvitations(gInvs);
+
+      if (tInvsRes.status === 'fulfilled') {
+        setTripInvitations(tInvsRes.value);
+      } else {
+        firstError = firstError ?? tInvsRes.reason;
+      }
+
+      if (fReqsRes.status === 'fulfilled') {
+        setFriendRequests(fReqsRes.value);
+      } else {
+        firstError = firstError ?? fReqsRes.reason;
+      }
+
+      if (gInvsRes.status === 'fulfilled') {
+        setGroupInvitations(gInvsRes.value);
+      } else {
+        firstError = firstError ?? gInvsRes.reason;
+      }
+
+      if (myGroupsRes.status === 'fulfilled') {
+        const managedGroups = myGroupsRes.value.filter(
+          (g) => g.myRole === 'owner' || g.myRole === 'admin'
+        );
+        if (managedGroups.length > 0) {
+          const joinReqResults = await Promise.allSettled(
+            managedGroups.map(async (g) => {
+              const reqs = await groupService.listGroupJoinRequests(g.id);
+              return reqs.map((req) => ({
+                ...req,
+                groupId: req.groupId || g.id,
+                groupName: req.groupName || g.name,
+              }));
+            })
+          );
+          const mergedJoinReqs: GroupInvitationItem[] = [];
+          for (const res of joinReqResults) {
+            if (res.status === 'fulfilled') {
+              mergedJoinReqs.push(...res.value);
+            } else {
+              firstError = firstError ?? res.reason;
+            }
+          }
+          setGroupJoinRequests(mergedJoinReqs);
+        } else {
+          setGroupJoinRequests([]);
+        }
+      } else {
+        firstError = firstError ?? myGroupsRes.reason;
+      }
+
+      if (firstError) {
+        setLoadWarning(
+          getApiErrorMessage(firstError, 'Một số mục thông báo chưa thể tải. Kéo xuống để thử lại.')
+        );
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -111,8 +131,8 @@ const NotificationScreen = () => {
           { text: 'Đóng' },
         ]);
       }
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể phản hồi lời mời chuyến đi.');
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời chuyến đi.'));
     } finally {
       setProcessingId(null);
     }
@@ -123,8 +143,8 @@ const NotificationScreen = () => {
     try {
       await friendService.respondFriendRequest(req.userId, action);
       setFriendRequests((prev) => prev.filter((item) => item.userId !== req.userId));
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể phản hồi lời mời kết bạn.');
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời kết bạn.'));
     } finally {
       setProcessingId(null);
     }
@@ -135,26 +155,37 @@ const NotificationScreen = () => {
     try {
       await groupService.respondGroupInvitation(inv.groupId, action);
       setGroupInvitations((prev) => prev.filter((item) => item.groupId !== inv.groupId));
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể phản hồi lời mời vào nhóm.');
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời vào nhóm.'));
     } finally {
       setProcessingId(null);
     }
   };
 
-  const handleMarkAllAsRead = () => {
-    setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
+  const handleRespondGroupJoinRequest = async (req: GroupInvitationItem, action: 'accept' | 'reject') => {
+    const key = `joinreq-${req.groupId}-${req.userId}`;
+    setProcessingId(key);
+    try {
+      await groupService.respondGroupJoinRequest(req.groupId, req.userId, action);
+      setGroupJoinRequests((prev) =>
+        prev.filter((item) => !(item.groupId === req.groupId && item.userId === req.userId))
+      );
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xử lý yêu cầu tham gia nhóm.'));
+    } finally {
+      setProcessingId(null);
+    }
   };
 
   const unreadCount =
-    notifications.filter((n) => !n.isRead).length +
     tripInvitations.length +
     friendRequests.length +
-    groupInvitations.length;
+    groupInvitations.length +
+    groupJoinRequests.length;
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -163,32 +194,31 @@ const NotificationScreen = () => {
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
         >
-          <Feather name="arrow-left" size={22} color={C.heading} />
+          <Feather name="arrow-left" size={22} color={colors.heading} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Thông báo ({unreadCount})</Text>
-        {notifications.some((n) => !n.isRead) ? (
-          <TouchableOpacity
-            style={styles.markReadBtn}
-            onPress={handleMarkAllAsRead}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Text style={styles.markReadText}>Đã đọc hết</Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 40 }} />
-        )}
+        <View style={{ width: 36 }} />
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />
         }
       >
         {loading ? (
           <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-            <ActivityIndicator size="small" color={C.primary} />
+            <ActivityIndicator size="small" color={colors.primary} />
+          </View>
+        ) : null}
+
+        {loadWarning ? (
+          <View style={styles.warningBanner}>
+            <Text style={styles.warningText}>{loadWarning}</Text>
+            <TouchableOpacity onPress={loadAllNotifications}>
+              <Text style={styles.retryLink}>Thử lại</Text>
+            </TouchableOpacity>
           </View>
         ) : null}
 
@@ -308,31 +338,60 @@ const NotificationScreen = () => {
           </View>
         )}
 
-        {/* 4. Thông báo hệ thống */}
-        <Text style={styles.sectionLabel}>Thông báo hệ thống</Text>
-        {notifications.map((item) => (
-          <TouchableOpacity
-            key={item.id}
-            style={[styles.notificationCard, !item.isRead && styles.notificationCardUnread]}
-            activeOpacity={0.85}
-            onPress={() => {
-              setNotifications((prev) =>
-                prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
+        {/* 4. Yêu cầu xin vào nhóm cần duyệt (GET /v1/groups/:groupId/join-requests) */}
+        {groupJoinRequests.length > 0 && (
+          <View style={styles.sectionBlock}>
+            <Text style={styles.sectionLabel}>
+              Yêu cầu xin vào nhóm ({groupJoinRequests.length})
+            </Text>
+            {groupJoinRequests.map((req) => {
+              const key = `joinreq-${req.groupId}-${req.userId}`;
+              return (
+                <View key={key} style={[styles.notificationCard, styles.notificationCardUnread]}>
+                  <View style={styles.cardHeaderRow}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                      <View style={styles.unreadDot} />
+                      <Text style={[styles.cardTitle, styles.cardTitleUnread]} numberOfLines={1}>
+                        @{req.userName} xin vào {req.groupName || 'hội nhóm'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.cardContent}>
+                    Thành viên này đang chờ bạn duyệt tham gia nhóm "{req.groupName || 'Hội nhóm Road2D'}".
+                  </Text>
+                  <View style={styles.actionRow}>
+                    <TouchableOpacity
+                      style={styles.acceptBtn}
+                      disabled={processingId === key}
+                      onPress={() => handleRespondGroupJoinRequest(req, 'accept')}
+                    >
+                      <Text style={styles.acceptBtnText}>Duyệt vào nhóm</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.rejectBtn}
+                      disabled={processingId === key}
+                      onPress={() => handleRespondGroupJoinRequest(req, 'reject')}
+                    >
+                      <Text style={styles.rejectBtnText}>Từ chối</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               );
-            }}
-          >
-            <View style={styles.cardHeaderRow}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                {!item.isRead && <View style={styles.unreadDot} />}
-                <Text style={[styles.cardTitle, !item.isRead && styles.cardTitleUnread]} numberOfLines={1}>
-                  {item.title}
-                </Text>
-              </View>
-              <Text style={styles.cardTime}>{item.time}</Text>
+            })}
+          </View>
+        )}
+
+        {!loading && unreadCount === 0 && !loadWarning && (
+          <View style={styles.emptyBox}>
+            <View style={styles.emptyIconWrap}>
+              <Feather name="bell" size={30} color={colors.primary} />
             </View>
-            <Text style={styles.cardContent}>{item.content}</Text>
-          </TouchableOpacity>
-        ))}
+            <Text style={styles.emptyTitle}>Chưa có thông báo mới</Text>
+            <Text style={styles.emptySub}>
+              Lời mời chuyến đi, lời mời kết bạn và yêu cầu hội nhóm sẽ hiển thị tại đây.
+            </Text>
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -343,7 +402,7 @@ export default NotificationScreen;
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   header: {
     flexDirection: 'row',
@@ -352,8 +411,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
-    backgroundColor: C.card,
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.card,
   },
   backBtn: {
     width: 36,
@@ -366,16 +425,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 17,
     fontWeight: '800',
-    color: C.heading,
-  },
-  markReadBtn: {
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  markReadText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: C.primary,
+    color: colors.heading,
   },
   listContent: {
     paddingHorizontal: 20,
@@ -388,17 +438,17 @@ const styles = StyleSheet.create({
   sectionLabel: {
     fontSize: 12,
     fontWeight: '800',
-    color: C.sub,
+    color: colors.textSecondary,
     marginBottom: 10,
     letterSpacing: 0.5,
   },
   notificationCard: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 14,
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
     shadowColor: '#5D3A29',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
@@ -406,7 +456,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   notificationCardUnread: {
-    borderColor: C.border,
+    borderColor: colors.border,
     backgroundColor: '#FFFCFA',
   },
   cardHeaderRow: {
@@ -419,26 +469,21 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     marginRight: 8,
   },
   cardTitle: {
     fontSize: 14.5,
     fontWeight: '600',
-    color: C.heading,
+    color: colors.heading,
     flexShrink: 1,
   },
   cardTitleUnread: {
     fontWeight: '800',
   },
-  cardTime: {
-    fontSize: 12,
-    color: '#A0938C',
-    marginLeft: 8,
-  },
   cardContent: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     lineHeight: 18,
   },
   actionRow: {
@@ -447,7 +492,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   acceptBtn: {
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 10,
@@ -463,11 +508,64 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
+  },
+  warningBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#FFEBEE',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  warningText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: colors.danger,
+    lineHeight: 18,
+  },
+  retryLink: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primaryDark,
   },
   rejectBtnText: {
-    color: C.sub,
+    color: colors.textSecondary,
     fontSize: 12.5,
     fontWeight: '600',
+  },
+  emptyBox: {
+    backgroundColor: colors.card,
+    borderRadius: 16,
+    padding: 28,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    marginTop: 24,
+  },
+  emptyIconWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: colors.surface,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.heading,
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  emptySub: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 18,
+    paddingHorizontal: 8,
   },
 });

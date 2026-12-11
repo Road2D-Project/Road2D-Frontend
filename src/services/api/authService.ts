@@ -18,6 +18,13 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface RegisterRequest {
+  username: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+}
+
 export interface LoginResponse {
   data: {
     access_token: string;
@@ -64,23 +71,18 @@ const authService = {
    * Đăng ký tài khoản mới bằng username + email + password.
    * POST /auth/user/register
    */
-  register: async (payload: {
-    username: string;
-    email?: string;
-    password: string;
-    confirmPassword?: string;
-  }): Promise<{ userId: string }> => {
+  register: async (payload: RegisterRequest): Promise<{ userId: string }> => {
     if (USE_MOCK) {
       await delay(800);
       return { userId: 'usr_mock_' + Date.now() };
     }
     const cleanUser = payload.username.trim();
-    const fallbackEmail = `${cleanUser.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'rider'}.${Date.now()}@road2d.app`;
+    const cleanEmail = payload.email.trim();
     const response = await apiClient.post<any>('/auth/user/register', {
       username: cleanUser,
-      email: payload.email?.trim() || fallbackEmail,
+      email: cleanEmail,
       password: payload.password,
-      confirmPassword: payload.confirmPassword || payload.password,
+      confirmPassword: payload.confirmPassword,
     });
     return {
       userId: response.data?.userId || response.data?.data?.id || response.data?.id || '',
@@ -197,7 +199,7 @@ const authService = {
     });
 
     if (!putRes.ok) {
-      throw new Error(`Upload avatar failed with status ${putRes.status}`);
+      throw new Error(`Không thể tải tệp ảnh lên kho lưu trữ (HTTP ${putRes.status}).`);
     }
 
     const confirmed = await authService.confirmAvatarUpload(path);
@@ -222,10 +224,7 @@ const authService = {
    */
   logout: async (refreshToken: string): Promise<void> => {
     if (USE_MOCK || !refreshToken) return;
-    await apiClient.post('/auth/user/logout', {
-      refreshToken,
-      refresh_token: refreshToken,
-    });
+    await apiClient.post('/auth/user/logout', { refreshToken });
   },
 
   /**
@@ -234,10 +233,7 @@ const authService = {
    */
   refreshToken: async (refreshToken: string): Promise<{ access_token: string }> => {
     if (USE_MOCK) return { access_token: 'mock_access_token' };
-    const response = await apiClient.post<any>('/auth/user/refresh', {
-      refreshToken,
-      refresh_token: refreshToken,
-    });
+    const response = await apiClient.post<any>('/auth/user/refresh', { refreshToken });
     return {
       access_token: response.data?.accessToken || response.data?.access_token || '',
     };
@@ -254,10 +250,7 @@ const authService = {
       return { message: 'Đã gửi email khôi phục mật khẩu.' };
     }
     const cleanMail = email.trim();
-    const res = await apiClient.post('/auth/user/forget-password', {
-      mail: cleanMail,
-      email: cleanMail,
-    });
+    const res = await apiClient.post('/auth/user/forget-password', { mail: cleanMail });
     return res.data;
   },
 
@@ -268,7 +261,7 @@ const authService = {
   resetPassword: async (
     resetToken: string,
     password: string,
-    confirmPassword?: string
+    confirmPassword: string
   ): Promise<{ message?: string }> => {
     if (USE_MOCK) {
       await delay(500);
@@ -282,8 +275,7 @@ const authService = {
         : raw;
     const res = await apiClient.post(`/auth/user/reset-password/${encodeURIComponent(cleanToken)}`, {
       password,
-      confirm_password: confirmPassword || password,
-      confirmPassword: confirmPassword || password,
+      confirm_password: confirmPassword,
     });
     return res.data;
   },

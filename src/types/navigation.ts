@@ -61,7 +61,7 @@ export type RootStackParamList = {
   AllUpcomingTrips: undefined;
   TripHistory: { initialTab?: 'completed' | 'hidden' | 'archived' } | undefined;
   Conversation: { chatId: string; chatName: string; isDirect?: boolean; memberCount?: number };
-  ScanQR: undefined;
+  ScanQR: { initialToken?: string } | undefined;
   CreateBranch: { tripId: string };
   Notification: undefined;
   Friends: { initialTab?: 'friends' | 'requests' | 'search' } | undefined;
@@ -132,6 +132,7 @@ export type CreateRouteRouteProp = RouteProp<RootStackParamList, 'CreateRoute'>;
 export type AllUpcomingTripsRouteProp = RouteProp<RootStackParamList, 'AllUpcomingTrips'>;
 export type TripHistoryRouteProp = RouteProp<RootStackParamList, 'TripHistory'>;
 export type ConversationRouteProp = RouteProp<RootStackParamList, 'Conversation'>;
+export type ScanQRRouteProp = RouteProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchRouteProp = RouteProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationRouteProp = RouteProp<RootStackParamList, 'Notification'>;
 export type FriendsRouteProp = RouteProp<RootStackParamList, 'Friends'>;

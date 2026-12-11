@@ -12,18 +12,19 @@ import {
   ScrollView,
 } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';
+import { colors } from '../../theme/colors';
 
 const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
+  primary: colors.primary,
+  primaryDark: colors.primaryDark,
+  heading: colors.heading,
+  text: colors.textPrimary,
+  sub: colors.textSecondary,
+  bg: colors.background,
+  card: colors.card,
+  border: colors.border,
   disabled: '#C4B5A5',
-  todayRing: '#CD8554',
+  todayRing: colors.primary,
 };
 
 interface Props {
@@ -258,7 +259,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
             /* Tab 2: Time Picker (Hour & Minute - Hệ 24h dạng 2 cột trực quan) */
             <View style={styles.timeWrap}>
               <View style={styles.timeCol}>
-                <Text style={styles.timeColLabel}>GIỜ (0 - 23H)</Text>
+                <Text style={styles.timeColLabel}>Giờ (0 - 23h)</Text>
                 <ScrollView
                   style={styles.timeScroll}
                   showsVerticalScrollIndicator={false}
@@ -288,7 +289,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
               </View>
 
               <View style={styles.timeCol}>
-                <Text style={styles.timeColLabel}>PHÚT (0 - 55P)</Text>
+                <Text style={styles.timeColLabel}>Phút (0 - 55p)</Text>
                 <ScrollView
                   style={styles.timeScroll}
                   showsVerticalScrollIndicator={false}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,77 +13,145 @@ import {
   Platform,
   Modal,
   Alert,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
-import type { GroupsScreenNavigationProp } from '../../types/navigation';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { GroupsScreenNavigationProp, GroupsRouteProp } from '../../types/navigation';
 import groupService, {
   GroupItem,
   GroupMemberItem,
   GroupInvitationItem,
+  GroupRole,
 } from '../../services/api/groupService';
 import friendService, { FriendItem } from '../../services/api/friendService';
 import { useAuthStore } from '../../store/useAuthStore';
+import { colors } from '../../theme/colors';
+import { getApiErrorMessage } from '../../utils/apiError';
 
 const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  danger: '#D32F2F',
+  primary: colors.primary,
+  primaryDark: colors.primaryDark,
+  heading: colors.heading,
+  text: colors.textPrimary,
+  sub: colors.textSecondary,
+  bg: colors.background,
+  card: colors.card,
+  border: colors.border,
+  borderLight: colors.borderLight,
+  success: colors.success,
+  warning: colors.warning,
+  danger: colors.danger,
+  dangerBg: colors.dangerBg,
 };
 
-type GroupTab = 'mine' | 'discover' | 'invitations';
+const MAX_GROUP_POLICY_LENGTH = 4000;
+
+type GroupTab = 'mine' | 'join' | 'invitations';
+type ActiveGroupModal = 'none' | 'detail' | 'form' | 'nickname' | 'invite';
+
+const ROLE_LABELS: Record<GroupRole, string> = {
+  owner: 'Trưởng nhóm',
+  admin: 'Quản trị viên',
+  member: 'Thành viên',
+};
 
 const GroupsScreen = () => {
   const navigation = useNavigation<GroupsScreenNavigationProp>();
+  const route = useRoute<GroupsRouteProp>();
+  const initialGroupId = route.params?.initialGroupId;
   const currentUserId = useAuthStore((s) => s.user?.id);
+  const handledInitialGroupRef = useRef<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<GroupTab>('mine');
   const [myGroups, setMyGroups] = useState<GroupItem[]>([]);
-  const [allGroups, setAllGroups] = useState<GroupItem[]>([]);
   const [invitations, setInvitations] = useState<GroupInvitationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [invitationsError, setInvitationsError] = useState<string | null>(null);
 
-  // Create / Edit Group Modal
-  const [showFormModal, setShowFormModal] = useState(false);
+  // Single active modal state (prevents iOS nested <Modal> freeze)
+  const [activeModal, setActiveModal] = useState<ActiveGroupModal>('none');
+
+  // Create / Edit Group Form state
   const [editingGroup, setEditingGroup] = useState<GroupItem | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupDesc, setGroupDesc] = useState('');
-  const [groupPolicy, setGroupPolicy] = useState<'public' | 'approval' | 'private'>('public');
+  const [groupPolicy, setGroupPolicy] = useState('');
   const [submittingForm, setSubmittingForm] = useState(false);
 
-  // Group Detail & Members Modal
+  // Group Detail & Members state
   const [selectedGroup, setSelectedGroup] = useState<GroupItem | null>(null);
   const [groupMembers, setGroupMembers] = useState<GroupMemberItem[]>([]);
   const [groupJoinReqs, setGroupJoinReqs] = useState<GroupInvitationItem[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [joinReqsError, setJoinReqsError] = useState<string | null>(null);
+  const [actionLoadingKey, setActionLoadingKey] = useState<string | null>(null);
 
-  // Invite friend to group modal
-  const [showInviteModal, setShowInviteModal] = useState(false);
+  // Invite friend to group state
   const [friends, setFriends] = useState<FriendItem[]>([]);
+  const [loadingInviteFriends, setLoadingInviteFriends] = useState(false);
+  const [inviteFriendsError, setInviteFriendsError] = useState<string | null>(null);
+  const [invitedUserIds, setInvitedUserIds] = useState<string[]>([]);
+  const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
+
   const [nicknameInput, setNicknameInput] = useState('');
-  const [showNicknameModal, setShowNicknameModal] = useState(false);
+  const [savingNickname, setSavingNickname] = useState(false);
   const [joinByIdInput, setJoinByIdInput] = useState('');
   const [joiningById, setJoiningById] = useState(false);
 
+  const resolveMyRole = useCallback(
+    (group: GroupItem | null, members: GroupMemberItem[]): GroupRole | undefined => {
+      if (!group) return undefined;
+      if (group.myRole) return group.myRole;
+      const selfMember = members.find((m) => m.userId === currentUserId);
+      if (selfMember) return selfMember.role;
+      return group.ownerId === currentUserId ? 'owner' : undefined;
+    },
+    [currentUserId]
+  );
+
+  const closeAllDetailModals = useCallback(() => {
+    setActiveModal('none');
+    setEditingGroup(null);
+    setSelectedGroup(null);
+  }, []);
+
+  const closeFormModal = useCallback(() => {
+    if (editingGroup && selectedGroup) {
+      setActiveModal('detail');
+    } else {
+      setActiveModal('none');
+    }
+    setEditingGroup(null);
+  }, [editingGroup, selectedGroup]);
+
   const fetchAllGroupsData = useCallback(async () => {
+    setGroupsError(null);
+    setInvitationsError(null);
     try {
-      const [mine, all, invs] = await Promise.all([
-        groupService.listMyGroups().catch(() => []),
-        groupService.listGroups().catch(() => []),
-        groupService.listMyGroupInvitations().catch(() => []),
+      const [mineRes, invsRes] = await Promise.allSettled([
+        groupService.listMyGroups(),
+        groupService.listMyGroupInvitations(),
       ]);
-      setMyGroups(mine);
-      setAllGroups(all);
-      setInvitations(invs);
+
+      if (mineRes.status === 'fulfilled') {
+        setMyGroups(mineRes.value);
+      } else {
+        setGroupsError(getApiErrorMessage(mineRes.reason, 'Không thể tải danh sách hội nhóm.'));
+      }
+
+      if (invsRes.status === 'fulfilled') {
+        setInvitations(invsRes.value);
+      } else {
+        setInvitationsError(
+          getApiErrorMessage(invsRes.reason, 'Không thể tải danh sách lời mời vào nhóm.')
+        );
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -99,46 +167,109 @@ const GroupsScreen = () => {
     fetchAllGroupsData();
   }, [fetchAllGroupsData]);
 
-  const openGroupDetail = async (group: GroupItem) => {
-    setSelectedGroup(group);
-    setLoadingDetail(true);
-    try {
-      const [detail, members] = await Promise.all([
-        groupService.getGroupById(group.id).catch(() => group),
-        groupService.listGroupMembers(group.id).catch(() => []),
-      ]);
-      setSelectedGroup(detail);
-      setGroupMembers(members);
-      if (detail.myRole === 'owner' || detail.myRole === 'admin' || detail.ownerId === currentUserId) {
-        const reqs = await groupService.listGroupJoinRequests(group.id).catch(() => []);
-        setGroupJoinReqs(reqs);
-      } else {
-        setGroupJoinReqs([]);
+  const openGroupDetail = useCallback(
+    async (group: GroupItem) => {
+      setSelectedGroup(group);
+      setActiveModal('detail');
+      setLoadingDetail(true);
+      setDetailError(null);
+      setMembersError(null);
+      setJoinReqsError(null);
+      setGroupMembers([]);
+      setGroupJoinReqs([]);
+      try {
+        const [detailRes, membersRes] = await Promise.allSettled([
+          groupService.getGroupById(group.id),
+          groupService.listGroupMembers(group.id),
+        ]);
+
+        let resolvedGroup = group;
+        if (detailRes.status === 'fulfilled') {
+          resolvedGroup = detailRes.value;
+          setSelectedGroup(resolvedGroup);
+        } else {
+          setDetailError(getApiErrorMessage(detailRes.reason, 'Không thể tải chi tiết nhóm.'));
+        }
+
+        let resolvedMembers: GroupMemberItem[] = [];
+        if (membersRes.status === 'fulfilled') {
+          resolvedMembers = membersRes.value;
+          setGroupMembers(resolvedMembers);
+        } else {
+          setMembersError(
+            getApiErrorMessage(membersRes.reason, 'Không thể tải danh sách thành viên.')
+          );
+        }
+
+        const role = resolveMyRole(resolvedGroup, resolvedMembers);
+        if (role === 'owner' || role === 'admin') {
+          try {
+            const reqs = await groupService.listGroupJoinRequests(group.id);
+            setGroupJoinReqs(reqs);
+          } catch (reqErr: unknown) {
+            setJoinReqsError(
+              getApiErrorMessage(reqErr, 'Không thể tải danh sách yêu cầu xin vào nhóm.')
+            );
+          }
+        }
+      } finally {
+        setLoadingDetail(false);
       }
-    } finally {
-      setLoadingDetail(false);
+    },
+    [resolveMyRole]
+  );
+
+  useEffect(() => {
+    if (loading || !initialGroupId || handledInitialGroupRef.current === initialGroupId) {
+      return;
     }
-  };
+    handledInitialGroupRef.current = initialGroupId;
+    const matched = myGroups.find((g) => g.id === initialGroupId);
+    openGroupDetail(
+      matched ?? {
+        id: initialGroupId,
+        name: 'Chi tiết nhóm',
+        description: '',
+        policy: '',
+        ownerId: '',
+      }
+    );
+  }, [loading, initialGroupId, myGroups, openGroupDetail]);
+
+  const handleShareGroupCode = useCallback(async (group: GroupItem) => {
+    try {
+      await Share.share({
+        message: `Tham gia hội nhóm "${group.name}" trên Road2D bằng mã nhóm (UUID): ${group.id}`,
+        title: `Mã nhóm ${group.name}`,
+      });
+    } catch {
+      // Người dùng huỷ chia sẻ
+    }
+  }, []);
 
   const handleOpenCreateModal = () => {
     setEditingGroup(null);
     setGroupName('');
     setGroupDesc('');
-    setGroupPolicy('public');
-    setShowFormModal(true);
+    setGroupPolicy('');
+    setActiveModal('form');
   };
 
   const handleOpenEditModal = (group: GroupItem) => {
     setEditingGroup(group);
     setGroupName(group.name);
     setGroupDesc(group.description || '');
-    setGroupPolicy((group.policy as any) || 'public');
-    setShowFormModal(true);
+    setGroupPolicy(group.policy || '');
+    setActiveModal('form');
   };
 
   const handleSaveGroup = async () => {
     if (!groupName.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên hội nhóm.');
+      return;
+    }
+    if (groupPolicy.trim().length > MAX_GROUP_POLICY_LENGTH) {
+      Alert.alert('Quy tắc quá dài', `Quy tắc nhóm không được vượt quá ${MAX_GROUP_POLICY_LENGTH} ký tự.`);
       return;
     }
     setSubmittingForm(true);
@@ -147,20 +278,22 @@ const GroupsScreen = () => {
         const updated = await groupService.updateGroup(editingGroup.id, {
           name: groupName.trim(),
           description: groupDesc.trim(),
-          policy: groupPolicy,
+          policy: groupPolicy.trim(),
         });
         setSelectedGroup(updated);
+        setEditingGroup(null);
+        setActiveModal('detail');
       } else {
         await groupService.createGroup({
           name: groupName.trim(),
           description: groupDesc.trim(),
-          policy: groupPolicy,
+          policy: groupPolicy.trim(),
         });
+        setActiveModal('none');
       }
-      setShowFormModal(false);
       await fetchAllGroupsData();
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể lưu thông tin nhóm.');
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể lưu thông tin nhóm.'));
     } finally {
       setSubmittingForm(false);
     }
@@ -173,31 +306,49 @@ const GroupsScreen = () => {
         text: 'Xoá nhóm',
         style: 'destructive',
         onPress: async () => {
+          setActionLoadingKey('delete');
           try {
             await groupService.deleteGroup(group.id);
-            setSelectedGroup(null);
+            closeAllDetailModals();
             await fetchAllGroupsData();
-          } catch (err: any) {
-            Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể xoá nhóm.');
+          } catch (err: unknown) {
+            Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá nhóm.'));
+          } finally {
+            setActionLoadingKey(null);
           }
         },
       },
     ]);
   };
 
-  const handleLeaveGroup = (group: GroupItem) => {
-    Alert.alert('Rời nhóm', `Bạn có chắc chắn muốn rời khỏi "${group.name}" không?`, [
+  const handleLeaveGroup = (group: GroupItem, isOwner: boolean) => {
+    if (isOwner && !membersError && groupMembers.length <= 1) {
+      Alert.alert(
+        'Không thể rời nhóm',
+        'Bạn là thành viên duy nhất của nhóm nên không thể chuyển quyền trưởng nhóm. Vui lòng mời thêm thành viên hoặc dùng nút Xoá nhóm.'
+      );
+      return;
+    }
+
+    const confirmMessage = isOwner
+      ? `Khi bạn rời nhóm "${group.name}", quyền trưởng nhóm sẽ được chuyển cho quản trị viên hoặc thành viên tham gia sớm nhất. Bạn có chắc chắn muốn rời nhóm không?`
+      : `Bạn có chắc chắn muốn rời khỏi "${group.name}" không?`;
+
+    Alert.alert('Rời nhóm', confirmMessage, [
       { text: 'Huỷ', style: 'cancel' },
       {
         text: 'Rời nhóm',
         style: 'destructive',
         onPress: async () => {
+          setActionLoadingKey('leave');
           try {
             await groupService.leaveGroup(group.id);
-            setSelectedGroup(null);
+            closeAllDetailModals();
             await fetchAllGroupsData();
-          } catch (err: any) {
-            Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể rời nhóm.');
+          } catch (err: unknown) {
+            Alert.alert('Không thể rời nhóm', getApiErrorMessage(err, 'Không thể rời nhóm.'));
+          } finally {
+            setActionLoadingKey(null);
           }
         },
       },
@@ -207,41 +358,57 @@ const GroupsScreen = () => {
   const handleJoinGroupById = async () => {
     const cleanId = joinByIdInput.trim();
     if (!cleanId) {
-      Alert.alert('Thiếu mã nhóm', 'Vui lòng nhập Mã hội nhóm (Group ID) bạn muốn xin tham gia.');
+      Alert.alert('Thiếu mã nhóm', 'Vui lòng nhập Mã nhóm (UUID) bạn muốn xin tham gia.');
       return;
     }
     setJoiningById(true);
     try {
       await groupService.requestJoinGroup(cleanId);
       setJoinByIdInput('');
-      Alert.alert('Đã gửi yêu cầu', 'Yêu cầu tham gia hội nhóm đã được gửi tới Quản trị viên nhóm.');
+      Alert.alert('Đã gửi yêu cầu', 'Yêu cầu tham gia hội nhóm đã được gửi tới Trưởng nhóm / Quản trị viên.');
       await fetchAllGroupsData();
-    } catch (err: any) {
-      Alert.alert('Không thể tham gia', err?.response?.data?.message || 'Mã hội nhóm không hợp lệ hoặc bạn đã gửi yêu cầu trước đó.');
+    } catch (err: unknown) {
+      Alert.alert(
+        'Không thể tham gia',
+        getApiErrorMessage(err, 'Mã nhóm không hợp lệ hoặc bạn đã gửi yêu cầu trước đó.')
+      );
     } finally {
       setJoiningById(false);
     }
   };
 
   const handleRespondInvitation = async (groupId: string, action: 'accept' | 'reject') => {
+    const key = `inv-${groupId}`;
+    setActionLoadingKey(key);
     try {
       await groupService.respondGroupInvitation(groupId, action);
       setInvitations((prev) => prev.filter((i) => i.groupId !== groupId));
       await fetchAllGroupsData();
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể phản hồi lời mời.');
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời.'));
+    } finally {
+      setActionLoadingKey(null);
     }
   };
 
   const handleRespondJoinRequest = async (userId: string, action: 'accept' | 'reject') => {
     if (!selectedGroup) return;
+    const key = `req-${userId}`;
+    setActionLoadingKey(key);
     try {
       await groupService.respondGroupJoinRequest(selectedGroup.id, userId, action);
       setGroupJoinReqs((prev) => prev.filter((r) => r.userId !== userId));
-      const updatedMembers = await groupService.listGroupMembers(selectedGroup.id);
-      setGroupMembers(updatedMembers);
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể duyệt yêu cầu.');
+      try {
+        const updatedMembers = await groupService.listGroupMembers(selectedGroup.id);
+        setGroupMembers(updatedMembers);
+        setMembersError(null);
+      } catch (memberErr: unknown) {
+        setMembersError(getApiErrorMessage(memberErr, 'Không thể cập nhật danh sách thành viên.'));
+      }
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể duyệt yêu cầu.'));
+    } finally {
+      setActionLoadingKey(null);
     }
   };
 
@@ -253,11 +420,15 @@ const GroupsScreen = () => {
         text: 'Xoá',
         style: 'destructive',
         onPress: async () => {
+          const key = `kick-${member.userId}`;
+          setActionLoadingKey(key);
           try {
             await groupService.kickGroupMember(selectedGroup.id, member.userId);
             setGroupMembers((prev) => prev.filter((m) => m.userId !== member.userId));
-          } catch (err: any) {
-            Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể xoá thành viên.');
+          } catch (err: unknown) {
+            Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá thành viên.'));
+          } finally {
+            setActionLoadingKey(null);
           }
         },
       },
@@ -266,39 +437,78 @@ const GroupsScreen = () => {
 
   const handleUpdateMyNickname = async () => {
     if (!selectedGroup || !currentUserId || !nicknameInput.trim()) return;
+    setSavingNickname(true);
     try {
       await groupService.updateMemberNickname(selectedGroup.id, currentUserId, nicknameInput.trim());
-      setShowNicknameModal(false);
-      const updatedMembers = await groupService.listGroupMembers(selectedGroup.id);
-      setGroupMembers(updatedMembers);
-    } catch (err: any) {
-      Alert.alert('Lỗi', err?.response?.data?.message || 'Không thể cập nhật biệt danh.');
+      setActiveModal('detail');
+      try {
+        const updatedMembers = await groupService.listGroupMembers(selectedGroup.id);
+        setGroupMembers(updatedMembers);
+        setMembersError(null);
+      } catch (memberErr: unknown) {
+        setMembersError(getApiErrorMessage(memberErr, 'Không thể tải lại danh sách thành viên.'));
+      }
+    } catch (err: unknown) {
+      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể cập nhật biệt danh.'));
+    } finally {
+      setSavingNickname(false);
     }
   };
 
-  const handleOpenInviteFriend = async () => {
-    setShowInviteModal(true);
+  const loadInviteFriends = useCallback(async () => {
+    setLoadingInviteFriends(true);
+    setInviteFriendsError(null);
     try {
       const res = await friendService.getFriends();
       setFriends(res.friends || []);
-    } catch {
+    } catch (err: unknown) {
       setFriends([]);
+      setInviteFriendsError(getApiErrorMessage(err, 'Không thể tải danh sách bạn bè.'));
+    } finally {
+      setLoadingInviteFriends(false);
     }
+  }, []);
+
+  const handleOpenInviteFriend = async () => {
+    setInvitedUserIds([]);
+    setActiveModal('invite');
+    await loadInviteFriends();
   };
+
+  const handleModalRequestClose = useCallback(() => {
+    if (activeModal === 'form') {
+      closeFormModal();
+    } else if (activeModal === 'nickname' || activeModal === 'invite') {
+      setActiveModal('detail');
+    } else {
+      closeAllDetailModals();
+    }
+  }, [activeModal, closeFormModal, closeAllDetailModals]);
 
   const handleInviteFriendToGroup = async (friendId: string, friendName: string) => {
     if (!selectedGroup) return;
+    setInvitingUserId(friendId);
     try {
       await groupService.inviteMemberToGroup(selectedGroup.id, friendId);
+      setInvitedUserIds((prev) => (prev.includes(friendId) ? prev : [...prev, friendId]));
       Alert.alert('Đã mời', `Đã gửi lời mời tham gia nhóm tới @${friendName}.`);
-    } catch (err: any) {
-      Alert.alert('Thông báo', err?.response?.data?.message || 'Không thể mời thành viên này.');
+    } catch (err: unknown) {
+      Alert.alert('Thông báo', getApiErrorMessage(err, 'Không thể mời thành viên này.'));
+    } finally {
+      setInvitingUserId(null);
     }
   };
 
+  const selectedMyRole = resolveMyRole(selectedGroup, groupMembers);
+  const isSelectedOwner = selectedMyRole === 'owner';
+  const isSelectedAdminOrOwner = selectedMyRole === 'owner' || selectedMyRole === 'admin';
+
+  const memberUserIds = new Set(groupMembers.map((m) => m.userId));
+  const invitableFriends = friends.filter((f) => !memberUserIds.has(f.userId));
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -322,11 +532,11 @@ const GroupsScreen = () => {
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'discover' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('discover')}
+          style={[styles.tabBtn, activeTab === 'join' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('join')}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'discover' && styles.tabBtnTextActive]}>
-            Khám phá ({allGroups.length})
+          <Text style={[styles.tabBtnText, activeTab === 'join' && styles.tabBtnTextActive]}>
+            Xin vào nhóm
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
@@ -349,377 +559,481 @@ const GroupsScreen = () => {
             <Text style={styles.loadingText}>Đang tải danh sách nhóm...</Text>
           </View>
         ) : activeTab === 'invitations' ? (
-          invitations.length === 0 ? (
+          invitationsError ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="alert-circle-outline" size={36} color={C.danger} />
+              <Text style={styles.emptyTitle}>Không thể tải lời mời</Text>
+              <Text style={styles.emptySub}>{invitationsError}</Text>
+              <TouchableOpacity
+                style={styles.createCtaBtn}
+                onPress={() => {
+                  setLoading(true);
+                  fetchAllGroupsData();
+                }}
+              >
+                <Text style={styles.createCtaText}>Thử lại</Text>
+              </TouchableOpacity>
+            </View>
+          ) : invitations.length === 0 ? (
             <View style={styles.emptyBox}>
               <Ionicons name="mail-open-outline" size={36} color={C.primary} />
               <Text style={styles.emptyTitle}>Chưa có lời mời vào nhóm</Text>
               <Text style={styles.emptySub}>Khi bạn bè mời bạn vào hội nhóm, lời mời sẽ hiển thị ở đây.</Text>
             </View>
           ) : (
-            invitations.map((inv) => (
-              <View key={inv.groupId} style={styles.groupCard}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.groupName}>{inv.groupName}</Text>
-                  <Text style={styles.groupDesc}>
-                    Người mời: @{inv.invitorName || 'Thành viên'}
-                  </Text>
-                </View>
-                <View style={styles.rowGap}>
-                  <TouchableOpacity
-                    style={styles.primarySmallBtn}
-                    onPress={() => handleRespondInvitation(inv.groupId, 'accept')}
-                  >
-                    <Text style={styles.primarySmallBtnText}>Tham gia</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.secondarySmallBtn}
-                    onPress={() => handleRespondInvitation(inv.groupId, 'reject')}
-                  >
-                    <Text style={styles.secondarySmallBtnText}>Từ chối</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))
-          )
-        ) : (
-          <>
-            {activeTab === 'discover' && (
-              <View style={[styles.groupCard, { flexDirection: 'column', alignItems: 'stretch', marginBottom: 14 }]}>
-                <Text style={[styles.groupName, { marginBottom: 4 }]}>Tham gia nhóm bằng Mã Nhóm</Text>
-                <Text style={[styles.groupDesc, { marginTop: 0, marginBottom: 10 }]}>
-                  Nhập Group ID do Trưởng nhóm chia sẻ để gửi yêu cầu gia nhập hội nhóm.
-                </Text>
-                <View style={styles.rowGap}>
-                  <TextInput
-                    style={[styles.input, { flex: 1, paddingVertical: 8 }]}
-                    placeholder="Dán mã Group ID..."
-                    placeholderTextColor="#A0938C"
-                    value={joinByIdInput}
-                    onChangeText={setJoinByIdInput}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                  <TouchableOpacity
-                    style={[styles.primarySmallBtn, { paddingVertical: 10, paddingHorizontal: 16 }]}
-                    disabled={joiningById}
-                    onPress={handleJoinGroupById}
-                  >
-                    {joiningById ? (
-                      <ActivityIndicator size="small" color="#FFF" />
-                    ) : (
-                      <Text style={styles.primarySmallBtnText}>Xin vào</Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-            {(() => {
-              const list = activeTab === 'mine' ? myGroups : allGroups;
-              if (list.length === 0) {
-                return (
-                  <View style={styles.emptyBox}>
-                    <Ionicons name="people-circle-outline" size={40} color={C.primary} />
-                    <Text style={styles.emptyTitle}>Chưa có hội nhóm nào</Text>
-                    <Text style={styles.emptySub}>
-                      Tạo hội nhóm mới để quy tụ các thành viên cùng đam mê cung đường với bạn.
+            invitations.map((inv) => {
+              const busy = actionLoadingKey === `inv-${inv.groupId}`;
+              return (
+                <View key={inv.groupId} style={styles.groupCard}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.groupName}>{inv.groupName}</Text>
+                    <Text style={styles.groupDesc}>
+                      Người mời: @{inv.invitorName || 'Thành viên'}
                     </Text>
-                    <TouchableOpacity style={styles.createCtaBtn} onPress={handleOpenCreateModal}>
-                      <Text style={styles.createCtaText}>Tạo hội nhóm ngay</Text>
+                  </View>
+                  <View style={styles.rowGap}>
+                    <TouchableOpacity
+                      style={[styles.primarySmallBtn, busy && { opacity: 0.6 }]}
+                      disabled={busy}
+                      onPress={() => handleRespondInvitation(inv.groupId, 'accept')}
+                    >
+                      <Text style={styles.primarySmallBtnText}>Tham gia</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.secondarySmallBtn, busy && { opacity: 0.6 }]}
+                      disabled={busy}
+                      onPress={() => handleRespondInvitation(inv.groupId, 'reject')}
+                    >
+                      <Text style={styles.secondarySmallBtnText}>Từ chối</Text>
                     </TouchableOpacity>
                   </View>
-                );
-              }
-              return list.map((g) => (
-                <TouchableOpacity
-                  key={g.id}
-                  style={styles.groupCard}
-                  activeOpacity={0.85}
-                  onPress={() => openGroupDetail(g)}
-                >
-                  <View style={styles.groupIconWrap}>
-                    <Ionicons name="people" size={22} color={C.primary} />
-                  </View>
-                  <View style={{ flex: 1, marginRight: 10 }}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.groupName} numberOfLines={1}>{g.name}</Text>
-                      <View style={styles.policyPill}>
-                        <Text style={styles.policyText} numberOfLines={1}>
-                          {g.policy === 'public' ? 'Công khai' : g.policy === 'approval' ? 'Cần duyệt' : g.policy === 'private' ? 'Riêng tư' : 'Hội nhóm'}
-                        </Text>
-                      </View>
+                </View>
+              );
+            })
+          )
+        ) : activeTab === 'join' ? (
+          <View style={[styles.groupCard, { flexDirection: 'column', alignItems: 'stretch' }]}>
+            <Text style={[styles.groupName, { marginBottom: 4 }]}>Tham gia nhóm bằng Mã nhóm (UUID)</Text>
+            <Text style={[styles.groupDesc, { marginTop: 0, marginBottom: 12 }]}>
+              Nhập Mã nhóm (UUID) do Trưởng nhóm hoặc Quản trị viên chia sẻ để gửi yêu cầu xin gia nhập. Yêu cầu sẽ được duyệt trước khi bạn trở thành thành viên.
+            </Text>
+            <View style={styles.rowGap}>
+              <TextInput
+                style={[styles.input, { flex: 1, paddingVertical: 8 }]}
+                placeholder="Dán mã nhóm (UUID)..."
+                placeholderTextColor="#A0938C"
+                value={joinByIdInput}
+                onChangeText={setJoinByIdInput}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <TouchableOpacity
+                style={[styles.primarySmallBtn, { paddingVertical: 10, paddingHorizontal: 16 }]}
+                disabled={joiningById}
+                onPress={handleJoinGroupById}
+              >
+                {joiningById ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.primarySmallBtnText}>Xin vào</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : groupsError ? (
+          <View style={styles.emptyBox}>
+            <Ionicons name="alert-circle-outline" size={36} color={C.danger} />
+            <Text style={styles.emptyTitle}>Không thể tải hội nhóm</Text>
+            <Text style={styles.emptySub}>{groupsError}</Text>
+            <TouchableOpacity
+              style={styles.createCtaBtn}
+              onPress={() => {
+                setLoading(true);
+                fetchAllGroupsData();
+              }}
+            >
+              <Text style={styles.createCtaText}>Thử lại</Text>
+            </TouchableOpacity>
+          </View>
+        ) : myGroups.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Ionicons name="people-circle-outline" size={40} color={C.primary} />
+            <Text style={styles.emptyTitle}>Chưa có hội nhóm nào</Text>
+            <Text style={styles.emptySub}>
+              Tạo hội nhóm mới hoặc xin tham gia nhóm bằng mã nhóm (UUID) để kết nối cùng đồng đội.
+            </Text>
+            <TouchableOpacity style={styles.createCtaBtn} onPress={handleOpenCreateModal}>
+              <Text style={styles.createCtaText}>Tạo hội nhóm ngay</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          myGroups.map((g) => (
+            <TouchableOpacity
+              key={g.id}
+              style={styles.groupCard}
+              activeOpacity={0.85}
+              onPress={() => openGroupDetail(g)}
+            >
+              <View style={styles.groupIconWrap}>
+                <Ionicons name="people" size={22} color={C.primary} />
+              </View>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.groupName} numberOfLines={1}>{g.name}</Text>
+                  {g.myRole ? (
+                    <View style={styles.rolePill}>
+                      <Text style={styles.rolePillText} numberOfLines={1}>
+                        {ROLE_LABELS[g.myRole]}
+                      </Text>
                     </View>
-                    <Text style={styles.groupDesc} numberOfLines={2}>
-                      {g.description || 'Hội nhóm thành viên Road2D'}
-                    </Text>
-                  </View>
-                  <Feather name="chevron-right" size={18} color={C.sub} />
-                </TouchableOpacity>
-              ));
-            })()}
-          </>
+                  ) : null}
+                </View>
+                <Text style={styles.groupDesc} numberOfLines={2}>
+                  {g.description || 'Hội nhóm thành viên Road2D'}
+                </Text>
+              </View>
+              <Feather name="chevron-right" size={18} color={C.sub} />
+            </TouchableOpacity>
+          ))
         )}
       </ScrollView>
 
-      {/* Modal Tạo / Sửa Nhóm */}
-      <Modal visible={showFormModal} transparent animationType="slide" onRequestClose={() => setShowFormModal(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.sheetBox}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.sheetTitle}>
-                {editingGroup ? 'Chỉnh sửa hội nhóm' : 'Tạo hội nhóm mới'}
-              </Text>
-              <TouchableOpacity onPress={() => setShowFormModal(false)}>
-                <Ionicons name="close" size={24} color={C.sub} />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.fieldLabel}>Tên hội nhóm</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Ví dụ: CLB Phượt Tây Bắc"
-              placeholderTextColor="#A0938C"
-              value={groupName}
-              onChangeText={setGroupName}
-            />
-
-            <Text style={styles.fieldLabel}>Mô tả nhóm</Text>
-            <TextInput
-              style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
-              placeholder="Giới thiệu mục đích hoạt động của nhóm..."
-              placeholderTextColor="#A0938C"
-              multiline
-              value={groupDesc}
-              onChangeText={setGroupDesc}
-            />
-
-            <Text style={styles.fieldLabel}>Chế độ tham gia</Text>
-            <View style={styles.rowGap}>
-              {(['public', 'approval', 'private'] as const).map((p) => (
-                <TouchableOpacity
-                  key={p}
-                  style={[styles.policyOption, groupPolicy === p && styles.policyOptionActive]}
-                  onPress={() => setGroupPolicy(p)}
-                >
-                  <Text style={[styles.policyOptionText, groupPolicy === p && styles.policyOptionTextActive]}>
-                    {p === 'public' ? 'Công khai' : p === 'approval' ? 'Cần duyệt' : 'Riêng tư'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <TouchableOpacity
-              style={[styles.submitBtn, submittingForm && { opacity: 0.7 }]}
-              disabled={submittingForm}
-              onPress={handleSaveGroup}
-            >
-              {submittingForm ? (
-                <ActivityIndicator size="small" color="#FFF" />
-              ) : (
-                <Text style={styles.submitBtnText}>
-                  {editingGroup ? 'Lưu thay đổi' : 'Tạo nhóm'}
-                </Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Modal Chi tiết Nhóm & Thành viên */}
+      {/* Single Modal container — ensures at most one <Modal> is mounted on iOS */}
       <Modal
-        visible={!!selectedGroup}
+        visible={activeModal !== 'none'}
         transparent
         animationType="slide"
-        onRequestClose={() => setSelectedGroup(null)}
+        onRequestClose={handleModalRequestClose}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.sheetBox, { maxHeight: '88%' }]}>
-            {selectedGroup && (
-              <>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.sheetTitle} numberOfLines={1}>
-                    {selectedGroup.name}
+          {activeModal === 'form' && (
+            <View style={styles.sheetBox}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.sheetTitle}>
+                  {editingGroup ? 'Chỉnh sửa hội nhóm' : 'Tạo hội nhóm mới'}
+                </Text>
+                <TouchableOpacity onPress={closeFormModal}>
+                  <Ionicons name="close" size={24} color={C.sub} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.fieldLabel}>Tên hội nhóm</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Ví dụ: CLB Phượt Tây Bắc"
+                placeholderTextColor="#A0938C"
+                value={groupName}
+                onChangeText={setGroupName}
+              />
+
+              <Text style={styles.fieldLabel}>Mô tả nhóm</Text>
+              <TextInput
+                style={[styles.input, { height: 76, textAlignVertical: 'top' }]}
+                placeholder="Giới thiệu mục đích hoạt động của nhóm..."
+                placeholderTextColor="#A0938C"
+                multiline
+                value={groupDesc}
+                onChangeText={setGroupDesc}
+              />
+
+              <Text style={styles.fieldLabel}>Quy tắc nhóm (không bắt buộc)</Text>
+              <TextInput
+                style={[styles.input, { height: 84, textAlignVertical: 'top' }]}
+                placeholder="Ví dụ: Tuân thủ luật giao thông, luôn đi theo đội hình..."
+                placeholderTextColor="#A0938C"
+                multiline
+                maxLength={MAX_GROUP_POLICY_LENGTH}
+                value={groupPolicy}
+                onChangeText={setGroupPolicy}
+              />
+
+              <TouchableOpacity
+                style={[styles.submitBtn, submittingForm && { opacity: 0.7 }]}
+                disabled={submittingForm}
+                onPress={handleSaveGroup}
+              >
+                {submittingForm ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.submitBtnText}>
+                    {editingGroup ? 'Lưu thay đổi' : 'Tạo nhóm'}
                   </Text>
-                  <TouchableOpacity onPress={() => setSelectedGroup(null)}>
-                    <Ionicons name="close" size={24} color={C.sub} />
+                )}
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {activeModal === 'detail' && selectedGroup && (
+            <View style={[styles.sheetBox, { maxHeight: '88%' }]}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.sheetTitle} numberOfLines={1}>
+                  {selectedGroup.name}
+                </Text>
+                <TouchableOpacity onPress={closeAllDetailModals}>
+                  <Ionicons name="close" size={24} color={C.sub} />
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.groupDesc}>{selectedGroup.description || 'Hội nhóm Road2D'}</Text>
+
+              <View style={styles.uuidBox}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={styles.uuidLabel}>Mã nhóm (UUID)</Text>
+                  <Text style={styles.uuidValue} selectable numberOfLines={1} ellipsizeMode="middle">
+                    {selectedGroup.id}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.shareUuidBtn}
+                  onPress={() => handleShareGroupCode(selectedGroup)}
+                >
+                  <Ionicons name="share-social-outline" size={15} color="#FFF" />
+                  <Text style={styles.shareUuidBtnText}>Chia sẻ mã nhóm</Text>
+                </TouchableOpacity>
+              </View>
+
+              {selectedGroup.policy?.trim() ? (
+                <View style={styles.policyBox}>
+                  <Text style={styles.policyBoxTitle}>Quy tắc nhóm</Text>
+                  <Text style={styles.policyBoxText}>{selectedGroup.policy.trim()}</Text>
+                </View>
+              ) : null}
+
+              {detailError ? (
+                <View style={styles.inlineErrorBox}>
+                  <Text style={styles.inlineErrorText}>{detailError}</Text>
+                  <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
+                    <Text style={styles.inlineRetryText}>Thử lại</Text>
                   </TouchableOpacity>
                 </View>
-                <Text style={styles.groupDesc}>{selectedGroup.description || 'Hội nhóm Road2D'}</Text>
+              ) : null}
 
-                {/* Action buttons */}
-                <View style={[styles.rowGap, { marginVertical: 12, flexWrap: 'wrap' }]}>
-                  {(selectedGroup.ownerId === currentUserId ||
-                    selectedGroup.myRole === 'owner' ||
-                    selectedGroup.myRole === 'admin') && (
-                      <TouchableOpacity style={styles.primarySmallBtn} onPress={handleOpenInviteFriend}>
-                        <Text style={styles.primarySmallBtnText}>Mời bạn bè</Text>
-                      </TouchableOpacity>
-                    )}
+              {/* Action buttons */}
+              <View style={[styles.rowGap, { marginVertical: 12, flexWrap: 'wrap' }]}>
+                {isSelectedAdminOrOwner && (
+                  <TouchableOpacity style={styles.primarySmallBtn} onPress={handleOpenInviteFriend}>
+                    <Text style={styles.primarySmallBtnText}>Mời bạn bè</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={styles.secondarySmallBtn}
+                  onPress={() => {
+                    const me = groupMembers.find((m) => m.userId === currentUserId);
+                    setNicknameInput(me?.nickname || '');
+                    setActiveModal('nickname');
+                  }}
+                >
+                  <Text style={styles.secondarySmallBtnText}>Đổi biệt danh</Text>
+                </TouchableOpacity>
+                {isSelectedAdminOrOwner && (
                   <TouchableOpacity
                     style={styles.secondarySmallBtn}
-                    onPress={() => {
-                      const me = groupMembers.find((m) => m.userId === currentUserId);
-                      setNicknameInput(me?.nickname || '');
-                      setShowNicknameModal(true);
-                    }}
+                    onPress={() => handleOpenEditModal(selectedGroup)}
                   >
-                    <Text style={styles.secondarySmallBtnText}>Đổi biệt danh</Text>
+                    <Text style={styles.secondarySmallBtnText}>Sửa nhóm</Text>
                   </TouchableOpacity>
-                  {(selectedGroup.ownerId === currentUserId || selectedGroup.myRole === 'owner') && (
-                    <>
-                      <TouchableOpacity
-                        style={styles.secondarySmallBtn}
-                        onPress={() => handleOpenEditModal(selectedGroup)}
-                      >
-                        <Text style={styles.secondarySmallBtnText}>Sửa nhóm</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
-                        onPress={() => handleDeleteGroup(selectedGroup)}
-                      >
-                        <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Xoá nhóm</Text>
-                      </TouchableOpacity>
-                    </>
-                  )}
-                  {selectedGroup.ownerId !== currentUserId && selectedGroup.myRole !== 'owner' && (
-                    <TouchableOpacity
-                      style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
-                      onPress={() => handleLeaveGroup(selectedGroup)}
-                    >
-                      <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Rời nhóm</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
+                )}
+                {isSelectedOwner && (
+                  <TouchableOpacity
+                    style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
+                    disabled={actionLoadingKey === 'delete'}
+                    onPress={() => handleDeleteGroup(selectedGroup)}
+                  >
+                    <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Xoá nhóm</Text>
+                  </TouchableOpacity>
+                )}
+                {selectedMyRole && (
+                  <TouchableOpacity
+                    style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
+                    disabled={actionLoadingKey === 'leave'}
+                    onPress={() => handleLeaveGroup(selectedGroup, isSelectedOwner)}
+                  >
+                    <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Rời nhóm</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
 
-                {loadingDetail ? (
-                  <ActivityIndicator size="small" color={C.primary} style={{ marginVertical: 20 }} />
-                ) : (
-                  <ScrollView style={{ maxHeight: 400 }} showsVerticalScrollIndicator={false}>
-                    {/* Yêu cầu chờ duyệt */}
-                    {groupJoinReqs.length > 0 && (
-                      <View style={{ marginBottom: 14 }}>
-                        <Text style={styles.sectionHeader}>
-                          Yêu cầu xin vào nhóm ({groupJoinReqs.length})
-                        </Text>
-                        {groupJoinReqs.map((req) => (
+              {loadingDetail ? (
+                <ActivityIndicator size="small" color={C.primary} style={{ marginVertical: 20 }} />
+              ) : (
+                <ScrollView style={{ maxHeight: 400 }} showsVerticalScrollIndicator={false}>
+                  {/* Yêu cầu chờ duyệt */}
+                  {isSelectedAdminOrOwner && joinReqsError ? (
+                    <View style={styles.inlineErrorBox}>
+                      <Text style={styles.inlineErrorText}>{joinReqsError}</Text>
+                      <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
+                        <Text style={styles.inlineRetryText}>Thử lại</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : groupJoinReqs.length > 0 ? (
+                    <View style={{ marginBottom: 14 }}>
+                      <Text style={styles.sectionHeader}>
+                        Yêu cầu xin vào nhóm ({groupJoinReqs.length})
+                      </Text>
+                      {groupJoinReqs.map((req) => {
+                        const busy = actionLoadingKey === `req-${req.userId}`;
+                        return (
                           <View key={req.userId} style={styles.memberRow}>
                             <Text style={styles.memberName}>@{req.userName}</Text>
                             <View style={styles.rowGap}>
                               <TouchableOpacity
-                                style={styles.primarySmallBtn}
+                                style={[styles.primarySmallBtn, busy && { opacity: 0.6 }]}
+                                disabled={busy}
                                 onPress={() => handleRespondJoinRequest(req.userId, 'accept')}
                               >
                                 <Text style={styles.primarySmallBtnText}>Duyệt</Text>
                               </TouchableOpacity>
                               <TouchableOpacity
-                                style={styles.secondarySmallBtn}
+                                style={[styles.secondarySmallBtn, busy && { opacity: 0.6 }]}
+                                disabled={busy}
                                 onPress={() => handleRespondJoinRequest(req.userId, 'reject')}
                               >
                                 <Text style={styles.secondarySmallBtnText}>Từ chối</Text>
                               </TouchableOpacity>
                             </View>
                           </View>
-                        ))}
-                      </View>
-                    )}
+                        );
+                      })}
+                    </View>
+                  ) : null}
 
-                    {/* Danh sách thành viên */}
-                    <Text style={styles.sectionHeader}>
-                      Thành viên nhóm ({groupMembers.length})
-                    </Text>
-                    {groupMembers.map((m) => {
+                  {/* Danh sách thành viên */}
+                  <Text style={styles.sectionHeader}>
+                    Thành viên nhóm ({groupMembers.length})
+                  </Text>
+                  {membersError ? (
+                    <View style={styles.inlineErrorBox}>
+                      <Text style={styles.inlineErrorText}>{membersError}</Text>
+                      <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
+                        <Text style={styles.inlineRetryText}>Thử lại</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    groupMembers.map((m) => {
                       const canKick =
-                        (selectedGroup.ownerId === currentUserId ||
-                          selectedGroup.myRole === 'owner' ||
-                          selectedGroup.myRole === 'admin') &&
                         m.userId !== currentUserId &&
-                        m.role !== 'owner';
+                        ((isSelectedOwner && m.role !== 'owner') ||
+                          (selectedMyRole === 'admin' && m.role === 'member'));
                       return (
                         <View key={m.userId} style={styles.memberRow}>
                           <View style={{ flex: 1 }}>
                             <Text style={styles.memberName}>
                               {m.nickname || m.userName} (@{m.userName})
                             </Text>
-                            <Text style={styles.memberRole}>
-                              {m.role === 'owner' ? 'Trưởng nhóm' : m.role === 'admin' ? 'Quản trị viên' : 'Thành viên'}
-                            </Text>
+                            <Text style={styles.memberRole}>{ROLE_LABELS[m.role]}</Text>
                           </View>
                           {canKick && (
-                            <TouchableOpacity onPress={() => handleKickMember(m)}>
+                            <TouchableOpacity
+                              disabled={actionLoadingKey === `kick-${m.userId}`}
+                              onPress={() => handleKickMember(m)}
+                            >
                               <Ionicons name="person-remove-outline" size={18} color={C.danger} />
                             </TouchableOpacity>
                           )}
                         </View>
                       );
-                    })}
-                  </ScrollView>
-                )}
-              </>
-            )}
-          </View>
-        </View>
-      </Modal>
-
-      {/* Modal Đổi biệt danh trong nhóm */}
-      <Modal visible={showNicknameModal} transparent animationType="fade" onRequestClose={() => setShowNicknameModal(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.sheetBox}>
-            <Text style={styles.sheetTitle}>Đổi biệt danh trong nhóm</Text>
-            <TextInput
-              style={[styles.input, { marginTop: 12 }]}
-              placeholder="Nhập biệt danh mới..."
-              placeholderTextColor="#A0938C"
-              value={nicknameInput}
-              onChangeText={setNicknameInput}
-            />
-            <View style={[styles.rowGap, { marginTop: 14 }]}>
-              <TouchableOpacity
-                style={[styles.secondarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }]}
-                onPress={() => setShowNicknameModal(false)}
-              >
-                <Text style={styles.secondarySmallBtnText}>Huỷ</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.primarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }]}
-                onPress={handleUpdateMyNickname}
-              >
-                <Text style={styles.primarySmallBtnText}>Lưu biệt danh</Text>
-              </TouchableOpacity>
+                    })
+                  )}
+                </ScrollView>
+              )}
             </View>
-          </View>
-        </View>
-      </Modal>
+          )}
 
-      {/* Modal Mời bạn bè vào nhóm */}
-      <Modal visible={showInviteModal} transparent animationType="fade" onRequestClose={() => setShowInviteModal(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.sheetBox, { maxHeight: '75%' }]}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.sheetTitle}>Mời bạn bè vào nhóm</Text>
-              <TouchableOpacity onPress={() => setShowInviteModal(false)}>
-                <Ionicons name="close" size={24} color={C.sub} />
-              </TouchableOpacity>
+          {activeModal === 'nickname' && (
+            <View style={styles.sheetBox}>
+              <Text style={styles.sheetTitle}>Đổi biệt danh trong nhóm</Text>
+              <TextInput
+                style={[styles.input, { marginTop: 12 }]}
+                placeholder="Nhập biệt danh mới..."
+                placeholderTextColor="#A0938C"
+                value={nicknameInput}
+                onChangeText={setNicknameInput}
+              />
+              <View style={[styles.rowGap, { marginTop: 14 }]}>
+                <TouchableOpacity
+                  style={[styles.secondarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }]}
+                  onPress={() => setActiveModal('detail')}
+                >
+                  <Text style={styles.secondarySmallBtnText}>Huỷ</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }, savingNickname && { opacity: 0.7 }]}
+                  disabled={savingNickname}
+                  onPress={handleUpdateMyNickname}
+                >
+                  {savingNickname ? (
+                    <ActivityIndicator size="small" color="#FFF" />
+                  ) : (
+                    <Text style={styles.primarySmallBtnText}>Lưu biệt danh</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
             </View>
-            <ScrollView style={{ marginTop: 12 }}>
-              {friends.length === 0 ? (
-                <Text style={styles.groupDesc}>Bạn chưa có bạn bè nào trong danh sách.</Text>
-              ) : (
-                friends.map((f) => (
-                  <View key={f.userId} style={styles.memberRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                      <Image source={{ uri: f.avatar }} style={{ width: 36, height: 36, borderRadius: 18, marginRight: 10 }} />
-                      <Text style={styles.memberName}>@{f.username}</Text>
-                    </View>
-                    <TouchableOpacity
-                      style={styles.primarySmallBtn}
-                      onPress={() => handleInviteFriendToGroup(f.userId, f.username)}
-                    >
-                      <Text style={styles.primarySmallBtnText}>Mời</Text>
+          )}
+
+          {activeModal === 'invite' && (
+            <View style={[styles.sheetBox, { maxHeight: '75%' }]}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.sheetTitle}>Mời bạn bè vào nhóm</Text>
+                <TouchableOpacity onPress={() => setActiveModal('detail')}>
+                  <Ionicons name="close" size={24} color={C.sub} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ marginTop: 12 }}>
+                {loadingInviteFriends ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="small" color={C.primary} />
+                    <Text style={styles.loadingText}>Đang tải danh sách bạn bè...</Text>
+                  </View>
+                ) : inviteFriendsError ? (
+                  <View style={styles.inlineErrorBox}>
+                    <Text style={styles.inlineErrorText}>{inviteFriendsError}</Text>
+                    <TouchableOpacity onPress={loadInviteFriends}>
+                      <Text style={styles.inlineRetryText}>Thử lại</Text>
                     </TouchableOpacity>
                   </View>
-                ))
-              )}
-            </ScrollView>
-          </View>
+                ) : friends.length === 0 ? (
+                  <Text style={styles.groupDesc}>Bạn chưa có bạn bè nào trong danh sách.</Text>
+                ) : invitableFriends.length === 0 ? (
+                  <Text style={styles.groupDesc}>Tất cả bạn bè của bạn đã là thành viên của nhóm này.</Text>
+                ) : (
+                  invitableFriends.map((f) => {
+                    const alreadyInvited = invitedUserIds.includes(f.userId);
+                    const isInviting = invitingUserId === f.userId;
+                    return (
+                      <View key={f.userId} style={styles.memberRow}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                          <Image source={{ uri: f.avatar }} style={{ width: 36, height: 36, borderRadius: 18, marginRight: 10 }} />
+                          <Text style={styles.memberName}>@{f.username}</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={[
+                            alreadyInvited ? styles.secondarySmallBtn : styles.primarySmallBtn,
+                            (isInviting || alreadyInvited) && { opacity: 0.7 },
+                          ]}
+                          disabled={isInviting || alreadyInvited}
+                          onPress={() => handleInviteFriendToGroup(f.userId, f.username)}
+                        >
+                          {isInviting ? (
+                            <ActivityIndicator size="small" color="#FFF" />
+                          ) : (
+                            <Text
+                              style={
+                                alreadyInvited
+                                  ? styles.secondarySmallBtnText
+                                  : styles.primarySmallBtnText
+                              }
+                            >
+                              {alreadyInvited ? 'Đã mời' : 'Mời'}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
+          )}
         </View>
       </Modal>
     </SafeAreaView>
@@ -871,7 +1185,7 @@ const styles = StyleSheet.create({
     color: C.sub,
     marginTop: 4,
   },
-  policyPill: {
+  rolePill: {
     backgroundColor: '#FAF5EE',
     paddingHorizontal: 8,
     paddingVertical: 2,
@@ -880,11 +1194,88 @@ const styles = StyleSheet.create({
     borderColor: C.border,
     marginLeft: 6,
   },
-  policyText: {
-    fontSize: 10.5,
+  rolePillText: {
+    fontSize: 11,
     fontWeight: '700',
     color: C.primaryDark,
-    textTransform: 'uppercase',
+  },
+  policyBox: {
+    marginTop: 10,
+    backgroundColor: '#FAF5EE',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: C.borderLight,
+  },
+  uuidBox: {
+    marginTop: 10,
+    backgroundColor: '#FAF5EE',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: C.borderLight,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  uuidLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: C.sub,
+    marginBottom: 2,
+  },
+  uuidValue: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.heading,
+  },
+  shareUuidBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: C.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  shareUuidBtnText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  policyBoxTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.heading,
+    marginBottom: 4,
+  },
+  policyBoxText: {
+    fontSize: 13,
+    color: C.sub,
+    lineHeight: 18,
+  },
+  inlineErrorBox: {
+    marginTop: 8,
+    marginBottom: 8,
+    backgroundColor: '#FFEBEE',
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  inlineErrorText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: C.danger,
+    lineHeight: 18,
+  },
+  inlineRetryText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: C.primaryDark,
   },
   rowBetween: {
     flexDirection: 'row',
@@ -954,28 +1345,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 14,
     color: C.text,
-  },
-  policyOption: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: C.border,
-    alignItems: 'center',
-    backgroundColor: '#FAF5EE',
-  },
-  policyOptionActive: {
-    backgroundColor: C.primary,
-    borderColor: C.primary,
-  },
-  policyOptionText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: C.sub,
-  },
-  policyOptionTextActive: {
-    color: '#FFF',
-    fontWeight: '700',
   },
   submitBtn: {
     marginTop: 20,

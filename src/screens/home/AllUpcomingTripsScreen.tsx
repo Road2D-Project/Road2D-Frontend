@@ -17,20 +17,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { AllUpcomingTripsScreenNavigationProp } from '../../types/navigation';
 import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { useTripStore } from '../../store/useTripStore';
-
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-  warning: '#FF9800',
-};
+import { colors } from '../../theme/colors';
 
 function formatTripDate(isoString?: string): string {
   if (!isoString) return 'Chưa định ngày';
@@ -78,12 +65,12 @@ const AllUpcomingTripsScreen = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-          <Feather name="arrow-left" size={24} color={C.heading} />
+          <Feather name="arrow-left" size={24} color={colors.heading} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Tất cả chuyến đi</Text>
         <View style={{ width: 24 }} />
@@ -91,7 +78,7 @@ const AllUpcomingTripsScreen = () => {
 
       {/* Search Input */}
       <View style={styles.searchContainerFull}>
-        <Feather name="search" size={18} color={C.primary} />
+        <Feather name="search" size={18} color={colors.primary} />
         <TextInput
           style={styles.searchInput}
           placeholder="Tìm chuyến đi..."
@@ -110,17 +97,17 @@ const AllUpcomingTripsScreen = () => {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContainer}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />}
       >
         {loading && trips.length === 0 ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={C.primary} />
+            <ActivityIndicator size="small" color={colors.primary} />
             <Text style={styles.loadingText}>Đang tải chuyến đi...</Text>
           </View>
         ) : filteredTrips.length === 0 ? (
           <View style={styles.emptyBox}>
             <View style={styles.emptyIconWrap}>
-              <Ionicons name="map-outline" size={36} color={C.primary} />
+              <Ionicons name="map-outline" size={36} color={colors.primary} />
             </View>
             <Text style={styles.emptyTitle}>
               {search.trim() ? 'Không tìm thấy chuyến đi' : 'Chưa có chuyến đi nào'}
@@ -177,7 +164,7 @@ const AllUpcomingTripsScreen = () => {
                       style={[
                         styles.statusPill,
                         isActive
-                          ? { backgroundColor: C.success }
+                          ? { backgroundColor: colors.success }
                           : { backgroundColor: '#795548' },
                       ]}
                     >
@@ -201,7 +188,9 @@ const AllUpcomingTripsScreen = () => {
 
                   <View style={styles.distanceRow}>
                     <MaterialCommunityIcons name="map-marker-path" size={16} color="#EAEAEA" />
-                    <Text style={styles.distanceText}>{trip.distanceKm > 0 ? trip.distanceKm : 15} km</Text>
+                    <Text style={styles.distanceText}>
+                      {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
+                    </Text>
                   </View>
                 </View>
               </TouchableOpacity>
@@ -218,7 +207,7 @@ const AllUpcomingTripsScreen = () => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   header: {
     flexDirection: 'row',
@@ -227,7 +216,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
+    borderBottomColor: colors.borderLight,
   },
   backBtn: {
     padding: 4,
@@ -235,7 +224,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
   },
   searchContainerFull: {
     flexDirection: 'row',
@@ -248,13 +237,13 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
   },
   searchInput: {
     flex: 1,
     marginLeft: 10,
     fontSize: 14,
-    color: C.heading,
+    color: colors.heading,
   },
   listContainer: {
     paddingHorizontal: 20,
@@ -267,16 +256,16 @@ const styles = StyleSheet.create({
   loadingText: {
     marginTop: 10,
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
   },
   emptyBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 18,
     padding: 24,
     alignItems: 'center',
     marginTop: 20,
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
   },
   emptyIconWrap: {
     width: 60,
@@ -290,12 +279,12 @@ const styles = StyleSheet.create({
   emptyTitle: {
     fontSize: 16,
     fontWeight: '800',
-    color: C.heading,
+    color: colors.heading,
     marginBottom: 6,
   },
   emptySub: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 18,
     marginBottom: 16,
@@ -304,7 +293,7 @@ const styles = StyleSheet.create({
   createBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: C.primary,
+    backgroundColor: colors.primary,
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: 12,

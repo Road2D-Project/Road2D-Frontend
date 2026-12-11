@@ -15,6 +15,8 @@ import {
   Dimensions,
   Modal,
   ActivityIndicator,
+  Linking,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -25,7 +27,6 @@ import * as Battery from 'expo-battery';
 import * as Network from 'expo-network';
 import {
   runtimeTripBranchesCache,
-  runtimeTripRouteCache,
   getCachedRouteData,
 } from '../../services/storage/runtimeCache';
 import { goongMapService, PlacePrediction, decodePolyline } from '../../services/api/goongMapService';
@@ -39,16 +40,97 @@ import {
 import { useTripStore } from '../../store/useTripStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import tripService from '../../services/api/tripService';
+import authService from '../../services/api/authService';
 import tokenStorage from '../../services/storage/tokenStorage';
 import { API_BASE_URL } from '../../config/env';
 import { colors } from '../../theme/colors';
-import type { Trip } from '../../types';
+import { getTripErrorMessage } from '../../utils/tripError';
+import type { Trip, TripMember } from '../../types';
+import type {
+  ConnectionStatus,
+  DriveStatus,
+  OutboundPositionPayload,
+  RedirectReason,
+  TrackingInboundFrame,
+  TrackingOutboundFrame,
+} from '../../types/tracking';
 import { SharedGoongMap, MapWaypoint, MapMember } from '../../components/map/SharedGoongMap';
 
 const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get('window');
 const SHEET_MIN_HEIGHT = 68; // Kéo xuống hẳn để xem toàn cảnh map, chừa thanh tiêu đề 68px
 const SHEET_COLLAPSED_HEIGHT = SCREEN_HEIGHT * 0.38;
 const SHEET_EXPANDED_HEIGHT = SCREEN_HEIGHT * 0.78;
+
+const WS_RECONNECT_DELAYS_MS = [1500, 3000, 6000, 12000, 24000] as const;
+const WS_NORMAL_CLOSE_CODE = 1000;
+const MIN_POSITION_SEND_INTERVAL_MS = 950;
+const STATIONARY_HEARTBEAT_INTERVAL_MS = 5000;
+const STAY_MODE_PENDING_TIMEOUT_MS = 8000;
+const ABSENT_TICK_THRESHOLD = 4;
+
+const EMERGENCY_NUMBERS = [
+  { label: '113 · Công an', number: '113' },
+  { label: '114 · Cứu hỏa', number: '114' },
+  { label: '115 · Cấp cứu', number: '115' },
+] as const;
+
+interface RedirectUiState {
+  status: 'pending' | 'ready' | 'failed';
+  reason: RedirectReason;
+  targetName?: string;
+  distanceM?: number;
+  durationS?: number;
+  errorMessage?: string;
+}
+
+interface MemberTickMeta {
+  driveStatus?: DriveStatus;
+  connectionStatus?: ConnectionStatus;
+  seenOnTick?: boolean;
+  missingTicks: number;
+}
+
+function signalBarsToDbm(bars: number): number {
+  switch (bars) {
+    case 5:
+    case 4:
+      return -74;
+    case 3:
+      return -95;
+    case 2:
+      return -105;
+    case 1:
+      return -115;
+    default:
+      return -130;
+  }
+}
+
+function formatDistanceMeters(meters: number): string {
+  if (!Number.isFinite(meters) || meters <= 0) return '0 m';
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatDurationSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '1 phút';
+  return `${Math.max(1, Math.round(seconds / 60))} phút`;
+}
+
+function getRedirectFailureMessage(reason: RedirectReason): string {
+  switch (reason) {
+    case 'hopNotReady':
+      return 'Lộ trình chặng tiếp theo chưa sẵn sàng để dẫn đường quay lại tuyến.';
+    case 'providerError':
+      return 'Không thể tính đường quay lại tuyến do lỗi dịch vụ bản đồ. Hệ thống sẽ thử lại sau.';
+    default:
+      return 'Không thể tính đường quay lại tuyến.';
+  }
+}
+
+function isSameUserId(a?: string | null, b?: string | null): boolean {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
 
 // Tính khoảng cách giữa 2 toạ độ theo công thức Haversine (mét)
 function getDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -82,9 +164,10 @@ function getMemberStatusIcon(status: MemberStatus): React.ReactNode {
 }
 
 function getSignalBars(signal: number | null): React.ReactNode {
-  if (signal === null) {
+  if (signal === null || signal <= 0) {
     return <MaterialCommunityIcons name="signal-off" size={14} color={colors.border} />;
   }
+  const activeColor = signal === 1 ? colors.warning : colors.primary;
   return (
     <View style={styles.signalBarsWrap}>
       {[1, 2, 3, 4].map((i) => (
@@ -94,7 +177,7 @@ function getSignalBars(signal: number | null): React.ReactNode {
             styles.signalBar,
             {
               height: 3 + i * 2.5,
-              backgroundColor: i <= signal ? colors.primary : colors.border,
+              backgroundColor: i <= signal ? activeColor : colors.border,
             },
           ]}
         />
@@ -174,16 +257,26 @@ const MemberRow = ({
         <View style={styles.batteryRow}>
           <Ionicons
             name={
-              (member.battery ?? 100) > 50
-                ? 'battery-charging-outline'
-                : (member.battery ?? 100) > 20
-                  ? 'battery-half-outline'
-                  : 'battery-dead-outline'
+              member.battery === null
+                ? 'battery-dead-outline'
+                : member.battery > 50
+                  ? 'battery-charging-outline'
+                  : member.battery > 20
+                    ? 'battery-half-outline'
+                    : 'battery-dead-outline'
             }
             size={13}
-            color={(member.battery ?? 100) > 20 ? colors.textSecondary : colors.error}
+            color={
+              member.battery === null
+                ? colors.border
+                : member.battery > 20
+                  ? colors.textSecondary
+                  : colors.error
+            }
           />
-          <Text style={styles.batteryText}>{member.battery ?? 100}%</Text>
+          <Text style={styles.batteryText}>
+            {member.battery === null ? '--' : `${member.battery}%`}
+          </Text>
         </View>
       </View>
     </TouchableOpacity>
@@ -207,15 +300,19 @@ const LiveTrackingScreen = () => {
   const [realTrip, setRealTrip] = useState<Trip | null>(null);
   const [loadingTrip, setLoadingTrip] = useState(true);
   const [activatingTrip, setActivatingTrip] = useState(false);
+  const [isCompletingTrip, setIsCompletingTrip] = useState(false);
   const [tripRetryCount, setTripRetryCount] = useState(0);
 
   // Vị trí GPS thật của người dùng
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [trackedMembers, setTrackedMembers] = useState<TrackingMember[]>([]);
 
-  // Trạng thái mạng sống (Lives = 3) và độ lệch lộ trình từ Backend (`tracking.offRoute` & `tracking.life`)
+  // Trạng thái mạng sống và độ lệch lộ trình từ Backend (`tracking.offRoute` & `tracking.life`)
   const [myLives, setMyLives] = useState<number>(3);
   const [myDeviationMeters, setMyDeviationMeters] = useState<number>(0);
+  const [immuneUntilMs, setImmuneUntilMs] = useState<number | null>(null);
+  const [immuneRemainingSec, setImmuneRemainingSec] = useState<number>(0);
+  const [redirectState, setRedirectState] = useState<RedirectUiState | null>(null);
   const [checkedInStopIndices, setCheckedInStopIndices] = useState<Set<number>>(new Set());
 
   // Trạng thái kết nối WebSocket Realtime Backend
@@ -229,11 +326,19 @@ const LiveTrackingScreen = () => {
   // Trạng thái nghỉ chân / Stay mode từ module/tracking/model/message
   // Khi vào StayMode, Backend mặc định đặt tất cả thành viên ở trạng thái StayPrivate (ẩn vị trí)
   const [isStayMode, setIsStayMode] = useState(false);
+  const [isStayModePending, setIsStayModePending] = useState(false);
   const [isStayPublic, setIsStayPublic] = useState(false);
+  const [isUpdatingStayPublic, setIsUpdatingStayPublic] = useState(false);
+  const stayModePendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stayPublicPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Popup chúc mừng hoàn thành khi bán kính < 200m
+  // Popup chúc mừng hoàn thành khi Backend xác nhận COMPLETED
   const [showCelebrationModal, setShowCelebrationModal] = useState(false);
   const [hasCompleted, setHasCompleted] = useState(false);
+
+  // Trạng thái quyền GPS
+  const [gpsPermissionDenied, setGpsPermissionDenied] = useState(false);
+  const [gpsRetryTrigger, setGpsRetryTrigger] = useState(0);
 
   // Xác nhận dừng chuyến đi giữa chừng (Chỉ trưởng đoàn)
   const [showStopConfirmModal, setShowStopConfirmModal] = useState(false);
@@ -242,18 +347,18 @@ const LiveTrackingScreen = () => {
 
   const [showCheckIn, setShowCheckIn] = useState(false);
 
-  // ── SOS Modal State (Mock khẩn cấp) ──
+  // ── Modal hỗ trợ khẩn cấp (Gọi số khẩn cấp / Chia sẻ tọa độ GPS) ──
   const [showSosModal, setShowSosModal] = useState(false);
   const [sosType, setSosType] = useState<string>('Hỏng xe');
   const [sosNote, setSosNote] = useState('');
-  const [isSosSending, setIsSosSending] = useState(false);
+  const [emergencyPhone, setEmergencyPhone] = useState('');
+  const [isSosSharing, setIsSosSharing] = useState(false);
 
   // ── Cảnh báo hành trình & Simulation Events (Lạc đường, Yếu sóng, Mất kết nối) ──
   const [showOffRouteModal, setShowOffRouteModal] = useState(false);
   const [showWeakSignalModal, setShowWeakSignalModal] = useState(false);
   const [showDisconnectedModal, setShowDisconnectedModal] = useState(false);
   const [isOfflineMapActive, setIsOfflineMapActive] = useState(false);
-  const [isDownloadingOfflineMap, setIsDownloadingOfflineMap] = useState(false);
 
   const hasTriggeredWeakSignalRef = useRef(false);
   const hasTriggeredDisconnectedRef = useRef(false);
@@ -288,6 +393,12 @@ const LiveTrackingScreen = () => {
   // Tuyến đường chính và trạm dừng lấy từ Backend Trip Graph (GET /trips/:tripId/graph)
   const [graphMainRouteCoords, setGraphMainRouteCoords] = useState<[number, number][]>([]);
   const [graphMainWaypoints, setGraphMainWaypoints] = useState<MapWaypoint[]>([]);
+  const [graphFetchStatus, setGraphFetchStatus] = useState<
+    'idle' | 'loading' | 'loaded_with_route' | 'loaded_empty' | 'error'
+  >('idle');
+  const [fallbackRouteCoords, setFallbackRouteCoords] = useState<[number, number][]>([]);
+  const [fallbackWaypoints, setFallbackWaypoints] = useState<MapWaypoint[]>([]);
+  const attemptedFallbackKeyRef = useRef<string | null>(null);
 
   // Đa nhánh hành trình (lấy từ cache hoặc fetch trực tiếp từ Backend GET /trips/:tripId/graph)
   const [liveBranches, setLiveBranches] = useState<any[]>([]);
@@ -295,6 +406,13 @@ const LiveTrackingScreen = () => {
   useEffect(() => {
     if (!tripId) return;
     let isMounted = true;
+
+    setGraphMainRouteCoords([]);
+    setGraphMainWaypoints([]);
+    setFallbackRouteCoords([]);
+    setFallbackWaypoints([]);
+    setGraphFetchStatus('loading');
+    attemptedFallbackKeyRef.current = null;
 
     // 1. Đọc ngay từ in-memory cache nếu đã có
     const cached = runtimeTripBranchesCache.get(tripId);
@@ -306,12 +424,16 @@ const LiveTrackingScreen = () => {
     tripService
       .getTripGraph(tripId)
       .then((graph) => {
-        if (!isMounted || !graph || !Array.isArray(graph.branches) || graph.branches.length === 0) return;
+        if (!isMounted) return;
+        if (!graph || !Array.isArray(graph.branches) || graph.branches.length === 0) {
+          setGraphFetchStatus('loaded_empty');
+          return;
+        }
 
         // 2a. Trích xuất nhánh chính (Tuyến đường chính cả đoàn)
         const mainBranch = graph.branches[0];
+        let mainCoords: [number, number][] = [];
         if (mainBranch) {
-          let mainCoords: [number, number][] = [];
           if (mainBranch.travels && mainBranch.travels.length > 0) {
             mainBranch.travels.forEach((t) => {
               if (t?.polyline) {
@@ -377,6 +499,7 @@ const LiveTrackingScreen = () => {
 
         setLiveBranches(formatted);
         runtimeTripBranchesCache.set(tripId, formatted);
+        setGraphFetchStatus(mainCoords.length > 0 ? 'loaded_with_route' : 'loaded_empty');
 
         // Gửi lệnh sang WebView bản đồ để vẽ các nhánh rẽ đa màu sắc
         if (webViewRef.current && formatted.length > 0) {
@@ -388,12 +511,16 @@ const LiveTrackingScreen = () => {
           );
         }
       })
-      .catch(() => { });
+      .catch(() => {
+        if (isMounted) {
+          setGraphFetchStatus('error');
+        }
+      });
 
     return () => {
       isMounted = false;
     };
-  }, [tripId]);
+  }, [tripId, tripRetryCount]);
 
   // Xử lý tìm kiếm autocomplete
   const handleSearchQueryChange = (text: string) => {
@@ -446,20 +573,25 @@ const LiveTrackingScreen = () => {
     }
 
     // Tính trước khoảng cách & thời gian tới điểm này từ vị trí hiện tại
-    let myLat = userLocation?.lat || realTrip?.waypoints?.[0]?.lat || 21.0285;
-    let myLng = userLocation?.lng || realTrip?.waypoints?.[0]?.lng || 105.8542;
-    if (!userLocation) {
-      const me = trackedMembers.find((m) => currentUserId && m.id.toLowerCase() === currentUserId.toLowerCase());
-      if (me && me.lngLat) {
+    let myLat: number | null = userLocation?.lat ?? realTrip?.waypoints?.[0]?.lat ?? mapWaypoints[0]?.lat ?? null;
+    let myLng: number | null = userLocation?.lng ?? realTrip?.waypoints?.[0]?.lng ?? mapWaypoints[0]?.lng ?? null;
+    if (myLat == null || myLng == null) {
+      const me = trackedMembers.find((m) => currentUserId && isSameUserId(m.id, currentUserId));
+      if (me && me.lngLat && (me.lngLat[0] !== 0 || me.lngLat[1] !== 0)) {
         myLng = me.lngLat[0];
         myLat = me.lngLat[1];
       }
     }
-    const distM = getDistanceMeters(myLat, myLng, detail.lat, detail.lng);
-    const distKm = (distM / 1000).toFixed(1);
-    const estMins = Math.max(1, Math.round((distM / 1000) / 40 * 60));
-    setSearchedPlaceDistance(`${distKm} km`);
-    setSearchedPlaceDuration(`${estMins} phút`);
+    if (myLat != null && myLng != null) {
+      const distM = getDistanceMeters(myLat, myLng, detail.lat, detail.lng);
+      const distKm = (distM / 1000).toFixed(1);
+      const estMins = Math.max(1, Math.round((distM / 1000) / 40 * 60));
+      setSearchedPlaceDistance(`${distKm} km`);
+      setSearchedPlaceDuration(`${estMins} phút`);
+    } else {
+      setSearchedPlaceDistance('');
+      setSearchedPlaceDuration('');
+    }
 
     // Gửi lệnh sang WebView vẽ marker màu vàng và di chuyển camera tới điểm đó
     webViewRef.current?.postMessage(
@@ -507,14 +639,19 @@ const LiveTrackingScreen = () => {
     }
 
     // Lấy toạ độ vị trí hiện tại của mình
-    let myLat = userLocation?.lat || realTrip?.waypoints?.[0]?.lat || 21.0285;
-    let myLng = userLocation?.lng || realTrip?.waypoints?.[0]?.lng || 105.8542;
-    if (!userLocation) {
-      const me = trackedMembers.find((m) => currentUserId && m.id.toLowerCase() === currentUserId.toLowerCase());
-      if (me && me.lngLat) {
+    let myLat: number | null = userLocation?.lat ?? realTrip?.waypoints?.[0]?.lat ?? mapWaypoints[0]?.lat ?? null;
+    let myLng: number | null = userLocation?.lng ?? realTrip?.waypoints?.[0]?.lng ?? mapWaypoints[0]?.lng ?? null;
+    if (myLat == null || myLng == null) {
+      const me = trackedMembers.find((m) => currentUserId && isSameUserId(m.id, currentUserId));
+      if (me && me.lngLat && (me.lngLat[0] !== 0 || me.lngLat[1] !== 0)) {
         myLng = me.lngLat[0];
         myLat = me.lngLat[1];
       }
+    }
+
+    if (myLat == null || myLng == null) {
+      Alert.alert('Chưa có vị trí', 'Chưa xác định được vị trí GPS hiện tại để vẽ đường đi tới địa điểm này.');
+      return;
     }
 
     setIsCalculatingSecondaryRoute(true);
@@ -548,17 +685,28 @@ const LiveTrackingScreen = () => {
     setShowOffRouteModal(false);
 
     // Điểm xuất phát của tuyến dẫn đường quay lại
-    const currentPos = prevGpsCoordRef.current || {
-      lat: mapWaypoints[0]?.lat || 10.7725,
-      lng: mapWaypoints[0]?.lng || 106.6980,
-    };
+    const currentPos =
+      prevGpsCoordRef.current ||
+      (userLocation
+        ? { lat: userLocation.lat, lng: userLocation.lng }
+        : mapWaypoints[0]
+          ? { lat: mapWaypoints[0].lat, lng: mapWaypoints[0].lng }
+          : null);
 
     // Điểm đến trên lộ trình chính (trạm dừng tiếp theo hoặc điểm giữa tuyến)
     const targetPoint = mapWaypoints.length > 1
       ? { lat: mapWaypoints[1].lat, lng: mapWaypoints[1].lng }
       : (routePolylineCoords.length > 5
         ? { lat: routePolylineCoords[Math.min(10, routePolylineCoords.length - 1)][1], lng: routePolylineCoords[Math.min(10, routePolylineCoords.length - 1)][0] }
-        : { lat: 10.7800, lng: 106.7050 });
+        : null);
+
+    if (!currentPos || !targetPoint) {
+      Alert.alert(
+        'Chưa thể dẫn đường quay lại',
+        'Cần có vị trí GPS hiện tại và lộ trình gốc của chuyến đi để tính đường quay lại.'
+      );
+      return;
+    }
 
     try {
       const leg = await goongMapService.getDirections(currentPos, targetPoint, 'bike');
@@ -598,31 +746,66 @@ const LiveTrackingScreen = () => {
     );
   };
 
-  const handleDownloadOfflineMap = () => {
-    setIsDownloadingOfflineMap(true);
-    setTimeout(() => {
-      setIsDownloadingOfflineMap(false);
-      setShowWeakSignalModal(false);
-      setIsOfflineMapActive(true);
-      Alert.alert(
-        'Tải bản đồ offline thành công',
-        'Dữ liệu cung đường và địa hình của khu vực tiếp theo đã được tải về thiết bị. Bạn có thể yên tâm tiếp tục di chuyển ngay cả khi mất sóng hoàn toàn.'
-      );
-    }, 1200);
-  };
-
   const handleActivateOfflineMap = () => {
     setShowDisconnectedModal(false);
     setIsOfflineMapActive(true);
     Alert.alert(
-      'Chế độ bản đồ offline',
-      'Đã kích hoạt chế độ bản đồ offline. Hệ thống vẫn tiếp tục định vị vị trí của bạn qua GPS vệ tinh cục bộ của thiết bị.'
+      'Chế độ định vị GPS cục bộ',
+      'Thiết bị đang giữ lộ trình đã tải và tiếp tục định vị tọa độ qua GPS cục bộ. Kết nối máy chủ sẽ tự động khôi phục khi có mạng.'
     );
   };
 
   // Pin thật từ thiết bị và tín hiệu kết nối
   const [deviceBattery, setDeviceBattery] = useState<number>(100);
   const [deviceSignal, setDeviceSignal] = useState<number>(4);
+  const deviceBatteryRef = useRef<number>(100);
+  const deviceSignalRef = useRef<number>(4);
+
+  // Refs đồng bộ state cho WebSocket callbacks & timers (tránh stale closures)
+  const realTripMembersRef = useRef<TripMember[]>([]);
+  const isStayModeRef = useRef<boolean>(false);
+  const hasCompletedRef = useRef<boolean>(false);
+  const memberTickMetaRef = useRef<Record<string, MemberTickMeta>>({});
+
+  useEffect(() => {
+    deviceBatteryRef.current = deviceBattery;
+  }, [deviceBattery]);
+
+  useEffect(() => {
+    deviceSignalRef.current = deviceSignal;
+  }, [deviceSignal]);
+
+  useEffect(() => {
+    realTripMembersRef.current = realTrip?.members ?? [];
+  }, [realTrip]);
+
+  useEffect(() => {
+    isStayModeRef.current = isStayMode;
+  }, [isStayMode]);
+
+  useEffect(() => {
+    hasCompletedRef.current = hasCompleted;
+  }, [hasCompleted]);
+
+  // Đếm ngược thời gian miễn nhiễm lệch tuyến từ `tracking.life`
+  useEffect(() => {
+    if (immuneUntilMs === null) {
+      setImmuneRemainingSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const remaining = Math.max(0, Math.ceil((immuneUntilMs - Date.now()) / 1000));
+      setImmuneRemainingSec(remaining);
+      if (remaining === 0) {
+        setImmuneUntilMs(null);
+      }
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [immuneUntilMs]);
 
   // Quãng đường cá nhân tích luỹ khi đi GPS thật (km)
   const [gpsTraveledKm, setGpsTraveledKm] = useState<number>(0);
@@ -683,17 +866,13 @@ const LiveTrackingScreen = () => {
 
   // Cập nhật pin và sóng của chính mình trong danh sách đoàn
   useEffect(() => {
+    if (!currentUserId) return;
     setTrackedMembers((prev) =>
-      prev.map((m) => {
-        const idLower = (m.id || '').toLowerCase();
-        const isSelf =
-          (!!currentUserId && idLower === currentUserId.toLowerCase()) ||
-          idLower === 'u1';
-        if (isSelf) {
-          return { ...m, battery: deviceBattery, signal: deviceSignal };
-        }
-        return m;
-      })
+      prev.map((m) =>
+        isSameUserId(m.id, currentUserId)
+          ? { ...m, battery: deviceBattery, signal: deviceSignal }
+          : m
+      )
     );
   }, [currentUserId, deviceBattery, deviceSignal]);
 
@@ -715,40 +894,57 @@ const LiveTrackingScreen = () => {
     }
   }, [userLocation, realTrip]);
 
-  // Xử lý gửi tín hiệu SOS
-  const handleSendSos = () => {
-    setIsSosSending(true);
-    const myId = currentUserId || 'u1';
+  // Gọi điện khẩn cấp qua trình gọi của thiết bị
+  const handleDialEmergency = useCallback(async (phoneNumber: string) => {
+    const cleaned = phoneNumber.replace(/[^0-9+]/g, '');
+    if (!cleaned) {
+      Alert.alert('Số điện thoại không hợp lệ', 'Vui lòng nhập số điện thoại hợp lệ để thực hiện cuộc gọi.');
+      return;
+    }
+    const telUrl = `tel:${cleaned}`;
+    try {
+      const supported = await Linking.canOpenURL(telUrl);
+      if (!supported) {
+        Alert.alert('Không thể mở trình gọi', `Thiết bị không hỗ trợ gọi trực tiếp số ${cleaned}.`);
+        return;
+      }
+      await Linking.openURL(telUrl);
+    } catch {
+      Alert.alert('Không thể mở trình gọi', `Vui lòng gọi thủ công số ${cleaned}.`);
+    }
+  }, []);
 
-    // 1. Gắn cờ SOS lên thành viên của chính mình trong danh sách đoàn
-    setTrackedMembers((prev) =>
-      prev.map((m) => {
-        const isMe =
-          (!!currentUserId && m.id.toLowerCase() === currentUserId.toLowerCase()) ||
-          m.id === myId ||
-          m.id === 'u1';
-        if (isMe) {
-          return { ...m, status: 'lost', hasSOS: true };
-        }
-        return m;
-      })
-    );
+  // Chia sẻ tọa độ GPS khẩn cấp qua trình chia sẻ của thiết bị
+  const handleShareEmergencyLocation = useCallback(async () => {
+    setIsSosSharing(true);
+    try {
+      const pos = userLocation || prevGpsCoordRef.current;
+      const tripTitle = realTrip?.name || 'Chuyến đi Road2D';
+      const coordLines = pos
+        ? [
+            `Tọa độ GPS: ${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)}`,
+            `Bản đồ: https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`,
+          ]
+        : ['Tọa độ GPS: Chưa xác định được vị trí hiện tại'];
+      const noteLine = sosNote.trim() ? [`Ghi chú: ${sosNote.trim()}`] : [];
+      const shareMessage = [
+        `CẦN HỖ TRỢ KHẨN CẤP (${sosType})`,
+        `Chuyến đi: ${tripTitle}`,
+        ...coordLines,
+        ...noteLine,
+      ].join('\n');
 
-    // 2. Gửi lệnh sang WebView map để vẽ tam giác đỏ SOS trên góc trái avatar
-    webViewRef.current?.postMessage(
-      JSON.stringify({
-        type: 'TRIGGER_SOS',
-        memberId: myId,
-      })
-    );
-
-    setIsSosSending(false);
-    setShowSosModal(false);
-    Alert.alert(
-      'Đã phát tín hiệu SOS',
-      `Sự cố [${sosType}] đã được ghi nhận và hiển thị cảnh báo SOS trên bản đồ đoàn.`
-    );
-  };
+      await Share.share({
+        title: 'Chia sẻ vị trí khẩn cấp',
+        message: shareMessage,
+      });
+      setShowSosModal(false);
+    } catch {
+      Alert.alert('Không thể chia sẻ vị trí', 'Vui lòng thử lại hoặc gọi trực tiếp số khẩn cấp.');
+    } finally {
+      setIsSosSharing(false);
+    }
+  }, [userLocation, realTrip, sosType, sosNote]);
 
   // Check-in trạm dừng: Chỉ Trưởng đoàn mới được bấm
   const handlePressCheckIn = () => {
@@ -757,6 +953,10 @@ const LiveTrackingScreen = () => {
         'Quyền hạn hạn chế',
         'Chỉ Trưởng đoàn mới có quyền check-in xác nhận trạm dừng cho cả đoàn!'
       );
+      return;
+    }
+    if (!nextTargetCoord) {
+      Alert.alert('Chưa có trạm dừng', 'Chuyến đi hiện chưa có điểm dừng tiếp theo để đánh dấu.');
       return;
     }
     setShowCheckIn(true);
@@ -790,67 +990,16 @@ const LiveTrackingScreen = () => {
             }
           }
 
-          // Nếu chưa có toạ độ (chưa có trong cache thiết bị), tự động phân giải từ tên chuyến đi (VD: "Chợ Bến Thành → UIT")
-          if (
-            polylineCoords.length === 0 &&
-            data.name &&
-            (data.name.includes('→') || data.name.includes('->'))
-          ) {
-            try {
-              const parts = data.name.split(/→|->/);
-              if (parts.length >= 2) {
-                const origQuery = parts[0].trim();
-                const destQuery = parts[1].trim();
-
-                const [preds1, preds2] = await Promise.all([
-                  goongMapService.searchPlaces(origQuery),
-                  goongMapService.searchPlaces(destQuery),
-                ]);
-
-                if (preds1.length > 0 && preds2.length > 0) {
-                  const [d1, d2] = await Promise.all([
-                    goongMapService.getPlaceDetail(preds1[0].place_id),
-                    goongMapService.getPlaceDetail(preds2[0].place_id),
-                  ]);
-
-                  if (d1 && d2) {
-                    const leg = await goongMapService.getDirections(
-                      { lat: d1.lat, lng: d1.lng },
-                      { lat: d2.lat, lng: d2.lng },
-                      'bike'
-                    );
-
-                    if (leg) {
-                      waypoints = [
-                        { id: 'origin', name: d1.name, lat: d1.lat, lng: d1.lng, type: 'start' },
-                        { id: 'destination', name: d2.name, lat: d2.lat, lng: d2.lng, type: 'end' },
-                      ];
-                      polylineCoords = leg.coords;
-                      (data as any).waypoints = waypoints;
-                      (data as any).polylineCoords = polylineCoords;
-
-                      runtimeTripRouteCache.set(tripId, {
-                        origin: d1,
-                        destination: d2,
-                        waypoints,
-                        polylineCoords,
-                        legs: [leg],
-                      });
-                    }
-                  }
-                }
-              }
-            } catch {
-              // Bỏ qua lỗi tự động phân giải lộ trình từ tên
-            }
-          }
-
           setRealTrip({ ...data, waypoints, polylineCoords } as any);
 
-          // Nếu là Leader và chuyến đi chưa ở trạng thái ACTIVE trên Backend -> gọi API kích hoạt
+          // Đồng bộ trạng thái chuyến đi ban đầu từ Backend
           const isUserLeader = data.leaderId === currentUserId || data.myRole === 'leader';
           const tripStatus = (data.status || '').toLowerCase();
-          if (isUserLeader && tripStatus === 'planning') {
+          if (tripStatus === 'stay') {
+            setIsStayMode(true);
+          } else if (tripStatus === 'completed') {
+            setHasCompleted(true);
+          } else if (isUserLeader && tripStatus === 'planning') {
             try {
               setActivatingTrip(true);
               await startTrip(tripId);
@@ -863,7 +1012,7 @@ const LiveTrackingScreen = () => {
             }
           }
 
-          // Ánh xạ thành viên thật
+          // Ánh xạ thành viên thật (không tạo số liệu giả về tốc độ, pin, sóng, khoảng cách)
           const rawMembers = data.members && data.members.length > 0 ? data.members : [];
           const defaultLngLat: [number, number] =
             polylineCoords && polylineCoords.length > 0
@@ -872,37 +1021,52 @@ const LiveTrackingScreen = () => {
                 ? [waypoints[0].lng, waypoints[0].lat]
                 : userLocation
                   ? [userLocation.lng, userLocation.lat]
-                  : [106.698, 10.772];
+                  : [0, 0];
 
-          const mapped: TrackingMember[] = rawMembers.map((m: any, idx: number) => ({
-            id: m.userId || String(idx),
-            name: m.name || m.nickname || `Thành viên ${idx + 1}`,
-            avatar: m.avatar || '',
-            role: ((m.role || '').toLowerCase() as any) || (m.userId === data.leaderId ? 'leader' : 'member'),
-            status: 'normal' as MemberStatus,
-            lngLat: [defaultLngLat[0] + idx * 0.002, defaultLngLat[1] + idx * 0.002] as [number, number],
-            speed: 40,
-            battery: 95 - idx * 5,
-            distanceToLeader: idx * 0.2,
-            signal: 4,
-            locationDesc: 'Đang di chuyển trên lộ trình',
-          }));
+          const mapped: TrackingMember[] = rawMembers.map((m: TripMember, idx: number) => {
+            const isSelfMember = isSameUserId(m.userId, currentUserId);
+            const normalizedRole = String(m.role || '').toLowerCase();
+            const memberRole: TrackingMember['role'] =
+              normalizedRole === 'leader' || isSameUserId(m.userId, data.leaderId)
+                ? 'leader'
+                : normalizedRole === 'sweeper'
+                  ? 'sweeper'
+                  : 'member';
+            return {
+              id: m.userId || String(idx),
+              name: m.name || m.nickname || m.username || `Thành viên ${idx + 1}`,
+              avatar: m.avatar || '',
+              role: memberRole,
+              status: 'normal' as MemberStatus,
+              lngLat: defaultLngLat,
+              speed: null,
+              battery: isSelfMember ? deviceBatteryRef.current : null,
+              distanceToLeader: 0,
+              signal: isSelfMember ? deviceSignalRef.current : null,
+              locationDesc:
+                tripStatus === 'stay'
+                  ? 'Đang nghỉ ngơi (ẩn vị trí)'
+                  : isSelfMember
+                    ? 'Vị trí của bạn'
+                    : 'Đang chờ tín hiệu GPS',
+            };
+          });
 
           // Đảm bảo chính mình luôn có mặt trong danh sách đội hình
-          const hasMe = mapped.some((m) => currentUserId && m.id.toLowerCase() === currentUserId.toLowerCase());
+          const hasMe = mapped.some((m) => isSameUserId(m.id, currentUserId));
           if (!hasMe && currentUserId) {
             mapped.unshift({
               id: currentUserId,
               name: currentUser?.name || currentUser?.username || 'Bạn',
               avatar: currentUser?.avatar || '',
-              role: (data.leaderId === currentUserId ? 'leader' : 'member') as any,
+              role: isSameUserId(data.leaderId, currentUserId) ? 'leader' : 'member',
               status: 'normal',
               lngLat: defaultLngLat,
-              speed: 40,
-              battery: 100,
+              speed: null,
+              battery: deviceBatteryRef.current,
               distanceToLeader: 0,
-              signal: 4,
-              locationDesc: 'Vị trí của bạn',
+              signal: deviceSignalRef.current,
+              locationDesc: tripStatus === 'stay' ? 'Đang nghỉ ngơi (ẩn vị trí)' : 'Vị trí của bạn',
             });
           }
 
@@ -921,6 +1085,74 @@ const LiveTrackingScreen = () => {
       isMounted = false;
     };
   }, [tripId, currentUserId, startTrip, tripRetryCount]);
+
+  // Chỉ tính lộ trình fallback từ tên "A → B" SAU KHI đã xác nhận getTripGraph trả về rỗng/không có tuyến
+  // và không ghi polyline suy đoán này vào runtimeTripRouteCache
+  useEffect(() => {
+    if (!tripId || loadingTrip || !realTrip) return;
+    if (graphFetchStatus !== 'loaded_empty' || graphMainRouteCoords.length > 0) return;
+
+    const existingCoords = (realTrip as any)?.polylineCoords;
+    const tripRoute = (realTrip as any)?.route;
+    if (
+      (Array.isArray(existingCoords) && existingCoords.length > 0) ||
+      (Array.isArray(tripRoute?.polylineCoords) && tripRoute.polylineCoords.length > 0) ||
+      Boolean(tripRoute?.polyline)
+    ) {
+      return;
+    }
+
+    if (!realTrip.name || (!realTrip.name.includes('→') && !realTrip.name.includes('->'))) {
+      return;
+    }
+
+    const fallbackKey = `${tripId}:${tripRetryCount}`;
+    if (attemptedFallbackKeyRef.current === fallbackKey) return;
+    attemptedFallbackKeyRef.current = fallbackKey;
+
+    let isMounted = true;
+    const resolveFallbackFromName = async () => {
+      try {
+        const parts = realTrip.name.split(/→|->/);
+        if (parts.length < 2) return;
+        const origQuery = parts[0].trim();
+        const destQuery = parts[1].trim();
+        if (!origQuery || !destQuery) return;
+
+        const [preds1, preds2] = await Promise.all([
+          goongMapService.searchPlaces(origQuery),
+          goongMapService.searchPlaces(destQuery),
+        ]);
+        if (!isMounted || preds1.length === 0 || preds2.length === 0) return;
+
+        const [d1, d2] = await Promise.all([
+          goongMapService.getPlaceDetail(preds1[0].place_id),
+          goongMapService.getPlaceDetail(preds2[0].place_id),
+        ]);
+        if (!isMounted || !d1 || !d2) return;
+
+        const leg = await goongMapService.getDirections(
+          { lat: d1.lat, lng: d1.lng },
+          { lat: d2.lat, lng: d2.lng },
+          'bike'
+        );
+        if (!isMounted || !leg || !Array.isArray(leg.coords) || leg.coords.length === 0) return;
+
+        setFallbackWaypoints([
+          { id: 'origin', name: d1.name, lat: d1.lat, lng: d1.lng, type: 'start' },
+          { id: 'destination', name: d2.name, lat: d2.lat, lng: d2.lng, type: 'end' },
+        ]);
+        setFallbackRouteCoords(leg.coords);
+      } catch {
+        // Bỏ qua lỗi tự động phân giải lộ trình từ tên
+      }
+    };
+
+    resolveFallbackFromName();
+    return () => {
+      isMounted = false;
+    };
+  }, [tripId, tripRetryCount, loadingTrip, realTrip, graphFetchStatus, graphMainRouteCoords.length]);
 
   const isLeader = useMemo(() => {
     if (!realTrip) return true;
@@ -945,22 +1177,26 @@ const LiveTrackingScreen = () => {
         return decodePolyline(tripRoute.polyline);
       } catch { }
     }
+    if (fallbackRouteCoords.length > 0) {
+      return fallbackRouteCoords;
+    }
     return [];
-  }, [graphMainRouteCoords, realTrip]);
+  }, [graphMainRouteCoords, realTrip, fallbackRouteCoords]);
 
   // Điểm đến cuối cùng (Destination)
   const destinationCoord = useMemo(() => {
-    const waypoints: any[] = (realTrip as any)?.waypoints || (realTrip as any)?.route?.waypoints || [];
+    const waypoints: any[] =
+      (realTrip as any)?.waypoints ||
+      (realTrip as any)?.route?.waypoints ||
+      (graphMainWaypoints.length > 0 ? graphMainWaypoints : fallbackWaypoints);
     if (waypoints.length > 0) {
       const last = waypoints[waypoints.length - 1];
-      return { lat: last.lat, lng: last.lng, name: last.name || 'Điểm kết thúc' };
+      if (Number.isFinite(last?.lat) && Number.isFinite(last?.lng)) {
+        return { lat: last.lat, lng: last.lng, name: last.name || 'Điểm kết thúc' };
+      }
     }
-    if (realTrip?.name && (realTrip.name.includes('→') || realTrip.name.includes('->'))) {
-      const parts = realTrip.name.split(/→|->/);
-      return { lat: 10.870, lng: 106.803, name: parts[1].trim() };
-    }
-    return { lat: 10.870, lng: 106.803, name: 'Điểm đến' };
-  }, [realTrip]);
+    return null;
+  }, [realTrip, graphMainWaypoints, fallbackWaypoints]);
 
   // ── Bottom Sheet Gesture (3 Trạng thái: Thu nhỏ hẳn 68px, Vừa 38%, Mở rộng 78%) ──
   const EXPANDED_OFFSET = 0;
@@ -1045,9 +1281,53 @@ const LiveTrackingScreen = () => {
 
   // ── WebSocket Connection theo module/tracking/model/message ────────────────
   const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
+  const pendingInitialGpsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastKnownGpsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastSentPositionAtRef = useRef<number>(0);
+
+  // Gửi thông điệp toạ độ lên WebSocket (module/tracking/model/message/PositionMessage.go)
+  const sendPositionWs = useCallback((lat: number, lng: number, options?: { force?: boolean }) => {
+    lastKnownGpsRef.current = { lat, lng };
+
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      pendingInitialGpsRef.current = { lat, lng };
+      return;
+    }
+
+    const now = Date.now();
+    if (!options?.force && now - lastSentPositionAtRef.current < MIN_POSITION_SEND_INTERVAL_MS) {
+      return;
+    }
+
+    const payload: OutboundPositionPayload = {
+      lat,
+      lng,
+      batteryPercent: Math.max(0, Math.min(100, Math.round(deviceBatteryRef.current))),
+      signalDbm: signalBarsToDbm(deviceSignalRef.current),
+    };
+    const frame: TrackingOutboundFrame = {
+      type: 'tracking.position',
+      payload,
+    };
+    socket.send(JSON.stringify(frame));
+    lastSentPositionAtRef.current = now;
+    pendingInitialGpsRef.current = null;
+  }, []);
+
+  const sendPositionWsRef = useRef(sendPositionWs);
+  useEffect(() => {
+    sendPositionWsRef.current = sendPositionWs;
+  }, [sendPositionWs]);
 
   // Hàm thử kết nối lại WebSocket thủ công
   const handleRetryWs = useCallback(() => {
+    reconnectAttemptRef.current = 0;
+    hasTriggeredDisconnectedRef.current = false;
+    hasTriggeredWeakSignalRef.current = false;
+    setShowDisconnectedModal(false);
     setWsStatus('connecting');
     setWsError(null);
     setReconnectTrigger((prev) => prev + 1);
@@ -1055,198 +1335,461 @@ const LiveTrackingScreen = () => {
 
   useEffect(() => {
     if (!tripId || loadingTrip || activatingTrip) return;
-    let ws: WebSocket | null = null;
+    let activeSocket: WebSocket | null = null;
     let isCancelled = false;
 
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+
+    const detachSocketHandlers = (socket: WebSocket) => {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+    };
+
+    const scheduleReconnect = (closeCode: number) => {
+      if (isCancelled) return;
+      const attemptIndex = reconnectAttemptRef.current;
+      if (attemptIndex >= WS_RECONNECT_DELAYS_MS.length) {
+        setWsStatus('disconnected');
+        setWsError(`Mất kết nối máy chủ Realtime (mã: ${closeCode})`);
+        if (!hasTriggeredDisconnectedRef.current) {
+          hasTriggeredDisconnectedRef.current = true;
+          setShowWeakSignalModal(false);
+          setShowDisconnectedModal(true);
+        }
+        return;
+      }
+
+      const delayMs = WS_RECONNECT_DELAYS_MS[attemptIndex];
+      const nextAttempt = attemptIndex + 1;
+      reconnectAttemptRef.current = nextAttempt;
+      setWsStatus('connecting');
+      setWsError(`Đang kết nối lại (lần ${nextAttempt}/${WS_RECONNECT_DELAYS_MS.length})...`);
+
+      clearReconnectTimer();
+      reconnectTimerRef.current = setTimeout(async () => {
+        if (isCancelled) return;
+        try {
+          const refreshTok = await tokenStorage.getRefreshToken();
+          if (refreshTok) {
+            const refreshed = await authService.refreshToken(refreshTok);
+            if (refreshed?.access_token) {
+              await tokenStorage.saveTokens(refreshed.access_token, refreshTok);
+            }
+          }
+        } catch {
+          // Giữ access token hiện tại nếu refresh token thất bại
+        }
+        if (!isCancelled) {
+          connectWs();
+        }
+      }, delayMs);
+    };
+
     const connectWs = async () => {
+      if (isCancelled) return;
       try {
         setWsStatus('connecting');
-        setWsError(null);
+        if (reconnectAttemptRef.current === 0) {
+          setWsError(null);
+        }
+
         const token = await tokenStorage.getAccessToken();
+        if (isCancelled) return;
+
         const wsHost = API_BASE_URL.replace(/^http/, 'ws').replace(/\/v1\/?$/, '');
         // Backend LiftAccessToken.go yêu cầu param ?access_token=
         const wsUrl = `${wsHost}/v1/realtime/rooms/${tripId}${token ? `?access_token=${encodeURIComponent(token)}` : ''}`;
 
-        ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
+        if (activeSocket) {
+          detachSocketHandlers(activeSocket);
+          activeSocket.close(WS_NORMAL_CLOSE_CODE);
+        }
 
-        ws.onopen = () => {
-          if (isCancelled) return;
+        const socket = new WebSocket(wsUrl);
+        activeSocket = socket;
+        wsRef.current = socket;
+
+        socket.onopen = () => {
+          if (isCancelled || wsRef.current !== socket) {
+            detachSocketHandlers(socket);
+            socket.close(WS_NORMAL_CLOSE_CODE);
+            return;
+          }
+          clearReconnectTimer();
+          reconnectAttemptRef.current = 0;
+          hasTriggeredDisconnectedRef.current = false;
+          hasTriggeredWeakSignalRef.current = false;
+          setShowDisconnectedModal(false);
           setWsStatus('connected');
           setWsError(null);
+
+          // Gửi ngay vị trí GPS đầu tiên đã chờ trước khi WebSocket mở
+          const queuedFix = pendingInitialGpsRef.current || lastKnownGpsRef.current;
+          if (queuedFix) {
+            sendPositionWsRef.current(queuedFix.lat, queuedFix.lng, { force: true });
+          }
         };
 
-        ws.onmessage = (event) => {
-          if (isCancelled) return;
+        socket.onmessage = (event) => {
+          if (isCancelled || wsRef.current !== socket) return;
           try {
-            const data = JSON.parse(event.data);
+            const frame = JSON.parse(event.data) as TrackingInboundFrame;
+            if (!frame || typeof frame.type !== 'string') return;
 
-            // 1. Nhận cập nhật toạ độ toàn đoàn: type = 'tracking.positions' (OnTick.go)
-            if (data.type === 'tracking.positions' && Array.isArray(data.payload)) {
-              setTrackedMembers((prev) => {
-                const updated = [...prev];
-                for (const p of data.payload) {
-                  const pId = (p.UserId || p.userId || '').toLowerCase();
-                  const lat = p.Lat ?? p.lat;
-                  const lng = p.Lng ?? p.lng;
-                  if (!pId || lat == null || lng == null || (lat === 0 && lng === 0)) continue;
+            switch (frame.type) {
+              case 'tracking.positions': {
+                if (!Array.isArray(frame.payload)) return;
+                const presentIds = new Set<string>();
+                const selfUpdateItems = frame.payload;
 
-                  const battery = p.BatteryPercent ?? p.batteryPercent ?? 100;
-                  const signal = p.SignalBars ?? p.signalBars ?? 4;
-                  const driveStatus = String(p.DriveStatus ?? p.driveStatus ?? 'OnROUTE');
-                  const connStatus = String(p.ConnectionStatus ?? p.connectionStatus ?? 'CONNECTING');
-                  const isSelf = !!currentUserId && pId === currentUserId.toLowerCase();
+                // Xử lý tín hiệu kết nối & trạng thái hoàn thành từ Backend cho chính mình
+                for (const item of selfUpdateItems) {
+                  if (!item.userId) continue;
+                  const pId = item.userId.toLowerCase();
+                  presentIds.add(pId);
 
-                  const isDeviated = driveStatus === 'DEVIATED' || driveStatus === '1';
-                  const isEmergency = driveStatus === 'EMERGENCY' || driveStatus === '3';
-                  const isDisconnected =
-                    connStatus === 'DISCONNECTED' ||
-                    connStatus === '2' ||
-                    connStatus === 'UNSTABLE' ||
-                    connStatus === '1';
-
-                  let newStatus: MemberStatus = 'normal';
-                  if (isDisconnected) {
-                    newStatus = isDeviated ? 'lost_and_no_signal' : 'no_signal';
-                  } else if (isDeviated) {
-                    newStatus = 'lost';
-                  } else if (isEmergency) {
-                    newStatus = 'lost_and_no_signal';
-                  }
-
-                  // Chỉ hiện popup mất kết nối / yếu sóng khi CHÍNH BẢN THÂN bị mất sóng
-                  if (isSelf) {
-                    if (connStatus === 'DISCONNECTED' || connStatus === '2') {
+                  if (isSameUserId(item.userId, currentUserId)) {
+                    if (item.driveStatus === 'StayPublic' || item.driveStatus === 'StayPrivate') {
+                      setIsStayPublic(item.driveStatus === 'StayPublic');
+                      if (stayPublicPendingTimerRef.current) {
+                        clearTimeout(stayPublicPendingTimerRef.current);
+                        stayPublicPendingTimerRef.current = null;
+                      }
+                      setIsUpdatingStayPublic(false);
+                    } else if (stayPublicPendingTimerRef.current) {
+                      clearTimeout(stayPublicPendingTimerRef.current);
+                      stayPublicPendingTimerRef.current = null;
+                      setIsUpdatingStayPublic(false);
+                    }
+                    if (item.driveStatus === 'COMPLETED' && !hasCompletedRef.current) {
+                      hasCompletedRef.current = true;
+                      setHasCompleted(true);
+                      setShowCelebrationModal(true);
+                    }
+                    if (item.connectionStatus === 'DISCONNECTED') {
                       if (!hasTriggeredDisconnectedRef.current) {
                         hasTriggeredDisconnectedRef.current = true;
                         setShowWeakSignalModal(false);
                         setShowDisconnectedModal(true);
                       }
-                    } else if (connStatus === 'UNSTABLE' || connStatus === '1' || signal <= 1) {
+                    } else if (item.connectionStatus === 'UNSTABLE' || item.signalBars === 1) {
                       if (!hasTriggeredWeakSignalRef.current && !hasTriggeredDisconnectedRef.current) {
                         hasTriggeredWeakSignalRef.current = true;
                         setShowWeakSignalModal(true);
                       }
                     }
                   }
+                }
 
-                  let locationDesc = 'Đang di chuyển trên lộ trình';
-                  if (isDeviated) locationDesc = 'Đang lệch khỏi lộ trình';
-                  else if (driveStatus === 'STOP' || driveStatus === '2') locationDesc = 'Đang tạm dừng';
-                  else if (connStatus === 'DISCONNECTED' || connStatus === '2') locationDesc = 'Mất kết nối máy chủ';
-                  else if (connStatus === 'UNSTABLE' || connStatus === '1') locationDesc = 'Tín hiệu không ổn định';
-                  else if (driveStatus === 'StayPublic' || driveStatus === '4') locationDesc = 'Đang nghỉ ngơi (công khai)';
-                  else if (driveStatus === 'COMPLETED' || driveStatus === '6') locationDesc = 'Đã hoàn thành chuyến đi';
+                setTrackedMembers((prev) => {
+                  const updated = [...prev];
+                  const leaderMember = updated.find((m) => m.role === 'leader');
 
-                  const idx = updated.findIndex((m) => m.id.toLowerCase() === pId);
+                  for (const p of selfUpdateItems) {
+                    if (!p.userId) continue;
+                    const pId = p.userId.toLowerCase();
+                    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || (p.lat === 0 && p.lng === 0)) {
+                      continue;
+                    }
 
-                  if (idx >= 0) {
-                    updated[idx] = {
-                      ...updated[idx],
-                      // Giữ toạ độ GPS thiết bị nếu là chính mình, còn đồng đội lấy từ server
-                      lngLat: isSelf ? updated[idx].lngLat : [lng, lat],
-                      status: newStatus,
-                      battery: isSelf ? updated[idx].battery : battery,
-                      signal: isSelf ? updated[idx].signal : signal,
-                      locationDesc,
-                      hasSOS: isEmergency || updated[idx].hasSOS,
+                    const isSelf = isSameUserId(p.userId, currentUserId);
+                    const driveStatus: DriveStatus = p.driveStatus;
+                    const connStatus: ConnectionStatus = p.connectionStatus;
+                    const isDeviated = driveStatus === 'DEVIATED';
+                    const isCompleted = driveStatus === 'COMPLETED';
+                    const isDisconnected = connStatus === 'DISCONNECTED';
+                    const isUnstable = connStatus === 'UNSTABLE';
+                    const isReconnecting = connStatus === 'RECONNECTING';
+
+                    memberTickMetaRef.current[pId] = {
+                      driveStatus,
+                      connectionStatus: connStatus,
+                      seenOnTick: true,
+                      missingTicks: 0,
                     };
-                  } else if (!isSelf) {
-                    updated.push({
-                      id: p.UserId || p.userId,
-                      name: p.Nickname || p.nickname || p.Username || p.username || `Rider ${pId.slice(0, 4)}`,
-                      avatar: '',
-                      role: 'member',
-                      status: newStatus,
-                      lngLat: [lng, lat],
-                      speed: driveStatus === 'STOP' || driveStatus === '2' ? 0 : 35,
-                      battery,
-                      distanceToLeader: 0.5,
-                      signal,
-                      locationDesc,
-                      hasSOS: isEmergency,
-                    });
+
+                    let newStatus: MemberStatus = 'normal';
+                    if (isCompleted) {
+                      newStatus = 'normal';
+                    } else if (isDisconnected) {
+                      newStatus = isDeviated ? 'lost_and_no_signal' : 'no_signal';
+                    } else if (isDeviated) {
+                      newStatus = 'lost';
+                    }
+
+                    // Phân biệt rõ UNSTABLE (tín hiệu yếu 1 vạch) vs DISCONNECTED (mất sóng) vs RECONNECTING
+                    const clampedBars = Math.max(0, Math.min(4, p.signalBars));
+                    const displaySignal: number | null = isDisconnected
+                      ? null
+                      : isUnstable
+                        ? 1
+                        : isReconnecting
+                          ? clampedBars > 0
+                            ? 1
+                            : null
+                          : clampedBars;
+
+                    let locationDesc = 'Đang di chuyển trên lộ trình';
+                    if (isCompleted) {
+                      locationDesc = 'Đã hoàn thành chuyến đi';
+                    } else if (isDisconnected) {
+                      locationDesc = isDeviated ? 'Lệch lộ trình · Mất kết nối' : 'Mất kết nối máy chủ';
+                    } else if (isReconnecting) {
+                      locationDesc = 'Đang kết nối lại...';
+                    } else if (isDeviated && isUnstable) {
+                      locationDesc = 'Đang lệch lộ trình · Tín hiệu yếu';
+                    } else if (isDeviated) {
+                      locationDesc = 'Đang lệch khỏi lộ trình';
+                    } else if (isUnstable) {
+                      locationDesc = 'Tín hiệu không ổn định';
+                    } else if (driveStatus === 'STOP') {
+                      locationDesc = 'Đang tạm dừng';
+                    } else if (driveStatus === 'StayPublic') {
+                      locationDesc = 'Đang nghỉ ngơi (công khai)';
+                    } else if (driveStatus === 'StayPrivate') {
+                      locationDesc = 'Đang nghỉ ngơi (ẩn vị trí)';
+                    }
+
+                    const idx = updated.findIndex((m) => isSameUserId(m.id, p.userId));
+                    const distToLeaderKm =
+                      leaderMember?.lngLat && !isSameUserId(leaderMember.id, p.userId)
+                        ? Number(
+                            (
+                              getDistanceMeters(
+                                p.lat,
+                                p.lng,
+                                leaderMember.lngLat[1],
+                                leaderMember.lngLat[0]
+                              ) / 1000
+                            ).toFixed(2)
+                          )
+                        : 0;
+
+                    if (idx >= 0) {
+                      updated[idx] = {
+                        ...updated[idx],
+                        lngLat: isSelf ? updated[idx].lngLat : [p.lng, p.lat],
+                        status: newStatus,
+                        battery: isSelf ? updated[idx].battery : p.batteryPercent,
+                        signal: isSelf ? updated[idx].signal : displaySignal,
+                        distanceToLeader: distToLeaderKm,
+                        locationDesc,
+                      };
+                    } else if (!isSelf) {
+                      // Tra cứu thông tin tên/avatar/vai trò thật từ danh sách thành viên trip
+                      const tripMember = realTripMembersRef.current.find((tm) =>
+                        isSameUserId(tm.userId, p.userId)
+                      );
+                      const rawRole = String(tripMember?.role || '').toLowerCase();
+                      const resolvedRole: TrackingMember['role'] =
+                        rawRole === 'leader'
+                          ? 'leader'
+                          : rawRole === 'sweeper'
+                            ? 'sweeper'
+                            : 'member';
+
+                      updated.push({
+                        id: p.userId,
+                        name:
+                          tripMember?.name ||
+                          tripMember?.nickname ||
+                          tripMember?.username ||
+                          'Thành viên',
+                        avatar: tripMember?.avatar || '',
+                        role: resolvedRole,
+                        status: newStatus,
+                        lngLat: [p.lng, p.lat],
+                        speed: null,
+                        battery: p.batteryPercent,
+                        distanceToLeader: distToLeaderKm,
+                        signal: displaySignal,
+                        locationDesc,
+                      });
+                    }
+
+                    if (!isSelf) {
+                      webViewRef.current?.postMessage(
+                        JSON.stringify({
+                          type: 'UPDATE_POSITION',
+                          id: p.userId,
+                          lat: p.lat,
+                          lng: p.lng,
+                          isMe: false,
+                          status: newStatus,
+                        })
+                      );
+                    }
                   }
 
-                  if (!isSelf) {
-                    webViewRef.current?.postMessage(
-                      JSON.stringify({
-                        type: 'UPDATE_POSITION',
-                        id: p.UserId || p.userId,
-                        lat: lat,
-                        lng: lng,
-                        isMe: false,
-                        hasSOS: isEmergency,
-                        status: newStatus,
-                      })
+                  // Xử lý các thành viên vắng mặt trong tick `tracking.positions` mới nhất
+                  for (let i = 0; i < updated.length; i++) {
+                    const member = updated[i];
+                    const memberIdLower = member.id.toLowerCase();
+                    if (presentIds.has(memberIdLower)) continue;
+
+                    const meta = memberTickMetaRef.current[memberIdLower];
+                    const nextMissing = (meta?.missingTicks ?? 0) + 1;
+                    memberTickMetaRef.current[memberIdLower] = {
+                      ...meta,
+                      missingTicks: nextMissing,
+                    };
+
+                    if (meta?.driveStatus === 'COMPLETED') {
+                      updated[i] = {
+                        ...member,
+                        status: 'normal',
+                        locationDesc: 'Đã hoàn thành chuyến đi',
+                      };
+                      continue;
+                    }
+
+                    const isOfflineStatus =
+                      member.status === 'no_signal' || member.status === 'lost_and_no_signal';
+
+                    if (isStayModeRef.current && !isOfflineStatus) {
+                      updated[i] = {
+                        ...member,
+                        status: 'normal',
+                        locationDesc: 'Đang nghỉ ngơi (ẩn vị trí)',
+                      };
+                    } else if (
+                      meta?.seenOnTick &&
+                      nextMissing >= ABSENT_TICK_THRESHOLD &&
+                      !isOfflineStatus
+                    ) {
+                      updated[i] = {
+                        ...member,
+                        locationDesc: 'Đã tạm dừng / ẩn vị trí',
+                      };
+                    }
+                  }
+
+                  return updated;
+                });
+                break;
+              }
+
+              case 'stayMode':
+              case 'tracking.stayMode': {
+                if (!frame.payload) return;
+                if (stayModePendingTimerRef.current) {
+                  clearTimeout(stayModePendingTimerRef.current);
+                  stayModePendingTimerRef.current = null;
+                }
+                if (stayPublicPendingTimerRef.current) {
+                  clearTimeout(stayPublicPendingTimerRef.current);
+                  stayPublicPendingTimerRef.current = null;
+                }
+                const isModeStay = !!frame.payload.isChangeMode;
+                setIsStayModePending(false);
+                setIsUpdatingStayPublic(false);
+                setIsStayMode(isModeStay);
+                setIsStayPublic(false);
+
+                setTrackedMembers((prev) =>
+                  prev.map((m) => {
+                    const meta = memberTickMetaRef.current[m.id.toLowerCase()];
+                    if (meta?.driveStatus === 'COMPLETED') {
+                      return m;
+                    }
+                    if (m.status === 'no_signal' || m.status === 'lost_and_no_signal') {
+                      return m;
+                    }
+                    return {
+                      ...m,
+                      locationDesc: isModeStay
+                        ? 'Đang nghỉ ngơi (ẩn vị trí)'
+                        : 'Đang tiếp tục hành trình',
+                    };
+                  })
+                );
+                break;
+              }
+
+              case 'tracking.offRoute': {
+                if (!frame.payload) return;
+                const { userId, deviated, distanceM, lives } = frame.payload;
+                const isSelf = isSameUserId(userId, currentUserId);
+                if (isSelf) {
+                  setMyLives(lives);
+                  setMyDeviationMeters(Math.round(distanceM || 0));
+                  setShowOffRouteModal(deviated);
+                }
+
+                const metaKey = userId.toLowerCase();
+                memberTickMetaRef.current[metaKey] = {
+                  ...memberTickMetaRef.current[metaKey],
+                  driveStatus: deviated ? 'DEVIATED' : 'OnROUTE',
+                  missingTicks: 0,
+                };
+
+                setTrackedMembers((prev) =>
+                  prev.map((m) => {
+                    if (!isSameUserId(m.id, userId)) return m;
+                    const wasOffline =
+                      m.status === 'no_signal' || m.status === 'lost_and_no_signal';
+                    const nextStatus: MemberStatus = wasOffline
+                      ? deviated
+                        ? 'lost_and_no_signal'
+                        : 'no_signal'
+                      : deviated
+                        ? 'lost'
+                        : 'normal';
+                    return {
+                      ...m,
+                      status: nextStatus,
+                      locationDesc: deviated
+                        ? `Đang lệch lộ trình (${Math.round(distanceM || 0)}m)`
+                        : 'Đã quay lại lộ trình chính',
+                    };
+                  })
+                );
+                break;
+              }
+
+              case 'tracking.life': {
+                if (!frame.payload) return;
+                const { userId, lives, immuneUntil, exhausted } = frame.payload;
+                if (isSameUserId(userId, currentUserId)) {
+                  setMyLives(lives);
+                  if (immuneUntil) {
+                    const untilMs = Date.parse(immuneUntil);
+                    if (!Number.isNaN(untilMs) && untilMs > Date.now()) {
+                      setImmuneUntilMs(untilMs);
+                    }
+                  }
+                  if (exhausted) {
+                    Alert.alert(
+                      'Cảnh báo lệch lộ trình',
+                      'Đã hết lượt cảnh báo lệch tuyến, đang chờ hệ thống tính đường quay lại tuyến.'
                     );
                   }
                 }
-                return updated;
-              });
-            }
-
-            // 2. Nhận thông báo chế độ nghỉ ngơi: type = 'stayMode' hoặc 'tracking.stayMode'
-            if ((data.type === 'stayMode' || data.type === 'tracking.stayMode') && data.payload) {
-              const isModeStay = !!data.payload.isChangeMode;
-              setIsStayMode(isModeStay);
-              if (isModeStay) {
-                setIsStayPublic(false);
+                break;
               }
-            }
 
-            // 3. Nhận cảnh báo lệch lộ trình từ Backend: type = 'tracking.offRoute' (Deviation.go)
-            if (data.type === 'tracking.offRoute' && data.payload) {
-              const { userId, deviated, distanceM, lives } = data.payload;
-              const isSelf =
-                !!currentUserId && String(userId || '').toLowerCase() === currentUserId.toLowerCase();
-              if (isSelf) {
-                if (typeof lives === 'number') setMyLives(lives);
-                setMyDeviationMeters(Math.round(Number(distanceM) || 0));
-                if (deviated) {
-                  setShowOffRouteModal(true);
-                } else {
-                  setShowOffRouteModal(false);
-                }
-              }
-              setTrackedMembers((prev) =>
-                prev.map((m) =>
-                  m.id.toLowerCase() === String(userId || '').toLowerCase()
-                    ? {
-                      ...m,
-                      status: deviated ? 'lost' : 'normal',
-                      locationDesc: deviated
-                        ? `Đang lệch lộ trình (${Math.round(Number(distanceM) || 0)}m)`
-                        : 'Đã quay lại lộ trình chính',
-                    }
-                    : m
-                )
-              );
-            }
+              case 'tracking.redirect': {
+                if (!frame.payload) return;
+                const { userId, status, reason, target, polyline: redirectPoly, distanceM, durationS } =
+                  frame.payload;
+                if (!isSameUserId(userId, currentUserId)) return;
 
-            // 4. Nhận cập nhật mạng sống khi đi lệch tuyến: type = 'tracking.life' (Deviation.go)
-            if (data.type === 'tracking.life' && data.payload) {
-              const { userId, lives, exhausted } = data.payload;
-              const isSelf =
-                !!currentUserId && String(userId || '').toLowerCase() === currentUserId.toLowerCase();
-              if (isSelf && typeof lives === 'number') {
-                setMyLives(lives);
-                if (exhausted) {
-                  Alert.alert(
-                    'Cảnh báo lệch lộ trình nhiều lần',
-                    'Bạn đã hết 3 lượt cảnh báo lệch tuyến. Hệ thống đang kích hoạt đường dẫn tự động đưa bạn quay lại trạm tiếp theo của đoàn!'
-                  );
-                }
-              }
-            }
-
-            // 5. Nhận lộ trình dẫn đường quay về tuyến chính từ Backend: type = 'tracking.redirect' (Deviation.go)
-            if (data.type === 'tracking.redirect' && data.payload) {
-              const { userId, status, polyline: redirectPoly, distanceM, durationS } = data.payload;
-              const isSelf =
-                !!currentUserId && String(userId || '').toLowerCase() === currentUserId.toLowerCase();
-              if (isSelf) {
-                if (status === 'ready' && redirectPoly) {
+                if (status === 'pending') {
+                  setRedirectState((prev) => ({
+                    status: 'pending',
+                    reason,
+                    targetName: target?.name || prev?.targetName,
+                    distanceM: reason === 'refresh' ? prev?.distanceM : undefined,
+                    durationS: reason === 'refresh' ? prev?.durationS : undefined,
+                  }));
+                } else if (status === 'ready' && redirectPoly) {
                   const coords = decodePolyline(redirectPoly);
                   if (coords.length >= 2) {
                     setSecondaryRouteCoords(coords);
@@ -1256,75 +1799,157 @@ const LiveTrackingScreen = () => {
                         coords,
                       })
                     );
-                    const distKm = ((Number(distanceM) || 0) / 1000).toFixed(1);
-                    const durMin = Math.max(1, Math.round((Number(durationS) || 0) / 60));
-                    setSearchedPlaceDistance(`${distKm} km`);
-                    setSearchedPlaceDuration(`${durMin} phút`);
+                    setRedirectState({
+                      status: 'ready',
+                      reason,
+                      targetName: target?.name,
+                      distanceM,
+                      durationS,
+                    });
                   }
+                } else if (status === 'failed') {
+                  setSecondaryRouteCoords([]);
+                  webViewRef.current?.postMessage(
+                    JSON.stringify({ type: 'CLEAR_SECONDARY_ROUTE' })
+                  );
+                  setRedirectState({
+                    status: 'failed',
+                    reason,
+                    targetName: target?.name,
+                    errorMessage: getRedirectFailureMessage(reason),
+                  });
                 } else if (status === 'cleared') {
                   setSecondaryRouteCoords([]);
-                  webViewRef.current?.postMessage(JSON.stringify({ type: 'CLEAR_SECONDARY_ROUTE' }));
+                  webViewRef.current?.postMessage(
+                    JSON.stringify({ type: 'CLEAR_SECONDARY_ROUTE' })
+                  );
+                  setRedirectState(null);
                 }
+                break;
               }
-            }
 
-            // 6. Nhận trạng thái kết nối lại của thành viên: type = 'tracking.connection' (OnJoin.go)
-            if (data.type === 'tracking.connection' && data.payload) {
-              const { userId } = data.payload;
-              setTrackedMembers((prev) =>
-                prev.map((m) =>
-                  m.id.toLowerCase() === String(userId || '').toLowerCase()
-                    ? { ...m, locationDesc: 'Đang kết nối lại...' }
-                    : m
-                )
-              );
-            }
+              case 'tracking.connection': {
+                if (!frame.payload) return;
+                const { userId, connectionStatus } = frame.payload;
+                const metaKey = userId.toLowerCase();
+                memberTickMetaRef.current[metaKey] = {
+                  ...memberTickMetaRef.current[metaKey],
+                  connectionStatus,
+                  missingTicks: memberTickMetaRef.current[metaKey]?.missingTicks ?? 0,
+                };
 
-            // 7. Nhận thông báo hiện diện: type = 'system.presence' (Room.go)
-            if (data.type === 'system.presence' && data.payload) {
-              const { userId, online } = data.payload;
-              const targetId = String(userId || '').toLowerCase();
-              setTrackedMembers((prev) =>
-                prev.map((m) =>
-                  m.id.toLowerCase() === targetId
-                    ? {
-                      ...m,
-                      signal: online ? 4 : 0,
-                      status: online ? 'normal' : 'no_signal',
+                setTrackedMembers((prev) =>
+                  prev.map((m) => {
+                    if (!isSameUserId(m.id, userId)) return m;
+                    if (memberTickMetaRef.current[metaKey]?.driveStatus === 'COMPLETED') {
+                      return m;
                     }
-                    : m
-                )
-              );
+                    const isLost = m.status === 'lost' || m.status === 'lost_and_no_signal';
+                    if (connectionStatus === 'RECONNECTING') {
+                      return {
+                        ...m,
+                        status: isLost ? 'lost' : 'normal',
+                        locationDesc: 'Đang kết nối lại...',
+                      };
+                    }
+                    if (connectionStatus === 'UNSTABLE') {
+                      return {
+                        ...m,
+                        signal: 1,
+                        status: isLost ? 'lost' : 'normal',
+                        locationDesc: isLost
+                          ? 'Đang lệch lộ trình · Tín hiệu yếu'
+                          : 'Tín hiệu không ổn định',
+                      };
+                    }
+                    if (connectionStatus === 'DISCONNECTED') {
+                      return {
+                        ...m,
+                        signal: null,
+                        status: isLost ? 'lost_and_no_signal' : 'no_signal',
+                        locationDesc: 'Mất kết nối máy chủ',
+                      };
+                    }
+                    return m;
+                  })
+                );
+                break;
+              }
+
+              case 'system.presence': {
+                if (!frame.payload) return;
+                const { userId, online } = frame.payload;
+                const metaKey = userId.toLowerCase();
+                setTrackedMembers((prev) =>
+                  prev.map((m) => {
+                    if (!isSameUserId(m.id, userId)) return m;
+                    if (memberTickMetaRef.current[metaKey]?.driveStatus === 'COMPLETED') {
+                      return m;
+                    }
+                    const wasDeviated =
+                      m.status === 'lost' ||
+                      m.status === 'lost_and_no_signal' ||
+                      memberTickMetaRef.current[metaKey]?.driveStatus === 'DEVIATED';
+
+                    if (online) {
+                      // Không tạo số vạch sóng giả và không ghi đè trạng thái lệch tuyến về normal
+                      const restoredStatus: MemberStatus = wasDeviated ? 'lost' : 'normal';
+                      return {
+                        ...m,
+                        status: restoredStatus,
+                        locationDesc: wasDeviated
+                          ? m.locationDesc
+                          : isStayModeRef.current
+                            ? 'Đang nghỉ ngơi (ẩn vị trí)'
+                            : m.status === 'no_signal'
+                              ? 'Đã kết nối lại'
+                              : m.locationDesc,
+                      };
+                    }
+
+                    return {
+                      ...m,
+                      signal: null,
+                      status: wasDeviated ? 'lost_and_no_signal' : 'no_signal',
+                      locationDesc: wasDeviated
+                        ? 'Lệch lộ trình · Mất kết nối'
+                        : 'Mất kết nối máy chủ',
+                    };
+                  })
+                );
+                break;
+              }
+
+              case 'system.error':
+              case 'tracking.success':
+              case 'tracking.onLeave':
+                break;
             }
           } catch {
             // Bỏ qua thông điệp WS không đúng định dạng JSON
           }
         };
 
-        ws.onerror = () => {
-          if (isCancelled) return;
-          setWsStatus('error');
-          setWsError('Không thể kết nối tới phòng Realtime của chuyến đi');
-        };
-
-        ws.onclose = (e) => {
-          if (isCancelled) return;
-          setWsStatus('disconnected');
-          setWsError(
-            e.code === 1000
-              ? 'Phòng theo dõi đã kết thúc'
-              : 'Mất kết nối máy chủ Realtime (mã: ' + e.code + ')'
-          );
-          if (!hasTriggeredDisconnectedRef.current) {
-            hasTriggeredDisconnectedRef.current = true;
-            setShowWeakSignalModal(false);
-            setShowDisconnectedModal(true);
+        socket.onerror = () => {
+          if (isCancelled || wsRef.current !== socket) return;
+          if (reconnectAttemptRef.current === 0) {
+            setWsStatus('connecting');
           }
         };
-      } catch (e) {
+
+        socket.onclose = (e) => {
+          if (isCancelled || wsRef.current !== socket) return;
+          if (e.code === WS_NORMAL_CLOSE_CODE) {
+            clearReconnectTimer();
+            setWsStatus('disconnected');
+            setWsError('Phòng theo dõi đã kết thúc');
+            return;
+          }
+          scheduleReconnect(e.code);
+        };
+      } catch {
         if (!isCancelled) {
-          setWsStatus('error');
-          setWsError('Lỗi khởi tạo kết nối Realtime');
+          scheduleReconnect(1006);
         }
       }
     };
@@ -1333,126 +1958,130 @@ const LiveTrackingScreen = () => {
 
     return () => {
       isCancelled = true;
-      if (ws) ws.close();
+      clearReconnectTimer();
+      if (activeSocket) {
+        detachSocketHandlers(activeSocket);
+        activeSocket.close(WS_NORMAL_CLOSE_CODE);
+      }
+      if (wsRef.current === activeSocket) {
+        wsRef.current = null;
+      }
     };
   }, [tripId, currentUserId, reconnectTrigger, loadingTrip, activatingTrip]);
 
-  // Helper chuyển đổi số vạch sóng mạng (0 - 4/5) thành dBm chuẩn theo PositionMessage.go
-  const signalBarsToDbm = useCallback((bars: number): number => {
-    switch (bars) {
-      case 5:
-      case 4:
-        return -74;
-      case 3:
-        return -95;
-      case 2:
-        return -105;
-      case 1:
-        return -115;
-      default:
-        return -130;
-    }
+  // Dọn dẹp timeout chờ xác nhận Stay Mode / Stay Public khi unmount
+  useEffect(() => {
+    return () => {
+      if (stayModePendingTimerRef.current) {
+        clearTimeout(stayModePendingTimerRef.current);
+        stayModePendingTimerRef.current = null;
+      }
+      if (stayPublicPendingTimerRef.current) {
+        clearTimeout(stayPublicPendingTimerRef.current);
+        stayPublicPendingTimerRef.current = null;
+      }
+    };
   }, []);
 
-  // Gửi thông điệp toạ độ lên WebSocket (module/tracking/model/message/PositionMessage.go)
-  const sendPositionWs = useCallback(
-    (lat: number, lng: number) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'tracking.position',
-            payload: {
-              lat,
-              lng,
-              batteryPercent: Math.max(0, Math.min(100, Math.round(deviceBattery))),
-              signalDbm: signalBarsToDbm(deviceSignal),
-            },
-          })
-        );
-      }
-    },
-    [deviceBattery, deviceSignal, signalBarsToDbm]
-  );
-
-  // Leader chuyển đổi chế độ nghỉ chân (module/tracking/model/message/ChangeToStayMode.go)
+  // Leader chuyển đổi chế độ nghỉ chân — chờ server xác nhận qua broadcast `stayMode`
   const handleToggleStayMode = useCallback(() => {
-    if (!isLeader) return;
-    const nextStay = !isStayMode;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'tracking.stayMode',
-          payload: nextStay,
-        })
+    if (!isLeader || isStayModePending) return;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      Alert.alert(
+        'Chưa kết nối máy chủ',
+        'Không thể chuyển chế độ nghỉ chân khi chưa kết nối tới phòng Realtime.'
       );
+      return;
     }
-    setIsStayMode(nextStay);
-  }, [isLeader, isStayMode]);
+
+    const nextStay = !isStayMode;
+    const frame: TrackingOutboundFrame = {
+      type: 'tracking.stayMode',
+      payload: nextStay,
+    };
+    setIsStayModePending(true);
+    wsRef.current.send(JSON.stringify(frame));
+
+    if (stayModePendingTimerRef.current) {
+      clearTimeout(stayModePendingTimerRef.current);
+    }
+    stayModePendingTimerRef.current = setTimeout(() => {
+      setIsStayModePending(false);
+      stayModePendingTimerRef.current = null;
+    }, STAY_MODE_PENDING_TIMEOUT_MS);
+  }, [isLeader, isStayMode, isStayModePending]);
 
   // Xử lý khi nhấn nút Nghỉ chân: Hiện popup báo tạm dừng cảnh báo & tối ưu pin
   const handlePressStayBtn = useCallback(() => {
-    if (!isLeader) return;
+    if (!isLeader || isStayModePending) return;
     if (isStayMode) {
-      // Đang nghỉ chân -> bấm để tiếp tục di chuyển ngay
       handleToggleStayMode();
     } else {
-      // Chưa nghỉ chân -> hiện popup cảnh báo tối ưu pin & tạm dừng theo dõi
       setShowStayConfirmModal(true);
     }
-  }, [isLeader, isStayMode, handleToggleStayMode]);
+  }, [isLeader, isStayMode, isStayModePending, handleToggleStayMode]);
 
-  // Thành viên chuyển đổi quyền hiển thị vị trí khi nghỉ chân (module/tracking/model/message/StayPublic.go)
+  // Thành viên chuyển đổi quyền hiển thị vị trí khi đang thực sự ở chế độ nghỉ chân
+  // Không cập nhật lạc quan — chờ server xác nhận qua `tracking.positions` (`StayPublic` / `StayPrivate`)
   const handleToggleStayPublic = useCallback(() => {
-    const nextPublic = !isStayPublic;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'tracking.userStayPublic',
-          payload: nextPublic,
-        })
+    if (!isStayMode || isUpdatingStayPublic) return;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      Alert.alert(
+        'Chưa kết nối máy chủ',
+        'Không thể thay đổi hiển thị vị trí khi chưa kết nối tới máy chủ.'
       );
+      return;
     }
-    setIsStayPublic(nextPublic);
-  }, [isStayPublic]);
+    const nextPublic = !isStayPublic;
+    const frame: TrackingOutboundFrame = {
+      type: 'tracking.userStayPublic',
+      payload: nextPublic,
+    };
+    setIsUpdatingStayPublic(true);
+    wsRef.current.send(JSON.stringify(frame));
 
-  // ── Kiểm tra điều kiện hoàn thành (Bán kính < 200m) ──────────────────
-  const checkArrivalCondition = useCallback(
-    (currentLat: number, currentLng: number, allMembers: TrackingMember[]) => {
-      if (hasCompleted) return;
-      const myDist = getDistanceMeters(currentLat, currentLng, destinationCoord.lat, destinationCoord.lng);
+    if (stayPublicPendingTimerRef.current) {
+      clearTimeout(stayPublicPendingTimerRef.current);
+    }
+    stayPublicPendingTimerRef.current = setTimeout(() => {
+      setIsUpdatingStayPublic(false);
+      stayPublicPendingTimerRef.current = null;
+    }, STAY_MODE_PENDING_TIMEOUT_MS);
+  }, [isStayMode, isStayPublic, isUpdatingStayPublic]);
 
-      // Kiểm tra tất cả thành viên trong đoàn có đều nằm trong bán kính 200m
-      const allArrived =
-        myDist <= 200 &&
-        allMembers.every((m) => {
-          const dist = getDistanceMeters(m.lngLat[1], m.lngLat[0], destinationCoord.lat, destinationCoord.lng);
-          return dist <= 200;
-        });
-
-      if (allArrived) {
-        setHasCompleted(true);
-        setShowCelebrationModal(true);
+  // Stationary heartbeat: gửi lại tọa độ GPS gần nhất mỗi ~5s khi WS mở và đang tracking
+  useEffect(() => {
+    if (!tripId || loadingTrip || activatingTrip || hasCompleted) return;
+    const heartbeatTimer = setInterval(() => {
+      const socket = wsRef.current;
+      const lastGps = lastKnownGpsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN || !lastGps) {
+        return;
       }
-    },
-    [destinationCoord, hasCompleted]
-  );
+      if (Date.now() - lastSentPositionAtRef.current >= MIN_POSITION_SEND_INTERVAL_MS) {
+        sendPositionWsRef.current(lastGps.lat, lastGps.lng);
+      }
+    }, STATIONARY_HEARTBEAT_INTERVAL_MS);
 
-  // Refs giữ callback và danh sách thành viên mới nhất để không khởi động lại GPS watcher mỗi 500ms
-  const trackedMembersRef = useRef<TrackingMember[]>(trackedMembers);
-  const sendPositionWsRef = useRef(sendPositionWs);
-  const checkArrivalConditionRef = useRef(checkArrivalCondition);
+    return () => {
+      clearInterval(heartbeatTimer);
+    };
+  }, [tripId, loadingTrip, activatingTrip, hasCompleted]);
 
-  useEffect(() => {
-    trackedMembersRef.current = trackedMembers;
-  }, [trackedMembers]);
-
-  useEffect(() => {
-    sendPositionWsRef.current = sendPositionWs;
-  }, [sendPositionWs]);
-
-  useEffect(() => {
-    checkArrivalConditionRef.current = checkArrivalCondition;
-  }, [checkArrivalCondition]);
+  // Yêu cầu lại quyền GPS từ banner cảnh báo
+  const handleRequestGpsPermission = useCallback(async () => {
+    try {
+      const res = await Location.requestForegroundPermissionsAsync();
+      if (res.status === 'granted') {
+        setGpsPermissionDenied(false);
+        setGpsRetryTrigger((prev) => prev + 1);
+      } else if (!res.canAskAgain) {
+        await Linking.openSettings();
+      }
+    } catch {
+      // Bỏ qua nếu không thể mở cài đặt hệ thống
+    }
+  }, []);
 
   // ── GPS Thật với expo-location (Live Realtime Tracking) ───────────────────
   useEffect(() => {
@@ -1463,20 +2092,19 @@ const LiveTrackingScreen = () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (!isMounted) return;
       if (status !== 'granted') {
-        Alert.alert(
-          'Yêu cầu quyền vị trí',
-          'Chế độ Live Tracking cần quyền GPS để chia sẻ vị trí của bạn với đoàn theo thời gian thực.'
-        );
+        setGpsPermissionDenied(true);
         return;
       }
+      setGpsPermissionDenied(false);
 
       try {
-        // Lấy toạ độ ban đầu
+        // Lấy toạ độ ban đầu và đưa vào hàng đợi nếu WS chưa mở
         const initialLoc = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
         if (isMounted && initialLoc?.coords) {
           const { latitude, longitude } = initialLoc.coords;
+          prevGpsCoordRef.current = { lat: latitude, lng: longitude };
           setUserLocation({ lat: latitude, lng: longitude });
           sendPositionWsRef.current(latitude, longitude);
         }
@@ -1508,21 +2136,20 @@ const LiveTrackingScreen = () => {
             prevGpsCoordRef.current = { lat: latitude, lng: longitude };
 
             // Cập nhật marker bản thân trên WebView map
-            webViewRef.current?.postMessage(
-              JSON.stringify({
-                type: 'UPDATE_POSITION',
-                id: currentUserId || 'u1',
-                lat: latitude,
-                lng: longitude,
-                isMe: true,
-              })
-            );
+            if (currentUserId) {
+              webViewRef.current?.postMessage(
+                JSON.stringify({
+                  type: 'UPDATE_POSITION',
+                  id: currentUserId,
+                  lat: latitude,
+                  lng: longitude,
+                  isMe: true,
+                })
+              );
+            }
 
             // Gửi toạ độ qua WebSocket theo chuẩn PositionMessage.go
             sendPositionWsRef.current(latitude, longitude);
-
-            // Kiểm tra điều kiện tới đích
-            checkArrivalConditionRef.current(latitude, longitude, trackedMembersRef.current);
           }
         );
       } catch {
@@ -1534,7 +2161,7 @@ const LiveTrackingScreen = () => {
       isMounted = false;
       locSub?.remove();
     };
-  }, [currentUserId]);
+  }, [currentUserId, gpsRetryTrigger]);
 
   // ── Quay lại vị trí GPS hiện tại của bản thân trên bản đồ ─────────────────
   const handleRecenterMap = useCallback(() => {
@@ -1592,30 +2219,52 @@ const LiveTrackingScreen = () => {
   };
 
   const handleConfirmStopTrip = async () => {
-    setShowStopConfirmModal(false);
+    if (isCompletingTrip || activatingTrip) return;
     const targetId = tripId || realTrip?.id;
-    if (targetId) {
-      try {
-        await stopTripMidway(targetId);
-      } catch {
-        // Fallback điều hướng về Home
-      }
+    if (!targetId) {
+      setShowStopConfirmModal(false);
+      navigation.navigate('Home');
+      return;
     }
-    navigation.navigate('Home');
+
+    setIsCompletingTrip(true);
+    try {
+      await stopTripMidway(targetId);
+      setShowStopConfirmModal(false);
+      navigation.navigate('Home');
+    } catch (err) {
+      Alert.alert(
+        'Không thể dừng chuyến đi',
+        getTripErrorMessage(err, 'Không thể kết thúc chuyến đi. Vui lòng thử lại.')
+      );
+    } finally {
+      setIsCompletingTrip(false);
+    }
   };
 
   // Xử lý hoàn thành chuyến đi khi về đích
   const handleConfirmCompleteCelebration = async () => {
-    setShowCelebrationModal(false);
+    if (isCompletingTrip || activatingTrip) return;
     const targetId = tripId || realTrip?.id;
-    if (targetId) {
-      try {
-        await completeTrip(targetId);
-      } catch {
-        // Fallback điều hướng về Home
-      }
+    if (!targetId) {
+      setShowCelebrationModal(false);
+      navigation.navigate('Home');
+      return;
     }
-    navigation.navigate('Home');
+
+    setIsCompletingTrip(true);
+    try {
+      await completeTrip(targetId);
+      setShowCelebrationModal(false);
+      navigation.navigate('Home');
+    } catch (err) {
+      Alert.alert(
+        'Không thể hoàn thành chuyến đi',
+        getTripErrorMessage(err, 'Không thể xác nhận hoàn thành chuyến đi. Vui lòng thử lại.')
+      );
+    } finally {
+      setIsCompletingTrip(false);
+    }
   };
 
   const normalCount = trackedMembers.filter((m) => m.status === 'normal').length;
@@ -1711,10 +2360,15 @@ const LiveTrackingScreen = () => {
         type: (idx === 0 ? 'start' : idx === waypoints.length - 1 ? 'end' : 'stop') as 'start' | 'stop' | 'end',
       }));
     }
+    if (fallbackWaypoints.length > 0) {
+      return fallbackWaypoints;
+    }
     return [];
-  }, [graphMainWaypoints, realTrip]);
+  }, [graphMainWaypoints, realTrip, fallbackWaypoints]);
 
   // Vị trí tâm khởi tạo ổn định (không reload lại WebView khi GPS / simulation tick)
+  const hasMapRouteData = routePolylineCoords.length > 0 || mapWaypoints.length > 0 || !!userLocation;
+
   const mapInitialCenter = useMemo<[number, number]>(() => {
     if (routePolylineCoords.length > 0) {
       return routePolylineCoords[0];
@@ -1725,23 +2379,25 @@ const LiveTrackingScreen = () => {
     if (userLocation) {
       return [userLocation.lng, userLocation.lat];
     }
-    return [106.698, 10.772];
+    return [106.66, 16.05];
   }, [
     routePolylineCoords.length > 0 ? `${routePolylineCoords[0][0]},${routePolylineCoords[0][1]}` : '',
     mapWaypoints.length > 0 ? `${mapWaypoints[0].lng},${mapWaypoints[0].lat}` : '',
   ]);
 
   const mapMembers: MapMember[] = useMemo(() => {
-    return trackedMembers.map((m) => ({
-      id: m.id,
-      name: m.name,
-      avatar: m.avatar,
-      lng: m.lngLat[0],
-      lat: m.lngLat[1],
-      role: m.role,
-      status: m.status,
-      hasSOS: m.hasSOS,
-    }));
+    return trackedMembers
+      .filter((m) => Array.isArray(m.lngLat) && (m.lngLat[0] !== 0 || m.lngLat[1] !== 0))
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        avatar: m.avatar,
+        lng: m.lngLat[0],
+        lat: m.lngLat[1],
+        role: m.role,
+        status: m.status,
+        hasSOS: m.hasSOS,
+      }));
   }, [trackedMembers]);
 
   const totalDist = realTrip?.distanceKm || 0;
@@ -1752,7 +2408,10 @@ const LiveTrackingScreen = () => {
 
   // Điểm đến tiếp theo (Trạm dừng kế tiếp hoặc Đích cuối cùng)
   const nextTargetCoord = useMemo(() => {
-    const waypoints: any[] = (realTrip as any)?.waypoints || (realTrip as any)?.route?.waypoints || [];
+    const waypoints: any[] =
+      (realTrip as any)?.waypoints ||
+      (realTrip as any)?.route?.waypoints ||
+      (mapWaypoints.length > 0 ? mapWaypoints : []);
     if (waypoints.length > 1) {
       const myLat = userLocation?.lat || null;
       const myLng = userLocation?.lng || null;
@@ -1797,12 +2456,8 @@ const LiveTrackingScreen = () => {
       };
     }
 
-    if (realTrip?.name && (realTrip.name.includes('→') || realTrip.name.includes('->'))) {
-      const parts = realTrip.name.split(/→|->/);
-      return { lat: 10.870, lng: 106.803, name: parts[1].trim(), isFinal: true, index: 1 };
-    }
-    return { lat: 10.870, lng: 106.803, name: 'Điểm đến', isFinal: true, index: 1 };
-  }, [realTrip, userLocation, checkedInStopIndices]);
+    return null;
+  }, [realTrip, mapWaypoints, userLocation, checkedInStopIndices]);
 
   // Khoảng cách còn lại đến điểm đến tiếp theo
   const remainingDistanceKm = useMemo(() => {
@@ -1819,7 +2474,7 @@ const LiveTrackingScreen = () => {
       }
     }
 
-    if (myLat != null && myLng != null && nextTargetCoord.lat && nextTargetCoord.lng) {
+    if (myLat != null && myLng != null && nextTargetCoord?.lat != null && nextTargetCoord?.lng != null) {
       const distMeters = getDistanceMeters(myLat, myLng, nextTargetCoord.lat, nextTargetCoord.lng);
       if (distMeters < 1000) {
         return `${Math.round(distMeters)} m`;
@@ -1884,7 +2539,7 @@ const LiveTrackingScreen = () => {
 
   return (
     <View style={styles.container}>
-      <StatusBar translucent backgroundColor="transparent" barStyle="dark-content" />
+      <StatusBar barStyle="dark-content" />
 
       {/* ── BẢN ĐỒ GOONG TONE NÂU ĐẬM CAO CẤP ── */}
       <View style={styles.mapContainer}>
@@ -1892,7 +2547,7 @@ const LiveTrackingScreen = () => {
           ref={webViewRef}
           style={styles.webview}
           initialCenter={mapInitialCenter}
-          initialZoom={13}
+          initialZoom={hasMapRouteData ? 13 : 5.5}
           waypoints={mapWaypoints}
           routeCoords={routePolylineCoords}
           secondaryRouteCoords={secondaryRouteCoords}
@@ -1950,20 +2605,32 @@ const LiveTrackingScreen = () => {
               </Text>
             </View>
 
-            {/* Nút Nghỉ Chân (Chỉ Trưởng Đoàn) bay lên thay thế Dừng Trip */}
+            {/* Nút Nghỉ Chân (Chỉ Trưởng Đoàn) — chờ server xác nhận */}
             {isLeader ? (
               <TouchableOpacity
-                style={[styles.stayModeBtnTop, isStayMode && styles.stayModeBtnTopActive]}
+                style={[
+                  styles.stayModeBtnTop,
+                  isStayMode && styles.stayModeBtnTopActive,
+                  isStayModePending && { opacity: 0.7 },
+                ]}
                 onPress={handlePressStayBtn}
+                disabled={isStayModePending}
                 activeOpacity={0.8}
               >
-                <Ionicons
-                  name={isStayMode ? 'play-circle-outline' : 'pause-circle-outline'}
-                  size={15}
-                  color={isStayMode ? '#FFF' : colors.textPrimary}
-                />
+                {isStayModePending ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={isStayMode ? colors.textLight : colors.primary}
+                  />
+                ) : (
+                  <Ionicons
+                    name={isStayMode ? 'play-circle-outline' : 'pause-circle-outline'}
+                    size={15}
+                    color={isStayMode ? colors.textLight : colors.textPrimary}
+                  />
+                )}
                 <Text style={[styles.stayModeBtnTopText, isStayMode && styles.stayModeBtnTopTextActive]}>
-                  {isStayMode ? 'Tiếp tục' : 'Nghỉ chân'}
+                  {isStayModePending ? 'Đang xử lý...' : isStayMode ? 'Tiếp tục' : 'Nghỉ chân'}
                 </Text>
               </TouchableOpacity>
             ) : (
@@ -1971,11 +2638,38 @@ const LiveTrackingScreen = () => {
             )}
           </View>
 
-          {/* Banner trạng thái Bản đồ Offline khi người dùng kích hoạt */}
+          {/* Banner cố định khi bị từ chối quyền GPS */}
+          {gpsPermissionDenied && (
+            <View style={styles.connectionErrorBanner} pointerEvents="box-none">
+              <Ionicons
+                name="alert-circle-outline"
+                size={16}
+                color={colors.error}
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.connectionErrorText} numberOfLines={2}>
+                Chưa cấp quyền vị trí — Vị trí của bạn KHÔNG được chia sẻ với đoàn.
+              </Text>
+              <TouchableOpacity
+                style={styles.retryConnectionBtn}
+                onPress={handleRequestGpsPermission}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.retryConnectionBtnText}>Cấp quyền</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* Banner trạng thái theo dõi GPS cục bộ khi mất kết nối */}
           {isOfflineMapActive && (
             <View style={styles.offlineBanner} pointerEvents="none">
-              <MaterialCommunityIcons name="cloud-off-outline" size={15} color="#FFFFFF" style={{ marginRight: 6 }} />
-              <Text style={styles.offlineBannerText}>Đang dùng Bản đồ Offline (Định vị GPS cục bộ)</Text>
+              <MaterialCommunityIcons
+                name="cloud-off-outline"
+                size={15}
+                color={colors.textLight}
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.offlineBannerText}>Mất kết nối máy chủ · Đang định vị GPS cục bộ</Text>
             </View>
           )}
 
@@ -1990,7 +2684,7 @@ const LiveTrackingScreen = () => {
               />
               <Text style={styles.connectionErrorText} numberOfLines={1}>
                 {wsStatus === 'connecting'
-                  ? 'Đang kết nối tới máy chủ Realtime...'
+                  ? wsError || 'Đang kết nối tới máy chủ Realtime...'
                   : wsError || 'Mất kết nối máy chủ Realtime'}
               </Text>
               <TouchableOpacity
@@ -2010,7 +2704,7 @@ const LiveTrackingScreen = () => {
               onPress={() => setShowSosModal(true)}
               activeOpacity={0.8}
             >
-              <Ionicons name="alert-circle-outline" size={16} color="#FFFFFF" />
+              <Ionicons name="alert-circle-outline" size={16} color={colors.textLight} />
               <Text style={styles.sosText}>SOS</Text>
             </TouchableOpacity>
 
@@ -2023,7 +2717,7 @@ const LiveTrackingScreen = () => {
               <Ionicons
                 name="search-outline"
                 size={20}
-                color={isSearchOpen ? '#FFFFFF' : colors.textPrimary}
+                color={isSearchOpen ? colors.textLight : colors.textPrimary}
               />
             </TouchableOpacity>
           </View>
@@ -2036,7 +2730,7 @@ const LiveTrackingScreen = () => {
                 <TextInput
                   style={styles.searchBarInput}
                   placeholder="Tìm địa điểm trên bản đồ..."
-                  placeholderTextColor="#A0938C"
+                  placeholderTextColor={colors.textMuted}
                   value={searchQuery}
                   onChangeText={handleSearchQueryChange}
                   autoFocus
@@ -2052,7 +2746,7 @@ const LiveTrackingScreen = () => {
                     }}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
-                    <Ionicons name="close-circle" size={18} color="#A0938C" />
+                    <Ionicons name="close-circle" size={18} color={colors.textMuted} />
                   </TouchableOpacity>
                 ) : null}
                 <TouchableOpacity
@@ -2102,28 +2796,111 @@ const LiveTrackingScreen = () => {
             </View>
           )}
 
-          {/* Banner thông báo chế độ nghỉ chân khi được kích hoạt */}
+          {/* Banner thông báo chế độ nghỉ chân khi server đã xác nhận */}
           {isStayMode && (
             <View style={styles.stayModeBanner} pointerEvents="box-none">
               <View style={styles.stayModeBannerInner}>
                 <Ionicons name="pause-circle-outline" size={15} color={colors.primary} />
                 <Text style={styles.stayModeBannerText}>Đoàn đang tạm dừng nghỉ ngơi</Text>
-                {!isLeader && (
-                  <TouchableOpacity
-                    style={styles.stayPrivacyToggle}
-                    onPress={handleToggleStayPublic}
-                  >
+                <TouchableOpacity
+                  style={[
+                    styles.stayPrivacyToggle,
+                    (wsStatus !== 'connected' || isUpdatingStayPublic) && { opacity: 0.5 },
+                  ]}
+                  onPress={handleToggleStayPublic}
+                  disabled={!isStayMode || wsStatus !== 'connected' || isUpdatingStayPublic}
+                >
+                  {isUpdatingStayPublic ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                  ) : (
                     <Ionicons
                       name={isStayPublic ? 'eye-outline' : 'eye-off-outline'}
                       size={14}
                       color={colors.primary}
                     />
-                    <Text style={styles.stayPrivacyToggleText}>
-                      {isStayPublic ? 'Công khai' : 'Ẩn vị trí'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
+                  )}
+                  <Text style={styles.stayPrivacyToggleText}>
+                    {isUpdatingStayPublic ? 'Đang xử lý...' : isStayPublic ? 'Công khai' : 'Ẩn vị trí'}
+                  </Text>
+                </TouchableOpacity>
               </View>
+            </View>
+          )}
+
+          {/* Đếm ngược thời gian miễn nhiễm lệch tuyến từ `tracking.life` */}
+          {immuneRemainingSec > 0 && (
+            <View style={styles.stayModeBanner} pointerEvents="none">
+              <View style={styles.stayModeBannerInner}>
+                <Ionicons name="shield-checkmark-outline" size={15} color={colors.primary} />
+                <Text style={styles.stayModeBannerText}>
+                  Miễn nhiễm lệch tuyến: {immuneRemainingSec}s
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* Banner dẫn đường quay lại tuyến từ Backend `tracking.redirect` */}
+          {redirectState && redirectState.status === 'pending' && (
+            <View style={styles.searchedRouteBtnRow} pointerEvents="none">
+              <View style={styles.searchedRouteBtn}>
+                <ActivityIndicator
+                  size="small"
+                  color="#FFD54F"
+                  style={{ marginRight: 8, flexShrink: 0 }}
+                />
+                <View style={{ flex: 1, justifyContent: 'center' }}>
+                  <Text style={styles.searchedRouteBtnText} numberOfLines={1}>
+                    Đang tính đường quay lại tuyến...
+                  </Text>
+                  {redirectState.targetName ? (
+                    <Text style={styles.searchedRouteSubText} numberOfLines={1}>
+                      Hướng về: {redirectState.targetName}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+          )}
+
+          {redirectState && redirectState.status === 'ready' && (
+            <View style={styles.searchedRouteBtnRow} pointerEvents="none">
+              <View style={[styles.searchedRouteBtn, styles.searchedRouteBtnActive]}>
+                <Ionicons
+                  name="navigate-outline"
+                  size={16}
+                  color="#FFD54F"
+                  style={{ marginRight: 8, flexShrink: 0 }}
+                />
+                <View style={{ flex: 1, justifyContent: 'center' }}>
+                  <Text style={styles.searchedRouteBtnText} numberOfLines={1} ellipsizeMode="tail">
+                    Quay lại tuyến: {redirectState.targetName || 'Trạm tiếp theo'}
+                  </Text>
+                  <Text style={styles.searchedRouteSubText} numberOfLines={1}>
+                    {formatDistanceMeters(redirectState.distanceM ?? 0)} · {formatDurationSeconds(redirectState.durationS ?? 0)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          )}
+
+          {redirectState && redirectState.status === 'failed' && (
+            <View style={styles.connectionErrorBanner} pointerEvents="box-none">
+              <Ionicons
+                name="alert-circle-outline"
+                size={16}
+                color={colors.error}
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.connectionErrorText} numberOfLines={2}>
+                {redirectState.errorMessage}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setRedirectState(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{ marginLeft: 8 }}
+              >
+                <Ionicons name="close-circle" size={18} color={colors.error} />
+              </TouchableOpacity>
             </View>
           )}
 
@@ -2183,8 +2960,8 @@ const LiveTrackingScreen = () => {
             </View>
           )}
 
-          {/* Pill Điểm đến tiếp theo (ẩn khi mở bảng tìm kiếm để tránh đè giao diện) */}
-          {!isSearchOpen && (
+          {/* Pill Điểm đến tiếp theo (ẩn khi mở bảng tìm kiếm hoặc khi chưa có lộ trình) */}
+          {!isSearchOpen && nextTargetCoord ? (
             <View style={styles.nextStopPill} pointerEvents="none">
               <View style={styles.nextStopIconWrap}>
                 <Ionicons name="location-outline" size={15} color={colors.primary} />
@@ -2203,7 +2980,45 @@ const LiveTrackingScreen = () => {
                 </View>
               ) : null}
             </View>
-          )}
+          ) : !isSearchOpen &&
+            graphFetchStatus !== 'loading' &&
+            routePolylineCoords.length === 0 &&
+            mapWaypoints.length === 0 &&
+            liveBranches.length === 0 ? (
+            <View style={styles.emptyRouteOverlayCard}>
+              <View style={styles.emptyRouteOverlayHeader}>
+                <Ionicons name="map-outline" size={16} color={colors.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.emptyRouteOverlayTitle}>Chưa có lộ trình</Text>
+              </View>
+              <Text style={styles.emptyRouteOverlaySub}>
+                Chuyến đi chưa có dữ liệu lộ trình hoặc điểm dừng trên máy chủ.
+              </Text>
+              <View style={styles.emptyRouteOverlayActions}>
+                <TouchableOpacity
+                  style={styles.emptyRouteReloadBtn}
+                  onPress={() => setTripRetryCount((c) => c + 1)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="refresh" size={13} color={colors.primary} style={{ marginRight: 4 }} />
+                  <Text style={styles.emptyRouteReloadBtnText}>Tải lại</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.emptyRoutePickBtn}
+                  onPress={() => {
+                    if (isLeader && realTrip?.status === 'PLANNING') {
+                      (navigation as any).navigate('CreateRoute', { initialTripName: realTrip.name });
+                    } else {
+                      setIsSearchOpen(true);
+                    }
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="location-outline" size={13} color={colors.textLight} style={{ marginRight: 4 }} />
+                  <Text style={styles.emptyRoutePickBtnText}>Chọn điểm trên bản đồ</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
         </SafeAreaView>
       </View>
 
@@ -2239,7 +3054,7 @@ const LiveTrackingScreen = () => {
               onPress={handlePressStopTrip}
               activeOpacity={0.85}
             >
-              <Ionicons name="stop-circle" size={17} color="#FFF" />
+              <Ionicons name="stop-circle" size={17} color={colors.textLight} />
               <Text style={styles.stopTripFloatingText}>Dừng trip</Text>
             </TouchableOpacity>
           </View>
@@ -2296,7 +3111,7 @@ const LiveTrackingScreen = () => {
               ]}
               numberOfLines={1}
             >
-              {alertCount === 0 ? `Mạng: ${myLives}/3` : `${alertCount} cảnh báo`}
+              {alertCount === 0 ? `Cảnh báo còn: ${myLives}` : `${alertCount} cảnh báo`}
             </Text>
           </View>
         </View>
@@ -2315,7 +3130,7 @@ const LiveTrackingScreen = () => {
               numberOfLines={1}
               ellipsizeMode="tail"
             >
-              Đích đến: {destinationCoord.name} ({totalDist} km)
+              Đích đến: {destinationCoord?.name || 'Chưa có lộ trình'}{totalDist > 0 ? ` (${totalDist} km)` : ''}
             </Text>
           </View>
         </View>
@@ -2323,7 +3138,7 @@ const LiveTrackingScreen = () => {
         {/* Member Scroll List */}
         <ScrollView style={styles.memberList} showsVerticalScrollIndicator={false} bounces={false}>
           {trackedMembers.map((m) => {
-            const isSelf = m.id === currentUserId || m.id === 'u1';
+            const isSelf = isSameUserId(m.id, currentUserId);
             return (
               <MemberRow
                 key={m.id}
@@ -2362,32 +3177,42 @@ const LiveTrackingScreen = () => {
             <Text style={[styles.arriveBtnText, { color: colors.primary }]}>Chat đoàn</Text>
           </TouchableOpacity>
           <TouchableOpacity style={[styles.arriveBtn, { flex: 0.58 }]} onPress={handlePressCheckIn}>
-            <Feather name="check-circle" size={17} color="#FFFFFF" />
+            <Feather name="check-circle" size={17} color={colors.textLight} />
             <Text style={styles.arriveBtnText}>Check-in trạm dừng</Text>
           </TouchableOpacity>
         </View>
       </Animated.View>
 
-      {/* ── MODAL CẢNH BÁO LỆCH LỘ TRÌNH (MOCK FE GIÂY THỨ 10) ── */}
-      <Modal visible={showOffRouteModal} transparent animationType="fade">
+      {/* ── MODAL CẢNH BÁO LỆCH LỘ TRÌNH ── */}
+      <Modal
+        visible={showOffRouteModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowOffRouteModal(false)}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconWrap, { backgroundColor: '#FDF3E7' }]}>
-              <Ionicons name="navigate-circle-outline" size={38} color="#CD8554" />
+            <View style={[styles.customModalIconWrap, { backgroundColor: colors.surface }]}>
+              <Ionicons name="navigate-circle-outline" size={38} color={colors.primary} />
             </View>
             <Text style={styles.customModalTitle}>Phát hiện lệch lộ trình</Text>
             <Text style={styles.customModalMessage}>
               {myDeviationMeters > 0
-                ? `Hệ thống ghi nhận bạn đang di chuyển lệch khỏi tuyến đường chính khoảng ${myDeviationMeters}m (Còn ${myLives}/3 lượt cảnh báo). Bạn có muốn nhận chỉ dẫn quay trở lại lộ trình chính không?`
+                ? `Hệ thống ghi nhận bạn đang di chuyển lệch khỏi tuyến đường chính khoảng ${myDeviationMeters}m (còn ${myLives} lượt cảnh báo). Bạn có muốn nhận chỉ dẫn quay trở lại lộ trình chính không?`
                 : 'Hệ thống ghi nhận bạn đang di chuyển lệch khỏi tuyến đường chính của đoàn. Bạn có muốn nhận chỉ dẫn quay trở lại lộ trình chính không?'}
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
-                style={[styles.customModalPrimaryBtn, { backgroundColor: '#CD8554' }]}
+                style={[styles.customModalPrimaryBtn, { backgroundColor: colors.primary }]}
                 onPress={handleRerouteBackToMain}
                 activeOpacity={0.85}
               >
-                <Ionicons name="compass-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                <Ionicons
+                  name="compass-outline"
+                  size={18}
+                  color={colors.textLight}
+                  style={{ marginRight: 6 }}
+                />
                 <Text style={styles.customModalPrimaryBtnText}>Dẫn đường về tuyến gốc</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -2402,55 +3227,56 @@ const LiveTrackingScreen = () => {
         </View>
       </Modal>
 
-      {/* ── MODAL CẢNH BÁO SẮP VÀO VÙNG MẤT SÓNG (GIÂY 20-21 HOẶC TÍN HIỆU YẾU) ── */}
-      <Modal visible={showWeakSignalModal} transparent animationType="fade">
+      {/* ── MODAL CẢNH BÁO TÍN HIỆU MẠNG YẾU ── */}
+      <Modal
+        visible={showWeakSignalModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowWeakSignalModal(false)}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
             <View style={[styles.customModalIconWrap, { backgroundColor: '#FEF3C7' }]}>
               <MaterialCommunityIcons name="signal-cellular-1" size={38} color="#D97706" />
             </View>
-            <Text style={styles.customModalTitle}>Sắp vào vùng mất sóng</Text>
+            <Text style={styles.customModalTitle}>Tín hiệu mạng yếu</Text>
             <Text style={styles.customModalMessage}>
-              Tín hiệu mạng đang giảm dần và sắp mất kết nối hoàn toàn. Bạn có muốn dừng lại để tải trước bản đồ offline cho đoạn đường tiếp theo không?
+              Tín hiệu mạng đang yếu hoặc không ổn định. Lộ trình hiện tại và định vị GPS cục bộ trên thiết bị vẫn được giữ để bạn tiếp tục theo dõi.
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
                 style={[styles.customModalPrimaryBtn, { backgroundColor: '#D97706' }]}
-                onPress={handleDownloadOfflineMap}
-                disabled={isDownloadingOfflineMap}
+                onPress={() => setShowWeakSignalModal(false)}
                 activeOpacity={0.85}
               >
-                {isDownloadingOfflineMap ? (
-                  <ActivityIndicator color="#FFFFFF" size="small" />
-                ) : (
-                  <>
-                    <Ionicons name="cloud-download-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.customModalPrimaryBtnText}>Tải bản đồ offline</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.customModalSecondaryBtn}
-                onPress={() => setShowWeakSignalModal(false)}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.customModalSecondaryBtnText}>Để sau / Tiếp tục đi</Text>
+                <Ionicons
+                  name="navigate-outline"
+                  size={18}
+                  color={colors.textLight}
+                  style={{ marginRight: 6 }}
+                />
+                <Text style={styles.customModalPrimaryBtnText}>Tiếp tục theo dõi GPS</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* ── MODAL MẤT KẾT NỐI MÁY CHỦ (GIÂY THỨ 25 HOẶC MẤT SÓNG / DISCONNECT) ── */}
-      <Modal visible={showDisconnectedModal} transparent animationType="fade">
+      {/* ── MODAL MẤT KẾT NỐI MÁY CHỦ ── */}
+      <Modal
+        visible={showDisconnectedModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowDisconnectedModal(false)}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconWrap, { backgroundColor: '#FEE2E2' }]}>
-              <MaterialCommunityIcons name="cloud-off-outline" size={38} color="#E53935" />
+            <View style={[styles.customModalIconWrap, { backgroundColor: colors.dangerBg }]}>
+              <MaterialCommunityIcons name="cloud-off-outline" size={38} color={colors.danger} />
             </View>
             <Text style={styles.customModalTitle}>Đã mất kết nối máy chủ</Text>
             <Text style={styles.customModalMessage}>
-              Hệ thống không thể kết nối tới máy chủ (do mất sóng, thiết bị ngoại tuyến hoặc gián đoạn mạng). Bạn có muốn kích hoạt chế độ bản đồ offline để tiếp tục điều hướng không?
+              Hệ thống không thể kết nối tới máy chủ (do mất sóng, thiết bị ngoại tuyến hoặc gián đoạn mạng). Bạn có muốn chuyển sang theo dõi bằng GPS cục bộ trên thiết bị không?
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
@@ -2458,18 +3284,25 @@ const LiveTrackingScreen = () => {
                 onPress={handleActivateOfflineMap}
                 activeOpacity={0.85}
               >
-                <Ionicons name="map-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                <Text style={styles.customModalPrimaryBtnText}>Dùng bản đồ offline</Text>
+                <Ionicons
+                  name="navigate-outline"
+                  size={18}
+                  color={colors.textLight}
+                  style={{ marginRight: 6 }}
+                />
+                <Text style={styles.customModalPrimaryBtnText}>Tiếp tục với GPS cục bộ</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.customModalSecondaryBtn}
-                onPress={() => {
-                  setShowDisconnectedModal(false);
-                  setReconnectTrigger((prev) => prev + 1);
-                }}
+                onPress={handleRetryWs}
                 activeOpacity={0.7}
               >
-                <Ionicons name="refresh-outline" size={16} color={colors.textPrimary} style={{ marginRight: 6 }} />
+                <Ionicons
+                  name="refresh-outline"
+                  size={16}
+                  color={colors.textPrimary}
+                  style={{ marginRight: 6 }}
+                />
                 <Text style={styles.customModalSecondaryBtnText}>Thử kết nối lại</Text>
               </TouchableOpacity>
             </View>
@@ -2477,16 +3310,24 @@ const LiveTrackingScreen = () => {
         </View>
       </Modal>
 
-      {/* ── MODAL CHÚC MỪNG HOÀN THÀNH KHI TỚI ĐÍCH (<200M) ── */}
-      <Modal visible={showCelebrationModal} transparent animationType="fade">
+      {/* ── MODAL CHÚC MỪNG HOÀN THÀNH CHUYẾN ĐI (BACKEND XÁC NHẬN COMPLETED) ── */}
+      <Modal
+        visible={showCelebrationModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isCompletingTrip) setShowCelebrationModal(false);
+        }}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.celebrationModalBox}>
             <View style={styles.celebrationIconWrap}>
               <Ionicons name="flag-outline" size={42} color={colors.primary} />
             </View>
-            <Text style={styles.celebrationTitle}>Đã đến điểm kết thúc</Text>
+            <Text style={styles.celebrationTitle}>Đã hoàn thành hành trình</Text>
             <Text style={styles.celebrationSub}>
-              Tất cả thành viên trong đoàn đã tới gần điểm đến an toàn ({destinationCoord.name}) với khoảng cách dưới 200m.
+              Hệ thống xác nhận bạn đã tới điểm kết thúc
+              {destinationCoord?.name ? ` (${destinationCoord.name})` : ''} an toàn.
             </Text>
             <View style={styles.celebrationCard}>
               <Text style={styles.celebrationCardText}>
@@ -2494,20 +3335,32 @@ const LiveTrackingScreen = () => {
               </Text>
             </View>
             <TouchableOpacity
-              style={styles.celebrationBtn}
+              style={[styles.celebrationBtn, (isCompletingTrip || activatingTrip) && { opacity: 0.7 }]}
               onPress={handleConfirmCompleteCelebration}
+              disabled={isCompletingTrip || activatingTrip}
             >
-              <Text style={styles.celebrationBtnText}>Về trang chủ</Text>
+              {isCompletingTrip ? (
+                <ActivityIndicator size="small" color={colors.textLight} />
+              ) : (
+                <Text style={styles.celebrationBtnText}>Về trang chủ</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
       {/* ── MODAL XÁC NHẬN DỪNG CHUYẾN ĐI GIỮA CHỪNG (CHỈ TRƯỞNG ĐOÀN) ── */}
-      <Modal visible={showStopConfirmModal} transparent animationType="fade">
+      <Modal
+        visible={showStopConfirmModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isCompletingTrip) setShowStopConfirmModal(false);
+        }}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconWrap, { backgroundColor: '#FDECEA' }]}>
+            <View style={[styles.customModalIconWrap, { backgroundColor: colors.dangerBg }]}>
               <Ionicons name="stop-circle-outline" size={38} color="#C62828" />
             </View>
             <Text style={styles.customModalTitle}>Dừng chuyến đi</Text>
@@ -2516,14 +3369,24 @@ const LiveTrackingScreen = () => {
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
-                style={[styles.customModalPrimaryBtn, { backgroundColor: '#C62828' }]}
+                style={[
+                  styles.customModalPrimaryBtn,
+                  { backgroundColor: '#C62828' },
+                  (isCompletingTrip || activatingTrip) && { opacity: 0.7 },
+                ]}
                 onPress={handleConfirmStopTrip}
+                disabled={isCompletingTrip || activatingTrip}
               >
-                <Text style={styles.customModalPrimaryBtnText}>Xác nhận dừng chuyến</Text>
+                {isCompletingTrip ? (
+                  <ActivityIndicator size="small" color={colors.textLight} />
+                ) : (
+                  <Text style={styles.customModalPrimaryBtnText}>Xác nhận dừng chuyến</Text>
+                )}
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.customModalSecondaryBtn}
+                style={[styles.customModalSecondaryBtn, isCompletingTrip && { opacity: 0.5 }]}
                 onPress={() => setShowStopConfirmModal(false)}
+                disabled={isCompletingTrip}
               >
                 <Text style={styles.customModalSecondaryBtnText}>Tiếp tục hành trình</Text>
               </TouchableOpacity>
@@ -2533,10 +3396,15 @@ const LiveTrackingScreen = () => {
       </Modal>
 
       {/* ── MODAL THÔNG BÁO CHẾ ĐỘ NGHỈ CHÂN (TỐI ƯU PIN & TẠM DỪNG CẢNH BÁO) ── */}
-      <Modal visible={showStayConfirmModal} transparent animationType="fade">
+      <Modal
+        visible={showStayConfirmModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowStayConfirmModal(false)}
+      >
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconWrap, { backgroundColor: '#FDF3E7' }]}>
+            <View style={[styles.customModalIconWrap, { backgroundColor: colors.surface }]}>
               <Ionicons name="pause-circle-outline" size={38} color={colors.primary} />
             </View>
             <Text style={styles.customModalTitle}>Chế độ nghỉ chân</Text>
@@ -2564,7 +3432,7 @@ const LiveTrackingScreen = () => {
         </View>
       </Modal>
 
-      {/* ── MODAL CHECK-IN TRẠM DỪNG (CHỈ TRƯỞNG ĐOÀN ĐƯỢC CHECK-IN) ── */}
+      {/* ── MODAL CHECK-IN TRẠM DỪNG (ĐÁNH DẤU TRÊN THIẾT BỊ) ── */}
       <Modal visible={showCheckIn} transparent animationType="fade" onRequestClose={() => setShowCheckIn(false)}>
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
@@ -2573,22 +3441,26 @@ const LiveTrackingScreen = () => {
             </View>
             <Text style={styles.customModalTitle}>Xác nhận đến trạm dừng</Text>
             <Text style={[styles.customModalTitle, { fontSize: 15, color: colors.primary, marginTop: -4, marginBottom: 8 }]}>
-              {nextTargetCoord.name}
+              {nextTargetCoord?.name || 'Trạm dừng'}
             </Text>
             <Text style={styles.customModalMessage}>
-              Xác nhận cả đoàn đã có mặt an toàn tại trạm dừng này. Tiến độ chuyến đi sẽ được tự động ghi nhận cho tất cả thành viên.
+              Đánh dấu đã đi qua trạm dừng này trên thiết bị để chuyển hướng dẫn sang chặng tiếp theo.
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
                 style={[styles.customModalPrimaryBtn, { backgroundColor: '#2E7D32' }]}
                 onPress={() => {
                   setShowCheckIn(false);
+                  if (!nextTargetCoord) return;
                   setCheckedInStopIndices((prev) => new Set([...prev, nextTargetCoord.index]));
                   if (nextTargetCoord.isFinal) {
                     setHasCompleted(true);
                     setShowCelebrationModal(true);
                   } else {
-                    Alert.alert('Thành công', `Đã check-in thành công tại ${nextTargetCoord.name}! Chuyển sang chặng kế tiếp.`);
+                    Alert.alert(
+                      'Đã đánh dấu trạm dừng trên thiết bị',
+                      `Đã đánh dấu đi qua ${nextTargetCoord.name} trên thiết bị để chuyển sang chặng kế tiếp.`
+                    );
                   }
                 }}
               >
@@ -2605,19 +3477,61 @@ const LiveTrackingScreen = () => {
         </View>
       </Modal>
 
-      {/* ── MODAL SOS KHẨN CẤP (MOCK FE) ── */}
+      {/* ── MODAL GỌI & CHIA SẺ VỊ TRÍ KHẨN CẤP (SOS) ── */}
       <Modal visible={showSosModal} transparent animationType="fade" onRequestClose={() => setShowSosModal(false)}>
         <View style={styles.customModalOverlay}>
           <View style={styles.customModalBox}>
-            <View style={[styles.customModalIconWrap, { backgroundColor: '#FFEBEE' }]}>
-              <Ionicons name="warning-outline" size={38} color="#D32F2F" />
+            <View style={[styles.customModalIconWrap, { backgroundColor: colors.dangerBg }]}>
+              <Ionicons name="warning-outline" size={38} color={colors.danger} />
             </View>
-            <Text style={[styles.customModalTitle, { color: '#D32F2F' }]}>Yêu cầu khẩn cấp (SOS)</Text>
+            <Text style={[styles.customModalTitle, { color: colors.danger }]}>
+              Gọi & Chia sẻ vị trí khẩn cấp
+            </Text>
             <Text style={styles.customModalMessage}>
-              Hệ thống sẽ phát tín hiệu khẩn cấp đến các thành viên trong đoàn và ghim biểu tượng SOS lên avatar của bạn.
+              Gọi trực tiếp số khẩn cấp hoặc chia sẻ tọa độ GPS hiện tại của bạn qua ứng dụng nhắn tin/điện thoại.
             </Text>
 
-            {/* Dropdown / Lựa chọn Loại sự cố */}
+            {/* Gọi nhanh số khẩn cấp */}
+            <Text style={styles.sosSectionLabel}>Gọi số khẩn cấp</Text>
+            <View style={styles.sosOptionRow}>
+              {EMERGENCY_NUMBERS.map((item) => (
+                <TouchableOpacity
+                  key={item.number}
+                  style={styles.sosDialChip}
+                  onPress={() => handleDialEmergency(item.number)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="call-outline" size={14} color={colors.danger} />
+                  <Text style={styles.sosDialChipText}>{item.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Gọi số người thân / liên hệ khẩn cấp */}
+            <View style={styles.sosPhoneRow}>
+              <TextInput
+                style={styles.sosPhoneInput}
+                placeholder="Số điện thoại người thân / Trưởng đoàn..."
+                placeholderTextColor={colors.textMuted}
+                value={emergencyPhone}
+                onChangeText={setEmergencyPhone}
+                keyboardType="phone-pad"
+              />
+              <TouchableOpacity
+                style={[
+                  styles.sosPhoneCallBtn,
+                  !emergencyPhone.trim() && { opacity: 0.5 },
+                ]}
+                disabled={!emergencyPhone.trim()}
+                onPress={() => handleDialEmergency(emergencyPhone)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="call-outline" size={15} color={colors.textLight} />
+                <Text style={styles.sosPhoneCallBtnText}>Gọi</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Lựa chọn loại sự cố để đính kèm khi chia sẻ vị trí */}
             <Text style={styles.sosSectionLabel}>Sự cố gặp phải</Text>
             <View style={styles.sosOptionRow}>
               {['Hỏng xe', 'Tai nạn', 'Mất sóng', 'Vấn đề sức khoẻ', 'Khác'].map((reason) => (
@@ -2633,35 +3547,43 @@ const LiveTrackingScreen = () => {
               ))}
             </View>
 
-            {/* Ô nhập Lời nhắn */}
-            <Text style={styles.sosSectionLabel}>Lời nhắn cho đoàn</Text>
+            {/* Ghi chú đi kèm khi chia sẻ tọa độ */}
+            <Text style={styles.sosSectionLabel}>Ghi chú đính kèm</Text>
             <TextInput
               style={styles.sosTextInput}
-              placeholder="VD: Xe bị thủng lốp, cần hỗ trợ mượn bơm và miếng vá..."
-              placeholderTextColor="#A0938C"
+              placeholder="VD: Xe bị thủng lốp, cần hỗ trợ tại vị trí này..."
+              placeholderTextColor={colors.textMuted}
               value={sosNote}
               onChangeText={setSosNote}
               multiline
-              numberOfLines={3}
+              numberOfLines={2}
             />
 
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
-                style={[styles.customModalPrimaryBtn, { backgroundColor: '#D32F2F' }]}
-                disabled={isSosSending}
-                onPress={handleSendSos}
+                style={[styles.customModalPrimaryBtn, { backgroundColor: colors.danger }]}
+                disabled={isSosSharing}
+                onPress={handleShareEmergencyLocation}
               >
-                {isSosSending ? (
-                  <ActivityIndicator size="small" color="#FFF" />
+                {isSosSharing ? (
+                  <ActivityIndicator size="small" color={colors.textLight} />
                 ) : (
-                  <Text style={styles.customModalPrimaryBtnText}>Phát tín hiệu SOS</Text>
+                  <>
+                    <Ionicons
+                      name="share-social-outline"
+                      size={17}
+                      color={colors.textLight}
+                      style={{ marginRight: 6 }}
+                    />
+                    <Text style={styles.customModalPrimaryBtnText}>Chia sẻ vị trí khẩn cấp</Text>
+                  </>
                 )}
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.customModalSecondaryBtn}
                 onPress={() => setShowSosModal(false)}
               >
-                <Text style={styles.customModalSecondaryBtnText}>Huỷ bỏ</Text>
+                <Text style={styles.customModalSecondaryBtnText}>Đóng</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2718,7 +3640,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
@@ -2730,7 +3652,7 @@ const styles = StyleSheet.create({
   liveStatusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 20,
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -2780,13 +3702,13 @@ const styles = StyleSheet.create({
   },
   offlineBannerText: {
     fontSize: 12,
-    color: '#FFFFFF',
+    color: colors.textLight,
     fontWeight: '700',
   },
   connectionErrorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFEBEE',
+    backgroundColor: colors.dangerBg,
     borderWidth: 1,
     borderColor: '#FFCDD2',
     marginHorizontal: 16,
@@ -2803,18 +3725,18 @@ const styles = StyleSheet.create({
   connectionErrorText: {
     flex: 1,
     fontSize: 12,
-    color: '#D32F2F',
+    color: colors.danger,
     fontWeight: '600',
   },
   retryConnectionBtn: {
-    backgroundColor: '#D32F2F',
+    backgroundColor: colors.danger,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 6,
     marginLeft: 8,
   },
   retryConnectionBtnText: {
-    color: '#FFF',
+    color: colors.textLight,
     fontSize: 11,
     fontWeight: '700',
   },
@@ -2850,7 +3772,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 10,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -2868,12 +3790,12 @@ const styles = StyleSheet.create({
   errorScreenRetryText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#FFFFFF',
+    color: colors.textLight,
   },
   stayModeBtnTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 18,
@@ -2896,7 +3818,7 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   stayModeBtnTopTextActive: {
-    color: '#FFF',
+    color: colors.textLight,
   },
   subHeaderRow: {
     flexDirection: 'row',
@@ -2920,7 +3842,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   sosText: {
-    color: '#FFFFFF',
+    color: colors.textLight,
     fontWeight: '800',
     fontSize: 13,
   },
@@ -2931,7 +3853,7 @@ const styles = StyleSheet.create({
   stayModeBannerInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 20,
@@ -2968,7 +3890,7 @@ const styles = StyleSheet.create({
   searchFloatingPanel: {
     marginHorizontal: 16,
     marginTop: 8,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 16,
     padding: 8,
     shadowColor: '#000',
@@ -3015,7 +3937,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 8,
     borderBottomWidth: 0.5,
-    borderBottomColor: '#F0EAE4',
+    borderBottomColor: colors.borderLight,
   },
   searchPredTitle: {
     fontSize: 13.5,
@@ -3036,7 +3958,7 @@ const styles = StyleSheet.create({
   searchedRouteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#3E2723', // Nâu espresso đậm làm nổi bật viền vàng
+    backgroundColor: colors.textPrimary, // Nâu espresso đậm làm nổi bật viền vàng
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 20,
@@ -3056,7 +3978,7 @@ const styles = StyleSheet.create({
   searchedRouteBtnText: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#FFFFFF',
+    color: colors.textLight,
   },
   searchedRouteSubText: {
     fontSize: 11,
@@ -3109,7 +4031,7 @@ const styles = StyleSheet.create({
   },
   nextStopName: {
     fontSize: 12,
-    color: '#FFFFFF',
+    color: colors.textLight,
     fontWeight: '700',
   },
   nextStopDistBadge: {
@@ -3166,19 +4088,19 @@ const styles = StyleSheet.create({
   stopTripFloatingText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#FFFFFF',
+    color: colors.textLight,
     letterSpacing: 0.3,
   },
   recenterGpsBtn: {
     width: 46,
     height: 46,
     borderRadius: 23,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
-    borderColor: '#E8D0BC',
-    shadowColor: '#5D3A29',
+    borderColor: colors.border,
+    shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.18,
     shadowRadius: 5,
@@ -3205,7 +4127,7 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     height: SHEET_EXPANDED_HEIGHT,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
     paddingTop: 10,
@@ -3298,7 +4220,7 @@ const styles = StyleSheet.create({
   memberRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     padding: 10,
     borderRadius: 14,
     marginBottom: 8,
@@ -3318,7 +4240,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -3,
     right: -3,
-    backgroundColor: '#FFF',
+    backgroundColor: colors.card,
     borderRadius: 8,
     padding: 1,
   },
@@ -3386,7 +4308,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   arriveBtnText: {
-    color: '#FFFFFF',
+    color: colors.textLight,
     fontSize: 15,
     fontWeight: '700',
   },
@@ -3401,7 +4323,7 @@ const styles = StyleSheet.create({
   },
   customModalBox: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 22,
     padding: 22,
     alignItems: 'center',
@@ -3443,7 +4365,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   customModalPrimaryBtnText: {
-    color: '#FFF',
+    color: colors.textLight,
     fontSize: 14.5,
     fontWeight: '700',
   },
@@ -3469,7 +4391,7 @@ const styles = StyleSheet.create({
   // Celebration Modal
   celebrationModalBox: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
     borderRadius: 24,
     padding: 24,
     alignItems: 'center',
@@ -3529,7 +4451,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   celebrationBtnText: {
-    color: '#FFF',
+    color: colors.textLight,
     fontSize: 15,
     fontWeight: '700',
   },
@@ -3554,34 +4476,146 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#E0D5CC',
-    backgroundColor: '#FAF7F5',
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
   },
   sosOptionChipActive: {
-    backgroundColor: '#FFEBEE',
-    borderColor: '#D32F2F',
+    backgroundColor: colors.dangerBg,
+    borderColor: colors.danger,
   },
   sosOptionChipText: {
     fontSize: 12.5,
     fontWeight: '600',
-    color: '#5D3A29',
+    color: colors.heading,
   },
   sosOptionChipTextActive: {
-    color: '#D32F2F',
+    color: colors.danger,
     fontWeight: '700',
   },
   sosTextInput: {
     width: '100%',
-    minHeight: 70,
+    minHeight: 62,
     borderWidth: 1,
-    borderColor: '#E0D5CC',
+    borderColor: colors.border,
     borderRadius: 12,
     padding: 10,
     fontSize: 13,
-    color: '#3E2723',
-    backgroundColor: '#FAF7F5',
+    color: colors.textPrimary,
+    backgroundColor: colors.surface,
     textAlignVertical: 'top',
     marginBottom: 16,
+  },
+  sosDialChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#FFCDD2',
+    backgroundColor: colors.dangerBg,
+  },
+  sosDialChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+  sosPhoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
+    gap: 8,
+    marginBottom: 14,
+  },
+  sosPhoneInput: {
+    flex: 1,
+    height: 40,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    fontSize: 13,
+    color: colors.textPrimary,
+    backgroundColor: colors.surface,
+  },
+  sosPhoneCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: colors.danger,
+  },
+  sosPhoneCallBtnText: {
+    color: colors.textLight,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  emptyRouteOverlayCard: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  emptyRouteOverlayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  emptyRouteOverlayTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.heading,
+  },
+  emptyRouteOverlaySub: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 4,
+    lineHeight: 17,
+  },
+  emptyRouteOverlayActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  emptyRouteReloadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  emptyRouteReloadBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  emptyRoutePickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  emptyRoutePickBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textLight,
   },
 });
 

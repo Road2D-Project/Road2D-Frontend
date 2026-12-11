@@ -37,10 +37,12 @@ export interface FriendSearchResponse {
   users: FriendSearchHit[];
 }
 
+export type FriendStatus = 'pending' | 'accepted' | 'rejected';
+
 export interface FriendRequestItem {
   userId: string;
   username: string;
-  status: 'pending' | 'active' | 'rejected';
+  status: FriendStatus;
   avatar?: string;
 }
 
@@ -184,7 +186,7 @@ const friendService = {
   ): Promise<FriendRequestItem> => {
     if (USE_MOCK) {
       await delay(500);
-      return { userId: requesterUserId, username: 'mock.user', status: action === 'accept' ? 'active' : 'rejected' };
+      return { userId: requesterUserId, username: 'mock.user', status: action === 'accept' ? 'accepted' : 'rejected' };
     }
     const res = await apiClient.post<FriendRequestItem>(
       `/friends/requests/${requesterUserId}/respond`,

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -17,20 +17,7 @@ import type { TripHistoryScreenNavigationProp, RootStackParamList } from '../../
 import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { useTripStore } from '../../store/useTripStore';
 import { runtimeHiddenTripIds, runtimeArchivedTripIds } from '../../services/storage/runtimeCache';
-
-const C = {
-  primary: '#CD8554',
-  primaryDark: '#A85A32',
-  heading: '#5D3A29',
-  text: '#3E2723',
-  sub: '#6D4C41',
-  bg: '#FDFBF7',
-  card: '#FFFFFF',
-  border: '#E8D0BC',
-  borderLight: '#F0E6DE',
-  success: '#4CAF50',
-  warning: '#FF9800',
-};
+import { colors } from '../../theme/colors';
 
 function formatTripDate(isoString?: string): string {
   if (!isoString) return 'Chưa định ngày';
@@ -58,6 +45,7 @@ const TripHistoryScreen = () => {
   const loading = useTripStore((s) => s.loading);
 
   const [activeTab, setActiveTab] = useState<HistoryTab>(route.params?.initialTab || 'completed');
+  const lastInitialTabRef = useRef<HistoryTab | undefined>(route.params?.initialTab);
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -85,8 +73,10 @@ const TripHistoryScreen = () => {
   useFocusEffect(
     useCallback(() => {
       fetchTrips();
-      if (route.params?.initialTab) {
-        setActiveTab(route.params.initialTab);
+      const paramTab = route.params?.initialTab;
+      if (paramTab && paramTab !== lastInitialTabRef.current) {
+        lastInitialTabRef.current = paramTab;
+        setActiveTab(paramTab);
       }
     }, [fetchTrips, route.params?.initialTab])
   );
@@ -127,7 +117,7 @@ const TripHistoryScreen = () => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -136,7 +126,7 @@ const TripHistoryScreen = () => {
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Feather name="arrow-left" size={22} color={C.heading} />
+          <Feather name="arrow-left" size={22} color={colors.heading} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
           {activeTab === 'completed'
@@ -166,7 +156,7 @@ const TripHistoryScreen = () => {
           <Ionicons
             name={activeTab === 'completed' ? 'checkmark-circle' : 'checkmark-circle-outline'}
             size={16}
-            color={activeTab === 'completed' ? '#FFFFFF' : C.sub}
+            color={activeTab === 'completed' ? '#FFFFFF' : colors.textSecondary}
             style={{ marginRight: 6 }}
           />
           <Text
@@ -186,7 +176,7 @@ const TripHistoryScreen = () => {
           <Ionicons
             name={activeTab === 'hidden' ? 'eye-off' : 'eye-off-outline'}
             size={16}
-            color={activeTab === 'hidden' ? '#FFFFFF' : C.sub}
+            color={activeTab === 'hidden' ? '#FFFFFF' : colors.textSecondary}
             style={{ marginRight: 6 }}
           />
           <Text
@@ -206,7 +196,7 @@ const TripHistoryScreen = () => {
           <Ionicons
             name={activeTab === 'archived' ? 'archive' : 'archive-outline'}
             size={16}
-            color={activeTab === 'archived' ? '#FFFFFF' : C.sub}
+            color={activeTab === 'archived' ? '#FFFFFF' : colors.textSecondary}
             style={{ marginRight: 6 }}
           />
           <Text
@@ -221,7 +211,7 @@ const TripHistoryScreen = () => {
 
       {/* Thanh tìm kiếm chuyến đi */}
       <View style={styles.searchContainerFull}>
-        <Feather name="search" size={18} color={C.primary} />
+        <Feather name="search" size={18} color={colors.primary} />
         <TextInput
           style={styles.searchInput}
           placeholder="Tìm kiếm chuyến đi trong danh sách..."
@@ -245,19 +235,19 @@ const TripHistoryScreen = () => {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContainer}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />
         }
       >
         {loading && trips.length === 0 ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={C.primary} />
+            <ActivityIndicator size="small" color={colors.primary} />
             <Text style={styles.loadingText}>Đang tải lịch sử chuyến đi...</Text>
           </View>
         ) : activeList.length === 0 ? (
           activeTab === 'hidden' ? (
             <View style={styles.emptyBox}>
               <View style={[styles.emptyIconWrap, { backgroundColor: '#F3EFEA' }]}>
-                <Ionicons name="eye-off-outline" size={38} color={C.primary} />
+                <Ionicons name="eye-off-outline" size={38} color={colors.primary} />
               </View>
               <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào bị ẩn</Text>
               <Text style={styles.emptySub}>
@@ -267,7 +257,7 @@ const TripHistoryScreen = () => {
           ) : activeTab === 'archived' ? (
             <View style={styles.emptyBox}>
               <View style={[styles.emptyIconWrap, { backgroundColor: '#F3EFEA' }]}>
-                <Ionicons name="archive-outline" size={38} color={C.primary} />
+                <Ionicons name="archive-outline" size={38} color={colors.primary} />
               </View>
               <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào được lưu trữ</Text>
               <Text style={styles.emptySub}>
@@ -280,7 +270,7 @@ const TripHistoryScreen = () => {
                 <MaterialCommunityIcons
                   name={search.trim() ? 'magnify' : 'flag-checkered'}
                   size={34}
-                  color={C.primary}
+                  color={colors.primary}
                 />
               </View>
               <Text style={styles.emptyTitle}>
@@ -415,7 +405,7 @@ export default TripHistoryScreen;
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: colors.background,
   },
   header: {
     flexDirection: 'row',
@@ -424,8 +414,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: C.borderLight,
-    backgroundColor: C.card,
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.card,
   },
   backBtn: {
     width: 36,
@@ -438,7 +428,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
   },
   countBadge: {
     backgroundColor: '#FAF5EE',
@@ -446,12 +436,12 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
   },
   countBadgeText: {
     fontSize: 12,
     fontWeight: '700',
-    color: C.primaryDark,
+    color: colors.primaryDark,
   },
   tabsRow: {
     flexDirection: 'row',
@@ -467,9 +457,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
     shadowColor: '#5D3A29',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
@@ -477,13 +467,13 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   tabBtnActive: {
-    backgroundColor: C.primary,
-    borderColor: C.primary,
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
   },
   tabBtnText: {
     fontSize: 12.5,
     fontWeight: '600',
-    color: C.sub,
+    color: colors.textSecondary,
   },
   tabBtnTextActive: {
     color: '#FFFFFF',
@@ -492,10 +482,10 @@ const styles = StyleSheet.create({
   searchContainerFull: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: colors.border,
     paddingHorizontal: 12,
     height: 44,
     marginHorizontal: 20,
@@ -507,7 +497,7 @@ const styles = StyleSheet.create({
     height: '100%',
     marginLeft: 8,
     fontSize: 14,
-    color: C.heading,
+    color: colors.heading,
   },
   listContainer: {
     paddingHorizontal: 20,
@@ -520,16 +510,16 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     marginTop: 10,
   },
   emptyBox: {
-    backgroundColor: C.card,
+    backgroundColor: colors.card,
     borderRadius: 14,
     padding: 28,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: C.borderLight,
+    borderColor: colors.borderLight,
     marginTop: 20,
   },
   emptyIconWrap: {
@@ -544,13 +534,13 @@ const styles = StyleSheet.create({
   emptyTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: C.heading,
+    color: colors.heading,
     marginBottom: 6,
     textAlign: 'center',
   },
   emptySub: {
     fontSize: 13,
-    color: C.sub,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 18,
     paddingHorizontal: 8,

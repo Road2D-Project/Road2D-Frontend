@@ -7,7 +7,13 @@
 import axios from 'axios';
 import { API_BASE_URL, PLAYGROUND_KEY } from '../../config/env';
 
-const DEFAULT_PLAYGROUND_KEY = 'a0a49b054ebb742a6a8f68d187c46f47d88e667c';
+function getPlaygroundKeyOrThrow(): string {
+  const key = (PLAYGROUND_KEY || '').trim();
+  if (!key) {
+    throw new Error('Chưa cấu hình EXPO_PUBLIC_PLAYGROUND_KEY trong tệp môi trường (.env.local).');
+  }
+  return key;
+}
 
 const goongHttp = axios.create({
   timeout: 3500, // Tìm kiếm nhanh trong 3.5s, không để người dùng chờ lâu
@@ -34,6 +40,76 @@ export interface RouteLegResult {
   coords: [number, number][]; // [[lng, lat], ...]
   distanceM: number;
   durationS: number;
+}
+
+export type GoongVehicle = 'car' | 'bike' | 'taxi' | 'truck' | 'hd';
+
+export interface LatLngPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface OptimizeTripParams {
+  origin?: LatLngPoint | string;
+  destination?: LatLngPoint | string;
+  waypoints?: Array<LatLngPoint | string>;
+  vehicle?: GoongVehicle;
+  roundtrip?: boolean;
+  steps?: boolean;
+}
+
+export interface GoongTripStep {
+  distance: number;
+  duration: number;
+  weight?: number;
+  summary?: string;
+  name?: string;
+  instruction?: string;
+  maneuver?: string;
+  geometry?: string;
+}
+
+export interface GoongTripLeg {
+  distance: number;
+  duration: number;
+  weight: number;
+  summary: string;
+  steps: GoongTripStep[];
+}
+
+export interface GoongTripRoute {
+  distance: number;
+  duration: number;
+  geometry: string;
+  weight: number;
+  weight_name: string;
+  legs: GoongTripLeg[];
+}
+
+export interface GoongTripStop {
+  input_index: number;
+  distance: number;
+  location: LatLngPoint;
+  place_id: string;
+  trips_index: number;
+  waypoint_index: number;
+}
+
+export interface GoongOptimizedTripResponse {
+  origin?: string;
+  destination?: string;
+  vehicle: GoongVehicle | string;
+  roundtrip: boolean;
+  code: string;
+  trips: GoongTripRoute[];
+  waypoints: GoongTripStop[];
+  visit_order: GoongTripStop[];
+  computed_at: string;
+}
+
+function formatLatLngParam(point: LatLngPoint | string): string {
+  if (typeof point === 'string') return point.trim();
+  return `${point.lat},${point.lng}`;
 }
 
 /**
@@ -99,7 +175,7 @@ export const goongMapService = {
     }
 
     try {
-      const activeKey = PLAYGROUND_KEY || DEFAULT_PLAYGROUND_KEY;
+      const activeKey = getPlaygroundKeyOrThrow();
       const baseUrl = getGoongApiBase();
       const params: Record<string, string> = {
         input: text,
@@ -135,7 +211,7 @@ export const goongMapService = {
     }
 
     try {
-      const activeKey = PLAYGROUND_KEY || DEFAULT_PLAYGROUND_KEY;
+      const activeKey = getPlaygroundKeyOrThrow();
       const baseUrl = getGoongApiBase();
       const params = {
         place_id: placeId,
@@ -177,7 +253,7 @@ export const goongMapService = {
     }
 
     try {
-      const activeKey = PLAYGROUND_KEY || DEFAULT_PLAYGROUND_KEY;
+      const activeKey = getPlaygroundKeyOrThrow();
       const baseUrl = getGoongApiBase();
       const params = {
         origin: `${origin.lat},${origin.lng}`,
@@ -212,12 +288,59 @@ export const goongMapService = {
   },
 
   /**
+   * Tối ưu thứ tự nhiều điểm dừng (Goong Trip v2 TSP) qua Backend:
+   * GET /v1/goong/trips
+   * Lưu ý: Backend yêu cầu tối thiểu 10 toạ độ (tổng origin + waypoints + destination).
+   */
+  optimizeTrip: async (
+    options: OptimizeTripParams
+  ): Promise<GoongOptimizedTripResponse> => {
+    const activeKey = getPlaygroundKeyOrThrow();
+    const baseUrl = getGoongApiBase();
+    const params: Record<string, string | boolean> = {
+      playground_key: activeKey,
+    };
+
+    if (options.origin) {
+      params.origin = formatLatLngParam(options.origin);
+    }
+    if (options.destination) {
+      params.destination = formatLatLngParam(options.destination);
+    }
+    if (options.waypoints && options.waypoints.length > 0) {
+      params.waypoints = options.waypoints
+        .map(formatLatLngParam)
+        .filter(Boolean)
+        .join(';');
+    }
+    if (options.vehicle) {
+      params.vehicle = options.vehicle;
+    }
+    if (options.roundtrip !== undefined) {
+      params.roundtrip = options.roundtrip;
+    }
+    if (options.steps !== undefined) {
+      params.steps = options.steps;
+    }
+
+    const reqUrl = `${baseUrl}/goong/trips`;
+    const res = await goongHttp.get<GoongOptimizedTripResponse>(reqUrl, {
+      params,
+      timeout: 10000,
+      headers: {
+        'X-Playground-Key': activeKey,
+      },
+    });
+    return res.data;
+  },
+
+  /**
    * Reverse Geocode toạ độ lat, lng sang địa chỉ/tên địa điểm:
    * GET /v1/goong/geocode?latlng=lat,lng
    */
   reverseGeocode: async (lat: number, lng: number): Promise<PlaceDetail | null> => {
     try {
-      const activeKey = PLAYGROUND_KEY || DEFAULT_PLAYGROUND_KEY;
+      const activeKey = getPlaygroundKeyOrThrow();
       const baseUrl = getGoongApiBase();
       const params = {
         latlng: `${lat},${lng}`,
