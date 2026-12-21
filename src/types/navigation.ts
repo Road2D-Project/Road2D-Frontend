@@ -21,6 +21,8 @@
  * ├── AllUpcomingTrips   — AllUpcomingTripsScreen
  * ├── TripHistory        — TripHistoryScreen
  * ├── Conversation       — ConversationScreen
+ * ├── ConversationDetails — ConversationDetailsScreen
+ * ├── CreatePost         — CreatePostScreen
  * ├── ScanQR             — ScanQRScreen
  * ├── CreateBranch       — CreateBranchScreen
  * ├── Notification       — NotificationScreen
@@ -31,6 +33,7 @@
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { CompositeNavigationProp, RouteProp } from '@react-navigation/native';
+import type { PostItem } from '../services/api/socialService';
 
 // ─────────────────────────────────────────────
 // Root Stack (NativeStack)
@@ -40,27 +43,44 @@ export type RootStackParamList = {
   Home: undefined; // chứa TabNavigator bên trong
   TripDetails: { tripId: string };
   CreateTrip:
-    | {
-        routeId?: string;
-        customRoute?: any;
-        initialTripName?: string;
-        initialMembers?: any[];
-      }
-    | undefined;
+  | {
+    routeId?: string;
+    customRoute?: any;
+    initialTripName?: string;
+    initialMembers?: any[];
+  }
+  | undefined;
   TeamRoster: { tripId: string };
   LiveTracking: { tripId: string };
   CreateRoute:
-    | {
-        initialOrigin?: any;
-        initialDestination?: any;
-        initialStops?: any[];
-        initialTripName?: string;
-        initialMembers?: any[];
-      }
-    | undefined;
+  | {
+    initialOrigin?: any;
+    initialDestination?: any;
+    initialStops?: any[];
+    initialTripName?: string;
+    initialMembers?: any[];
+  }
+  | undefined;
   AllUpcomingTrips: undefined;
-  TripHistory: { initialTab?: 'completed' | 'hidden' | 'archived' } | undefined;
-  Conversation: { chatId: string; chatName: string; isDirect?: boolean; memberCount?: number };
+  TripHistory: { initialTab?: 'completed' | 'hidden' } | undefined;
+  Conversation: {
+    chatId: string;
+    chatName: string;
+    tripId?: string;
+    isDirect?: boolean;
+    memberCount?: number;
+  };
+  ConversationDetails: {
+    conversationId: string;
+    tripId: string;
+    conversationName: string;
+    myRole?: string;
+  };
+  CreatePost:
+  | {
+    editingPost?: PostItem;
+  }
+  | undefined;
   ScanQR: { initialToken?: string } | undefined;
   CreateBranch: { tripId: string };
   Notification: undefined;
@@ -93,6 +113,8 @@ export type CreateRouteScreenNavigationProp = NativeStackNavigationProp<RootStac
 export type AllUpcomingTripsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'AllUpcomingTrips'>;
 export type TripHistoryScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'TripHistory'>;
 export type ConversationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Conversation'>;
+export type ConversationDetailsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ConversationDetails'>;
+export type CreatePostScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'CreatePost'>;
 export type ScanQRScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Notification'>;
@@ -132,6 +154,8 @@ export type CreateRouteRouteProp = RouteProp<RootStackParamList, 'CreateRoute'>;
 export type AllUpcomingTripsRouteProp = RouteProp<RootStackParamList, 'AllUpcomingTrips'>;
 export type TripHistoryRouteProp = RouteProp<RootStackParamList, 'TripHistory'>;
 export type ConversationRouteProp = RouteProp<RootStackParamList, 'Conversation'>;
+export type ConversationDetailsRouteProp = RouteProp<RootStackParamList, 'ConversationDetails'>;
+export type CreatePostRouteProp = RouteProp<RootStackParamList, 'CreatePost'>;
 export type ScanQRRouteProp = RouteProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchRouteProp = RouteProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationRouteProp = RouteProp<RootStackParamList, 'Notification'>;

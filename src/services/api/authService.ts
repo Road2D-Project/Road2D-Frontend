@@ -7,9 +7,13 @@
  */
 
 import apiClient from './index';
-import { USE_MOCK } from '../../config/env';
-import { MOCK_CURRENT_USER } from '../../mocks/mockData';
-import { delay } from '../../mocks/mockStore';
+import {
+  MAX_IMAGE_BYTES,
+  PresignedUploadTarget,
+  putBlobToPresignedUrl,
+  readLocalMediaBlob,
+} from './assetService';
+import { decodeHtmlEntities, decodeOptionalHtmlEntities } from '../../utils/htmlEntities';
 
 // ─── Request / Response types ────────────────────────────────────────────────
 
@@ -35,11 +39,50 @@ export interface LoginResponse {
 export interface UserProfile {
   id: string;
   username: string;
-  email: string;
+  displayName: string;
+  bio: string;
+  vehicleName: string;
+  vehicleNote?: string;
+  email?: string;
   numberPhone?: string;
   avatarUrl?: string;
+  followerCount: number;
+  followingCount: number;
+  viewerIsFollowing: boolean;
   created_at: string;
   updated_at?: string;
+}
+
+export interface UpdateUserProfilePayload {
+  displayName?: string | null;
+  bio?: string | null;
+  vehicleName?: string | null;
+  vehicleNote?: string | null;
+}
+
+function mapBackendUserProfile(u: any): UserProfile {
+  const username = decodeHtmlEntities(u?.username || '');
+  const displayName = decodeHtmlEntities(u?.displayName || username);
+  const vehicleNote =
+    typeof u?.vehicleNote === 'string'
+      ? decodeHtmlEntities(u.vehicleNote)
+      : undefined;
+  return {
+    id: u?.id || '',
+    username,
+    displayName,
+    bio: decodeHtmlEntities(u?.bio || ''),
+    vehicleName: decodeHtmlEntities(u?.vehicleName || ''),
+    vehicleNote,
+    email: typeof u?.email === 'string' && u.email ? u.email : undefined,
+    numberPhone: decodeOptionalHtmlEntities(u?.numberPhone || u?.phone || ''),
+    avatarUrl: u?.avatarUrl || u?.avatar || undefined,
+    followerCount: typeof u?.followerCount === 'number' ? u.followerCount : 0,
+    followingCount: typeof u?.followingCount === 'number' ? u.followingCount : 0,
+    viewerIsFollowing: Boolean(u?.viewerIsFollowing),
+    created_at: u?.createdTime || u?.createdAt || u?.created_at || new Date().toISOString(),
+    updated_at: u?.updatedTime || u?.updatedAt || u?.updated_at,
+  };
 }
 
 // ─── Service ─────────────────────────────────────────────────────────────────
@@ -50,13 +93,6 @@ const authService = {
    * POST /auth/user/login
    */
   login: async (payload: LoginRequest): Promise<LoginResponse> => {
-    if (USE_MOCK) {
-      await delay(800);
-      if (payload.password.length < 6) {
-        throw { response: { status: 400, data: { message: 'Sai tên đăng nhập hoặc mật khẩu.' } } };
-      }
-      return { data: { access_token: 'mock_access_token', refresh_token: 'mock_refresh_token' } };
-    }
     const response = await apiClient.post<any>('/auth/user/login', payload);
     const d = response.data?.data || response.data;
     return {
@@ -72,10 +108,6 @@ const authService = {
    * POST /auth/user/register
    */
   register: async (payload: RegisterRequest): Promise<{ userId: string }> => {
-    if (USE_MOCK) {
-      await delay(800);
-      return { userId: 'usr_mock_' + Date.now() };
-    }
     const cleanUser = payload.username.trim();
     const cleanEmail = payload.email.trim();
     const response = await apiClient.post<any>('/auth/user/register', {
@@ -94,76 +126,54 @@ const authService = {
    * GET /auth/user/me
    */
   getMe: async (): Promise<UserProfile> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return {
-        id: MOCK_CURRENT_USER.id,
-        username: MOCK_CURRENT_USER.username ?? 'ban.r2d',
-        email: 'ban@road2d.app',
-        numberPhone: MOCK_CURRENT_USER.phone || '',
-        avatarUrl: MOCK_CURRENT_USER.avatar,
-        created_at: new Date().toISOString(),
-      };
-    }
     const response = await apiClient.get<any>('/auth/user/me');
-    const u = response.data;
-    return {
-      id: u.id,
-      username: u.username,
-      email: u.email,
-      numberPhone: u.numberPhone || u.phone || '',
-      avatarUrl: u.avatarUrl || u.avatar || undefined,
-      created_at: u.createdTime || u.createdAt || u.created_at || new Date().toISOString(),
-      updated_at: u.updatedTime || u.updatedAt || u.updated_at,
-    };
+    return mapBackendUserProfile(response.data);
+  },
+
+  /**
+   * Cập nhật thông tin hồ sơ người dùng hiện tại.
+   * PATCH /auth/user/me -> 204, sau đó refetch GET /auth/user/me.
+   */
+  updateProfile: async (payload: UpdateUserProfilePayload): Promise<UserProfile> => {
+    const body: UpdateUserProfilePayload = {};
+    if (payload.displayName !== undefined) body.displayName = payload.displayName;
+    if (payload.bio !== undefined) body.bio = payload.bio;
+    if (payload.vehicleName !== undefined) body.vehicleName = payload.vehicleName;
+    if (payload.vehicleNote !== undefined) body.vehicleNote = payload.vehicleNote;
+    await apiClient.patch('/auth/user/me', body);
+    return authService.getMe();
   },
 
   /**
    * Lấy thông tin hồ sơ người dùng theo ID.
    * GET /auth/user/:id
    */
-  getUserById: async (userId: string): Promise<{
-    username: string;
-    email?: string;
-    numberPhone?: string;
-    avatarUrl?: string;
-  }> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { username: 'user.r2d' };
-    }
+  getUserById: async (userId: string): Promise<UserProfile> => {
     const res = await apiClient.get<any>(`/auth/user/${userId}`);
-    return res.data;
+    return mapBackendUserProfile(res.data);
   },
 
   /**
    * Xin presigned URL để upload avatar.
-   * POST /auth/user/avatar?contentType=image/jpeg|image/png|image/webp
+   * POST /auth/user/avatar?contentType=image/jpeg|image/png|image/webp&sizeBytes=...
    */
   requestAvatarUpload: async (
-    contentType: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg'
-  ): Promise<{ url: string; path: string }> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { url: 'https://mock-upload.road2d.app', path: 'avatars/mock.jpg' };
-    }
-    const res = await apiClient.post<{ url: string; path: string }>(
+    contentType: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg',
+    sizeBytes: number
+  ): Promise<PresignedUploadTarget & { path: string }> => {
+    const res = await apiClient.post<PresignedUploadTarget & { path: string }>(
       '/auth/user/avatar',
       null,
-      { params: { contentType } }
+      { params: { contentType, sizeBytes } }
     );
     return res.data;
   },
 
   /**
-   * Xác nhận đã upload avatar lên Object Storage.
+   * Confirm avatar upload on Object Storage.
    * POST /auth/user/avatar/confirm { path }
    */
   confirmAvatarUpload: async (path: string): Promise<{ url: string }> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { url: path };
-    }
     const res = await apiClient.post<{ url: string }>('/auth/user/avatar/confirm', { path });
     return res.data;
   },
@@ -173,12 +183,9 @@ const authService = {
    */
   uploadAvatarFromUri: async (
     fileUri: string,
-    mimeType: string = 'image/jpeg'
+    mimeType: string = 'image/jpeg',
+    knownSizeBytes?: number
   ): Promise<string> => {
-    if (USE_MOCK) {
-      await delay(400);
-      return fileUri;
-    }
     const normalizedType: 'image/jpeg' | 'image/png' | 'image/webp' =
       mimeType === 'image/png'
         ? 'image/png'
@@ -186,23 +193,30 @@ const authService = {
           ? 'image/webp'
           : 'image/jpeg';
 
-    const { url: uploadUrl, path } = await authService.requestAvatarUpload(normalizedType);
-
-    const fileRes = await fetch(fileUri);
-    const blob = await fileRes.blob();
-    const putRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': normalizedType,
-      },
-      body: blob,
-    });
-
-    if (!putRes.ok) {
-      throw new Error(`Không thể tải tệp ảnh lên kho lưu trữ (HTTP ${putRes.status}).`);
+    const { blob, sizeBytes } = await readLocalMediaBlob(fileUri, knownSizeBytes);
+    if (!sizeBytes || sizeBytes <= 0) {
+      throw new Error(
+        `Không thể đọc dung lượng tệp ảnh đại diện đã chọn.\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/auth/user/avatar (contentType=${normalizedType}, sizeBytes=${sizeBytes}) | Raw: "invalid_size_bytes"]`
+      );
+    }
+    if (sizeBytes > MAX_IMAGE_BYTES) {
+      const actualMb = (sizeBytes / 1_000_000).toFixed(2);
+      throw new Error(
+        `Ảnh đại diện nặng ${actualMb} MB, vượt quá giới hạn tối đa 50 MB (50.000.000 bytes) của máy chủ.\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/auth/user/avatar (contentType=${normalizedType}, sizeBytes=${sizeBytes}, limit=${MAX_IMAGE_BYTES}) | Raw: "image_exceeds_50mb_policy"]`
+      );
     }
 
-    const confirmed = await authService.confirmAvatarUpload(path);
+    const signed = await authService.requestAvatarUpload(normalizedType, sizeBytes);
+
+    await putBlobToPresignedUrl(
+      signed,
+      blob,
+      normalizedType,
+      'ảnh đại diện',
+      `avatar ${normalizedType}, size=${sizeBytes}B`
+    );
+
+    const confirmed = await authService.confirmAvatarUpload(signed.path);
     return confirmed.url || fileUri;
   },
 
@@ -211,10 +225,6 @@ const authService = {
    * DELETE /auth/user/avatar
    */
   deleteAvatar: async (): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return;
-    }
     await apiClient.delete('/auth/user/avatar');
   },
 
@@ -223,7 +233,7 @@ const authService = {
    * POST /auth/user/logout
    */
   logout: async (refreshToken: string): Promise<void> => {
-    if (USE_MOCK || !refreshToken) return;
+    if (!refreshToken) return;
     await apiClient.post('/auth/user/logout', { refreshToken });
   },
 
@@ -232,7 +242,6 @@ const authService = {
    * POST /auth/user/refresh
    */
   refreshToken: async (refreshToken: string): Promise<{ access_token: string }> => {
-    if (USE_MOCK) return { access_token: 'mock_access_token' };
     const response = await apiClient.post<any>('/auth/user/refresh', { refreshToken });
     return {
       access_token: response.data?.accessToken || response.data?.access_token || '',
@@ -245,10 +254,6 @@ const authService = {
    * Backend ForgetPasswordRequest yêu cầu JSON field `mail`
    */
   forgetPassword: async (email: string): Promise<{ message?: string }> => {
-    if (USE_MOCK) {
-      await delay(500);
-      return { message: 'Đã gửi email khôi phục mật khẩu.' };
-    }
     const cleanMail = email.trim();
     const res = await apiClient.post('/auth/user/forget-password', { mail: cleanMail });
     return res.data;
@@ -263,10 +268,6 @@ const authService = {
     password: string,
     confirmPassword: string
   ): Promise<{ message?: string }> => {
-    if (USE_MOCK) {
-      await delay(500);
-      return { message: 'Đặt lại mật khẩu thành công.' };
-    }
     const raw = resetToken.trim();
     const cleanToken = raw.includes('/reset-password/')
       ? raw.split('/reset-password/').pop()!.split('?')[0].trim()

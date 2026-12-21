@@ -42,6 +42,7 @@ export const Button = ({
     styles[`${variant}Variant`],
     styles[`${size}Size`],
     disabled && styles.disabled,
+    loading && styles.disabled,
     style,
   ];
 
@@ -91,11 +92,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     flexDirection: 'row',
+    overflow: 'hidden',
   },
   contentContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 1,
   },
   leftIconContainer: {
     marginRight: 8,
@@ -141,6 +144,7 @@ const styles = StyleSheet.create({
   textBase: {
     fontSize: 16,
     fontWeight: '600',
+    flexShrink: 1,
   },
   smText: {
     fontSize: 14,

@@ -13,12 +13,17 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
 import type { NotificationScreenNavigationProp } from '../../types/navigation';
 import tripService, { TripInvitationItem } from '../../services/api/tripService';
 import friendService, { FriendRequestItem } from '../../services/api/friendService';
 import groupService, { GroupInvitationItem } from '../../services/api/groupService';
 import { useTripStore } from '../../store/useTripStore';
-import { getApiErrorMessage } from '../../utils/apiError';
+import {
+  copyOrShareErrorReport,
+  getApiErrorMessage,
+  showErrorAlert,
+} from '../../utils/apiError';
 import { colors } from '../../theme/colors';
 
 const NotificationScreen = () => {
@@ -32,7 +37,23 @@ const NotificationScreen = () => {
   const [loadWarning, setLoadWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [processingIds, setProcessingIds] = useState<Set<string>>(() => new Set());
+
+  const addProcessing = (id: string) =>
+    setProcessingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+
+  const removeProcessing = (id: string) =>
+    setProcessingIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+
+  const isBusy = (id: string) => processingIds.has(id);
 
   const loadAllNotifications = useCallback(async () => {
     setLoadWarning(null);
@@ -117,7 +138,8 @@ const NotificationScreen = () => {
   }, [loadAllNotifications]);
 
   const handleRespondTripInvitation = async (inv: TripInvitationItem, action: 'accept' | 'reject') => {
-    setProcessingId(`trip-${inv.tripId}`);
+    const key = `trip-${inv.tripId}`;
+    addProcessing(key);
     try {
       await tripService.respondTripInvitation(inv.tripId, action);
       setTripInvitations((prev) => prev.filter((item) => item.tripId !== inv.tripId));
@@ -132,48 +154,50 @@ const NotificationScreen = () => {
         ]);
       }
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời chuyến đi.'));
+      showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời chuyến đi.');
     } finally {
-      setProcessingId(null);
+      removeProcessing(key);
     }
   };
 
   const handleRespondFriendRequest = async (req: FriendRequestItem, action: 'accept' | 'reject') => {
-    setProcessingId(`friend-${req.userId}`);
+    const key = `friend-${req.userId}`;
+    addProcessing(key);
     try {
       await friendService.respondFriendRequest(req.userId, action);
       setFriendRequests((prev) => prev.filter((item) => item.userId !== req.userId));
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời kết bạn.'));
+      showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời kết bạn.');
     } finally {
-      setProcessingId(null);
+      removeProcessing(key);
     }
   };
 
   const handleRespondGroupInvitation = async (inv: GroupInvitationItem, action: 'accept' | 'reject') => {
-    setProcessingId(`group-${inv.groupId}`);
+    const key = `group-${inv.groupId}`;
+    addProcessing(key);
     try {
       await groupService.respondGroupInvitation(inv.groupId, action);
       setGroupInvitations((prev) => prev.filter((item) => item.groupId !== inv.groupId));
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời vào nhóm.'));
+      showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời vào nhóm.');
     } finally {
-      setProcessingId(null);
+      removeProcessing(key);
     }
   };
 
   const handleRespondGroupJoinRequest = async (req: GroupInvitationItem, action: 'accept' | 'reject') => {
     const key = `joinreq-${req.groupId}-${req.userId}`;
-    setProcessingId(key);
+    addProcessing(key);
     try {
       await groupService.respondGroupJoinRequest(req.groupId, req.userId, action);
       setGroupJoinRequests((prev) =>
         prev.filter((item) => !(item.groupId === req.groupId && item.userId === req.userId))
       );
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xử lý yêu cầu tham gia nhóm.'));
+      showErrorAlert('Không thể xử lý yêu cầu', err, 'Không thể xử lý yêu cầu tham gia nhóm.');
     } finally {
-      setProcessingId(null);
+      removeProcessing(key);
     }
   };
 
@@ -208,17 +232,24 @@ const NotificationScreen = () => {
         }
       >
         {loading ? (
-          <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-            <ActivityIndicator size="small" color={colors.primary} />
-          </View>
+          <ListLoadingState message="Đang tải thông báo..." count={3} />
         ) : null}
 
         {loadWarning ? (
           <View style={styles.warningBanner}>
-            <Text style={styles.warningText}>{loadWarning}</Text>
-            <TouchableOpacity onPress={loadAllNotifications}>
-              <Text style={styles.retryLink}>Thử lại</Text>
-            </TouchableOpacity>
+            <Text selectable style={styles.warningText}>{loadWarning}</Text>
+            <View style={{ alignItems: 'flex-end', gap: 6 }}>
+              <TouchableOpacity onPress={loadAllNotifications}>
+                <Text style={styles.retryLink}>Thử lại</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  void copyOrShareErrorReport('Lỗi tải thông báo', loadWarning);
+                }}
+              >
+                <Text style={styles.retryLink}>Sao chép lỗi</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         ) : null}
 
@@ -243,15 +274,19 @@ const NotificationScreen = () => {
                 </Text>
                 <View style={styles.actionRow}>
                   <TouchableOpacity
-                    style={styles.acceptBtn}
-                    disabled={processingId === `trip-${inv.tripId}`}
+                    style={[styles.acceptBtn, isBusy(`trip-${inv.tripId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`trip-${inv.tripId}`)}
                     onPress={() => handleRespondTripInvitation(inv, 'accept')}
                   >
-                    <Text style={styles.acceptBtnText}>Chấp nhận</Text>
+                    {isBusy(`trip-${inv.tripId}`) ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Text style={styles.acceptBtnText}>Chấp nhận</Text>
+                    )}
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={styles.rejectBtn}
-                    disabled={processingId === `trip-${inv.tripId}`}
+                    style={[styles.rejectBtn, isBusy(`trip-${inv.tripId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`trip-${inv.tripId}`)}
                     onPress={() => handleRespondTripInvitation(inv, 'reject')}
                   >
                     <Text style={styles.rejectBtnText}>Từ chối</Text>
@@ -281,15 +316,19 @@ const NotificationScreen = () => {
                 </Text>
                 <View style={styles.actionRow}>
                   <TouchableOpacity
-                    style={styles.acceptBtn}
-                    disabled={processingId === `friend-${req.userId}`}
+                    style={[styles.acceptBtn, isBusy(`friend-${req.userId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`friend-${req.userId}`)}
                     onPress={() => handleRespondFriendRequest(req, 'accept')}
                   >
-                    <Text style={styles.acceptBtnText}>Đồng ý kết bạn</Text>
+                    {isBusy(`friend-${req.userId}`) ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Text style={styles.acceptBtnText}>Đồng ý kết bạn</Text>
+                    )}
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={styles.rejectBtn}
-                    disabled={processingId === `friend-${req.userId}`}
+                    style={[styles.rejectBtn, isBusy(`friend-${req.userId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`friend-${req.userId}`)}
                     onPress={() => handleRespondFriendRequest(req, 'reject')}
                   >
                     <Text style={styles.rejectBtnText}>Từ chối</Text>
@@ -319,15 +358,19 @@ const NotificationScreen = () => {
                 </Text>
                 <View style={styles.actionRow}>
                   <TouchableOpacity
-                    style={styles.acceptBtn}
-                    disabled={processingId === `group-${gInv.groupId}`}
+                    style={[styles.acceptBtn, isBusy(`group-${gInv.groupId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`group-${gInv.groupId}`)}
                     onPress={() => handleRespondGroupInvitation(gInv, 'accept')}
                   >
-                    <Text style={styles.acceptBtnText}>Tham gia nhóm</Text>
+                    {isBusy(`group-${gInv.groupId}`) ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Text style={styles.acceptBtnText}>Tham gia nhóm</Text>
+                    )}
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={styles.rejectBtn}
-                    disabled={processingId === `group-${gInv.groupId}`}
+                    style={[styles.rejectBtn, isBusy(`group-${gInv.groupId}`) && { opacity: 0.6 }]}
+                    disabled={isBusy(`group-${gInv.groupId}`)}
                     onPress={() => handleRespondGroupInvitation(gInv, 'reject')}
                   >
                     <Text style={styles.rejectBtnText}>Từ chối</Text>
@@ -359,17 +402,38 @@ const NotificationScreen = () => {
                   <Text style={styles.cardContent}>
                     Thành viên này đang chờ bạn duyệt tham gia nhóm "{req.groupName || 'Hội nhóm Road2D'}".
                   </Text>
+                  {req.message?.trim() ? (
+                    <Text
+                      style={[
+                        styles.cardContent,
+                        {
+                          marginTop: 6,
+                          fontStyle: 'italic',
+                          backgroundColor: colors.surface,
+                          padding: 8,
+                          borderRadius: 8,
+                          overflow: 'hidden',
+                        },
+                      ]}
+                    >
+                      {`Lời nhắn: "${req.message.trim()}"`}
+                    </Text>
+                  ) : null}
                   <View style={styles.actionRow}>
                     <TouchableOpacity
-                      style={styles.acceptBtn}
-                      disabled={processingId === key}
+                      style={[styles.acceptBtn, isBusy(key) && { opacity: 0.6 }]}
+                      disabled={isBusy(key)}
                       onPress={() => handleRespondGroupJoinRequest(req, 'accept')}
                     >
-                      <Text style={styles.acceptBtnText}>Duyệt vào nhóm</Text>
+                      {isBusy(key) ? (
+                        <ActivityIndicator size="small" color="#FFF" />
+                      ) : (
+                        <Text style={styles.acceptBtnText}>Duyệt vào nhóm</Text>
+                      )}
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={styles.rejectBtn}
-                      disabled={processingId === key}
+                      style={[styles.rejectBtn, isBusy(key) && { opacity: 0.6 }]}
+                      disabled={isBusy(key)}
                       onPress={() => handleRespondGroupJoinRequest(req, 'reject')}
                     >
                       <Text style={styles.rejectBtnText}>Từ chối</Text>
@@ -454,6 +518,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 3,
     elevation: 1,
+    overflow: 'hidden',
   },
   notificationCardUnread: {
     borderColor: colors.border,
@@ -519,6 +584,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
     marginBottom: 12,
+    overflow: 'hidden',
   },
   warningText: {
     flex: 1,
@@ -544,6 +610,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderLight,
     marginTop: 24,
+    overflow: 'hidden',
   },
   emptyIconWrap: {
     width: 60,

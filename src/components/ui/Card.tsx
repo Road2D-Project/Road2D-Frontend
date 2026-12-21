@@ -37,7 +37,7 @@ export const Card = ({
 
 const styles = StyleSheet.create({
   base: {
-    // Base styles if any
+    overflow: 'hidden',
   },
   // Shadows
   shadow_none: {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { TouchableOpacity, StyleSheet, ViewStyle } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Typography } from './Typography';
 import { colors } from '../../theme/colors';
 
@@ -45,14 +46,11 @@ export const Chip = ({
           style={styles.dismissButton}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
         >
-          {/* Typically an 'x' icon. Using text fallback here */}
-          <Typography
-            variant="caption"
-            weight="bold"
-            color={isActive ? 'light' : 'primary'}
-          >
-             ✕
-          </Typography>
+          <Ionicons
+            name="close"
+            size={12}
+            color={isActive ? colors.textLight : colors.primary}
+          />
         </TouchableOpacity>
       )}
     </TouchableOpacity>
@@ -69,6 +67,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginRight: 8,
     marginBottom: 8,
+    overflow: 'hidden',
   },
   activeContainer: {
     backgroundColor: colors.primary,

@@ -3,10 +3,14 @@
  */
 import apiClient from './index';
 import planningService from './planningService';
-import { USE_MOCK } from '../../config/env';
+import { runtimeInviteLinkCache } from '../storage/runtimeCache';
+import {
+  MAX_IMAGE_BYTES,
+  PresignedUploadTarget,
+  putBlobToPresignedUrl,
+  readLocalMediaBlob,
+} from './assetService';
 import { useAuthStore } from '../../store/useAuthStore';
-import { MOCK_CURRENT_USER, MOCK_FRIENDS } from '../../mocks/mockData';
-import { mockDb, delay } from '../../mocks/mockStore';
 import { getTripErrorMessage } from '../../utils/tripError';
 import { decodeHtmlEntities, decodeOptionalHtmlEntities } from '../../utils/htmlEntities';
 import type {
@@ -21,11 +25,8 @@ import type {
   TripType,
 } from '../../types';
 
-const genInviteCode = (): string =>
-  'R2D-' + Math.random().toString(36).slice(2, 7).toUpperCase();
-
-/** Bộ nhớ đệm token mời theo phiên làm việc (tránh gọi POST /invite-link lặp lại) */
-const inviteLinkCache = new Map<string, string>();
+/** Bộ nhớ đệm token mời theo phiên làm việc (tự xoá khi đăng xuất qua clearRuntimeCache) */
+const inviteLinkCache = runtimeInviteLinkCache;
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
 
@@ -105,7 +106,7 @@ function mapBackendMemberToFrontend(m: RawBackendMember): TripMember {
   );
   const rawRole = String(m.role || 'member').toUpperCase();
   const role: TripRole =
-    rawRole === 'LEADER' ? 'LEADER' : rawRole === 'ADMIN' ? 'ADMIN' : 'MEMBER';
+    rawRole === 'LEADER' ? 'LEADER' : 'MEMBER';
   return {
     userId: m.userId || '',
     name: displayName,
@@ -145,9 +146,37 @@ function mapBackendTripToFrontend(b: RawBackendTrip): Trip {
   const currentMembers =
     mappedMembers.length > 0
       ? mappedMembers.length
-      : typeof b.memberCount === 'number' && b.memberCount > 0
-        ? b.memberCount
-        : undefined;
+      : typeof b.activeMemberCount === 'number' && b.activeMemberCount >= 0
+        ? b.activeMemberCount
+        : typeof b.memberCount === 'number' && b.memberCount > 0
+          ? b.memberCount
+          : undefined;
+
+  const viewerEndpoints: Array<{
+    lat: number;
+    lng: number;
+    name?: string;
+    id?: string;
+  }> = [];
+  if (b.origin) {
+    viewerEndpoints.push({
+      id: b.origin.destinationId,
+      name: decodeHtmlEntities(b.origin.name || 'Điểm xuất phát'),
+      lat: b.origin.lat,
+      lng: b.origin.lng,
+    });
+  }
+  if (
+    b.destination &&
+    (!b.origin || b.destination.destinationId !== b.origin.destinationId)
+  ) {
+    viewerEndpoints.push({
+      id: b.destination.destinationId,
+      name: decodeHtmlEntities(b.destination.name || 'Điểm đến'),
+      lat: b.destination.lat,
+      lng: b.destination.lng,
+    });
+  }
 
   const cachedInvite = tripId ? inviteLinkCache.get(tripId) : undefined;
   const decodedTripName = decodeHtmlEntities(b.name || b.tripName || 'Chuyến đi Road2D');
@@ -167,15 +196,25 @@ function mapBackendTripToFrontend(b: RawBackendTrip): Trip {
     vehicle: 'Xe máy',
     maxMembers: backendMemberLimit,
     currentMembers,
+    activeMemberCount: typeof b.activeMemberCount === 'number' ? b.activeMemberCount : undefined,
+    canRequestJoin: typeof b.canRequestJoin === 'boolean' ? b.canRequestJoin : undefined,
+    origin: b.origin
+      ? { ...b.origin, name: decodeHtmlEntities(b.origin.name || '') }
+      : b.origin ?? undefined,
+    destination: b.destination
+      ? { ...b.destination, name: decodeHtmlEntities(b.destination.name || '') }
+      : b.destination ?? undefined,
     isPublic: !!b.visibility,
     note: cleanedNote ? decodeHtmlEntities(cleanedNote) : '',
     inviteCode: b.inviteToken || cachedInvite || '',
     leaderId: b.ownerId || '',
     coverImage: b.imageUrl || b.coverImage || undefined,
     myRole: b.myRole,
+    myMembershipStatus: b.myMembershipStatus ?? undefined,
     createdAt: b.createdTime,
     updatedAt: b.updatedTime,
     members: mappedMembers,
+    waypoints: viewerEndpoints.length > 0 ? viewerEndpoints : undefined,
   };
 }
 
@@ -204,6 +243,7 @@ export interface TripJoinRequestItem {
   role?: string;
   status?: string;
   joinedAt?: string;
+  message?: string;
 }
 
 export interface InviteTripMemberResponse {
@@ -264,10 +304,6 @@ const tripService = {
 
   /** GET /v1/trips — Không gọi N+1 /members, dùng payload chuyến đi từ BE */
   getTrips: async (): Promise<Trip[]> => {
-    if (USE_MOCK) {
-      await delay(500);
-      return [...mockDb.trips];
-    }
     const res = await apiClient.get<{ trips?: RawBackendTrip[] } | RawBackendTrip[]>('/trips');
     const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
     return list.map(mapBackendTripToFrontend);
@@ -275,10 +311,6 @@ const tripService = {
 
   /** GET /v1/trips/public */
   getPublicTrips: async (): Promise<Trip[]> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return mockDb.trips.filter((t) => t.isPublic);
-    }
     const res = await apiClient.get<{ trips?: RawBackendTrip[] } | RawBackendTrip[]>(
       '/trips/public'
     );
@@ -291,26 +323,27 @@ const tripService = {
    * Không tự động mint invite link tại đây; dùng getOrCreateInviteLink(tripId) khi Leader/Admin mở QR/Invite.
    */
   getTripById: async (id: string): Promise<Trip | undefined> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return mockDb.trips.find((t) => t.id === id);
-    }
     const res = await apiClient.get<RawBackendTrip>(`/trips/${id}`);
     const trip = mapBackendTripToFrontend(res.data);
 
-    try {
-      const membersRes = await apiClient.get<
-        { members?: RawBackendMember[] } | RawBackendMember[]
-      >(`/trips/${id}/members`);
-      const membersList = Array.isArray(membersRes.data)
-        ? membersRes.data
-        : (membersRes.data?.members ?? []);
-      if (Array.isArray(membersList)) {
-        trip.members = membersList.map(mapBackendMemberToFrontend);
-        trip.currentMembers = trip.members.length;
+    const isActiveMember = Boolean(
+      res.data?.myRole || res.data?.myMembershipStatus === 'active'
+    );
+    if (isActiveMember) {
+      try {
+        const membersRes = await apiClient.get<
+          { members?: RawBackendMember[] } | RawBackendMember[]
+        >(`/trips/${id}/members`);
+        const membersList = Array.isArray(membersRes.data)
+          ? membersRes.data
+          : (membersRes.data?.members ?? []);
+        if (Array.isArray(membersList)) {
+          trip.members = membersList.map(mapBackendMemberToFrontend);
+          trip.currentMembers = trip.members.length;
+        }
+      } catch {
+        // Bỏ qua nếu không thể tải danh sách thành viên
       }
-    } catch {
-      // Bỏ qua nếu non-member xem public trip không có quyền đọc danh sách members
     }
 
     return trip;
@@ -323,13 +356,6 @@ const tripService = {
   getOrCreateInviteLink: async (tripId: string): Promise<string> => {
     const cached = inviteLinkCache.get(tripId);
     if (cached) return cached;
-
-    if (USE_MOCK) {
-      await delay(200);
-      const token = genInviteCode();
-      inviteLinkCache.set(tripId, token);
-      return token;
-    }
 
     const res = await apiClient.post<{ token?: string; joinPath?: string }>(
       `/trips/${tripId}/invite-link`
@@ -346,12 +372,6 @@ const tripService = {
     if (!rotate) {
       return tripService.getOrCreateInviteLink(tripId);
     }
-    if (USE_MOCK) {
-      await delay(200);
-      const token = genInviteCode();
-      inviteLinkCache.set(tripId, token);
-      return token;
-    }
     const res = await apiClient.post<{ token?: string; joinPath?: string }>(
       `/trips/${tripId}/invite-link`,
       null,
@@ -366,41 +386,6 @@ const tripService = {
 
   /** POST /v1/trips — Chấp nhận cả HTTP 200 (idempotent replay) và 201 (created) */
   createTrip: async (payload: CreateTripPayload): Promise<Trip> => {
-    if (USE_MOCK) {
-      await delay(900);
-      const invited = MOCK_FRIENDS.filter((f) => payload.invitedUserIds.includes(f.id));
-      const { invitedUserIds: _ignored, ...tripFields } = payload;
-      const inviteCode = genInviteCode();
-      const trip: Trip = {
-        ...tripFields,
-        id: 'trip_' + Date.now(),
-        status: 'PLANNING',
-        tripType: 'bronze',
-        maxMembers: 15,
-        inviteCode,
-        leaderId: MOCK_CURRENT_USER.id,
-        members: [
-          {
-            userId: MOCK_CURRENT_USER.id,
-            name: MOCK_CURRENT_USER.name,
-            avatar: MOCK_CURRENT_USER.avatar ?? '',
-            role: 'LEADER',
-            accepted: true,
-          },
-          ...invited.map((f) => ({
-            userId: f.id,
-            name: f.name,
-            avatar: f.avatar,
-            role: 'MEMBER' as const,
-            accepted: false,
-          })),
-        ],
-      };
-      inviteLinkCache.set(trip.id, inviteCode);
-      mockDb.trips.unshift(trip);
-      return trip;
-    }
-
     const currentUserId = useAuthStore.getState().user?.id;
     const validUuidIds = Array.from(
       new Set(
@@ -469,18 +454,6 @@ const tripService = {
       };
     }
   ): Promise<Trip> => {
-    if (USE_MOCK) {
-      await delay(300);
-      const existing = mockDb.trips.find((t) => t.id === tripId);
-      if (existing) {
-        if (payload.name !== undefined) existing.name = payload.name;
-        if (payload.note !== undefined) existing.note = payload.note;
-        if (payload.startTime !== undefined) existing.startAt = payload.startTime;
-        if (payload.visibility !== undefined) existing.isPublic = payload.visibility;
-        return existing;
-      }
-      throw new Error('Không tìm thấy chuyến đi');
-    }
     const { preserveMeta, ...restPayload } = payload;
     if (restPayload.note !== undefined && preserveMeta) {
       const distTag =
@@ -511,18 +484,6 @@ const tripService = {
       excludeUserIds?: string[];
     } = {}
   ): Promise<Trip> => {
-    if (USE_MOCK) {
-      await delay(400);
-      const existing = mockDb.trips.find((t) => t.id === tripId);
-      const forked: Trip = {
-        ...(existing || mockDb.trips[0]),
-        id: 'trip_' + Date.now(),
-        name: payload.name || `${existing?.name || 'Chuyến đi'} (Bản sao)`,
-        status: 'PLANNING',
-      };
-      mockDb.trips.unshift(forked);
-      return forked;
-    }
     const res = await apiClient.post<RawBackendTrip>(`/trips/${tripId}/fork`, {
       ...payload,
       tripType: 'bronze',
@@ -537,12 +498,9 @@ const tripService = {
   uploadTripImageFromUri: async (
     tripId: string,
     fileUri: string,
-    mimeType: string = 'image/jpeg'
+    mimeType: string = 'image/jpeg',
+    knownSizeBytes?: number
   ): Promise<string> => {
-    if (USE_MOCK) {
-      await delay(400);
-      return fileUri;
-    }
     const contentType: 'image/jpeg' | 'image/png' | 'image/webp' =
       mimeType === 'image/png'
         ? 'image/png'
@@ -550,26 +508,36 @@ const tripService = {
           ? 'image/webp'
           : 'image/jpeg';
 
-    const reqRes = await apiClient.post<{ url: string; path: string }>(
-      `/trips/${tripId}/image`,
-      null,
-      { params: { contentType } }
-    );
-    const { url: uploadUrl, path } = reqRes.data;
-
-    const fileRes = await fetch(fileUri);
-    const blob = await fileRes.blob();
-    const putRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': contentType },
-      body: blob,
-    });
-    if (!putRes.ok) {
-      throw new Error(`Upload trip image failed (${putRes.status})`);
+    const { blob, sizeBytes } = await readLocalMediaBlob(fileUri, knownSizeBytes);
+    if (!sizeBytes || sizeBytes <= 0) {
+      throw new Error(
+        `Không thể đọc dung lượng ảnh bìa chuyến đi đã chọn.\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/trips/${tripId}/image (contentType=${contentType}, sizeBytes=${sizeBytes}) | Raw: "invalid_size_bytes"]`
+      );
+    }
+    if (sizeBytes > MAX_IMAGE_BYTES) {
+      const actualMb = (sizeBytes / 1_000_000).toFixed(2);
+      throw new Error(
+        `Ảnh bìa nặng ${actualMb} MB, vượt quá giới hạn tối đa 50 MB (50.000.000 bytes) của máy chủ.\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/trips/${tripId}/image (contentType=${contentType}, sizeBytes=${sizeBytes}, limit=${MAX_IMAGE_BYTES}) | Raw: "image_exceeds_50mb_policy"]`
+      );
     }
 
+    const reqRes = await apiClient.post<PresignedUploadTarget & { path: string }>(
+      `/trips/${tripId}/image`,
+      null,
+      { params: { contentType, sizeBytes } }
+    );
+    const signed = reqRes.data;
+
+    await putBlobToPresignedUrl(
+      signed,
+      blob,
+      contentType,
+      'ảnh bìa chuyến đi',
+      `trip-image ${contentType}, tripId=${tripId}, size=${sizeBytes}B`
+    );
+
     const confirmRes = await apiClient.post<{ url: string }>(`/trips/${tripId}/image/confirm`, {
-      path,
+      path: signed.path,
     });
     return confirmRes.data?.url || fileUri;
   },
@@ -578,13 +546,32 @@ const tripService = {
   uploadTripImage: async (
     tripId: string,
     fileUri: string,
-    mimeType: string = 'image/jpeg'
-  ): Promise<string> => tripService.uploadTripImageFromUri(tripId, fileUri, mimeType),
+    mimeType: string = 'image/jpeg',
+    knownSizeBytes?: number
+  ): Promise<string> =>
+    tripService.uploadTripImageFromUri(tripId, fileUri, mimeType, knownSizeBytes),
 
   /** DELETE /v1/trips/:tripId/image */
   deleteTripImage: async (tripId: string): Promise<void> => {
-    if (USE_MOCK) return;
     await apiClient.delete(`/trips/${tripId}/image`);
+  },
+
+  /**
+   * POST /v1/trips/:tripId/join
+   * Gửi yêu cầu xin tham gia chuyến đi công khai (không cần invite token), kèm lời giới thiệu tuỳ chọn (<= 500 ký tự).
+   */
+  joinPublicTrip: async (tripId: string, message?: string): Promise<TripInvitationItem> => {
+    const cleanMsg = (message || '').trim().slice(0, 500);
+    const res = await apiClient.post<TripInvitationItem>(
+      `/trips/${tripId}/join`,
+      cleanMsg ? { message: cleanMsg } : {}
+    );
+    return {
+      ...res.data,
+      tripName: decodeOptionalHtmlEntities(res.data?.tripName),
+      username: decodeOptionalHtmlEntities(res.data?.username),
+      nickname: decodeOptionalHtmlEntities(res.data?.nickname),
+    };
   },
 
   /**
@@ -592,19 +579,15 @@ const tripService = {
    * Lưu ý: Backend trả về TripMemberResponse { tripId, tripName, userId, role, status: "pending" | "active" }.
    * Nếu status === 'pending', user chưa là active member nên KHÔNG tự ý điều hướng thẳng vào TripDetails để tránh 403.
    */
-  joinTrip: async (inviteCode: string): Promise<JoinTripResult> => {
-    if (USE_MOCK) {
-      await delay(700);
-      const trip = mockDb.trips.find((t) => t.inviteCode === inviteCode.trim().toUpperCase());
-      if (!trip) throw { response: { status: 404, data: { message: 'Mã mời không tồn tại.' } } };
-      return trip;
-    }
+  joinTrip: async (inviteCode: string, message?: string): Promise<JoinTripResult> => {
     const rawToken = inviteCode.includes('/') ? inviteCode.split('/').pop()! : inviteCode.trim();
     const token = rawToken.split('?')[0].trim();
+    const cleanMsg = (message || '').trim().slice(0, 500);
 
     try {
       const res = await apiClient.post<RawBackendMember & { id?: string; name?: string }>(
-        `/trips/join/${token}`
+        `/trips/join/${token}`,
+        cleanMsg ? { message: cleanMsg } : {}
       );
       const memberData = res.data || {};
       const tripId = memberData.tripId || memberData.id || '';
@@ -666,22 +649,17 @@ const tripService = {
 
   /** GET /v1/trips/invitations — Danh sách lời mời tham gia chuyến đi của tôi */
   listMyTripInvitations: async (): Promise<TripInvitationItem[]> => {
-    if (USE_MOCK) return [];
-    try {
-      const res = await apiClient.get<
-        { invitations?: TripInvitationItem[] } | TripInvitationItem[]
-      >('/trips/invitations');
-      const list = Array.isArray(res.data) ? res.data : (res.data?.invitations ?? []);
-      return list.map((item) => ({
-        ...item,
-        tripName: decodeOptionalHtmlEntities(item.tripName),
-        username: decodeOptionalHtmlEntities(item.username),
-        nickname: decodeOptionalHtmlEntities(item.nickname),
-        invitorName: decodeOptionalHtmlEntities(item.invitorName),
-      }));
-    } catch {
-      return [];
-    }
+    const res = await apiClient.get<
+      { invitations?: TripInvitationItem[] } | TripInvitationItem[]
+    >('/trips/invitations');
+    const list = Array.isArray(res.data) ? res.data : (res.data?.invitations ?? []);
+    return list.map((item) => ({
+      ...item,
+      tripName: decodeOptionalHtmlEntities(item.tripName),
+      username: decodeOptionalHtmlEntities(item.username),
+      nickname: decodeOptionalHtmlEntities(item.nickname),
+      invitorName: decodeOptionalHtmlEntities(item.invitorName),
+    }));
   },
 
   /** POST /v1/trips/:tripId/invitations?action=accept|reject */
@@ -702,19 +680,15 @@ const tripService = {
     tripId: string,
     userId: string
   ): Promise<InviteTripMemberResponse> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return { tripId, userId, status: 'invited' };
-    }
     const res = await apiClient.post<InviteTripMemberResponse>(`/trips/${tripId}/invite/${userId}`);
     return res.data;
   },
 
-  /** PATCH /v1/trips/:tripId/members/:userId — Đổi biệt danh hoặc phân quyền admin/member */
+  /** PATCH /v1/trips/:tripId/members/:userId — Đổi biệt danh thành viên */
   updateTripMember: async (
     tripId: string,
     userId: string,
-    payload: { nickname?: string; role?: 'admin' | 'member' }
+    payload: { nickname?: string }
   ): Promise<TripMember> => {
     const res = await apiClient.patch<RawBackendMember>(
       `/trips/${tripId}/members/${userId}`,
@@ -725,20 +699,16 @@ const tripService = {
 
   /** GET /v1/trips/:id/join-requests */
   getJoinRequests: async (id: string): Promise<TripJoinRequestItem[]> => {
-    if (USE_MOCK) return [];
-    try {
-      const res = await apiClient.get<
-        { joinRequests?: TripJoinRequestItem[] } | TripJoinRequestItem[]
-      >(`/trips/${id}/join-requests`);
-      const list = Array.isArray(res.data) ? res.data : (res.data?.joinRequests ?? []);
-      return list.map((item) => ({
-        ...item,
-        username: decodeOptionalHtmlEntities(item.username),
-        nickname: decodeOptionalHtmlEntities(item.nickname),
-      }));
-    } catch {
-      return [];
-    }
+    const res = await apiClient.get<
+      { joinRequests?: TripJoinRequestItem[] } | TripJoinRequestItem[]
+    >(`/trips/${id}/join-requests`);
+    const list = Array.isArray(res.data) ? res.data : (res.data?.joinRequests ?? []);
+    return list.map((item) => ({
+      ...item,
+      username: decodeOptionalHtmlEntities(item.username),
+      nickname: decodeOptionalHtmlEntities(item.nickname),
+      message: decodeOptionalHtmlEntities(item.message),
+    }));
   },
 
   /** POST /v1/trips/:id/join-requests/:userId?action=... */
@@ -747,7 +717,6 @@ const tripService = {
     userId: string,
     action: 'accept' | 'reject'
   ): Promise<void> => {
-    if (USE_MOCK) return;
     await apiClient.post(`/trips/${tripId}/join-requests/${userId}`, null, {
       params: { action },
     });
@@ -755,38 +724,23 @@ const tripService = {
 
   /** POST /v1/trips/:id/leave */
   leaveTrip: async (id: string): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(400);
-      mockDb.trips = mockDb.trips.filter((t) => t.id !== id);
-      return;
-    }
     await apiClient.post(`/trips/${id}/leave`);
     inviteLinkCache.delete(id);
   },
 
   /** DELETE /v1/trips/:id */
   deleteTrip: async (id: string): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(400);
-      mockDb.trips = mockDb.trips.filter((t) => t.id !== id);
-      return;
-    }
     await apiClient.delete(`/trips/${id}`);
     inviteLinkCache.delete(id);
   },
 
   /** GET /v1/trips/:id/members */
   getTripMembers: async (id: string): Promise<TripMember[]> => {
-    if (USE_MOCK) return [];
-    try {
-      const res = await apiClient.get<
-        { members?: RawBackendMember[] } | RawBackendMember[]
-      >(`/trips/${id}/members`);
-      const list = Array.isArray(res.data) ? res.data : (res.data?.members ?? []);
-      return list.map(mapBackendMemberToFrontend);
-    } catch {
-      return [];
-    }
+    const res = await apiClient.get<
+      { members?: RawBackendMember[] } | RawBackendMember[]
+    >(`/trips/${id}/members`);
+    const list = Array.isArray(res.data) ? res.data : (res.data?.members ?? []);
+    return list.map(mapBackendMemberToFrontend);
   },
 
   /** DELETE /v1/trips/:tripId/members/:userId - Kick member khỏi chuyến đi */
@@ -796,10 +750,6 @@ const tripService = {
 
   /** PATCH /v1/trips/:id/active - Leader kích hoạt chuyến đi bắt đầu tracking realtime */
   startTrip: async (tripId: string): Promise<{ message: string }> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return { message: 'trip started' };
-    }
     try {
       const res = await apiClient.patch<{ message: string }>(`/trips/${tripId}/active`);
       return res.data;
@@ -819,10 +769,6 @@ const tripService = {
 
   /** POST /v1/trips/:id/complete - Leader xác nhận hoàn tất / kết thúc chuyến đi */
   completeTrip: async (tripId: string): Promise<{ message: string }> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return { message: 'trip completed' };
-    }
     try {
       const res = await apiClient.post<{ message: string }>(`/trips/${tripId}/complete`);
       return res.data;
@@ -842,10 +788,6 @@ const tripService = {
 
   /** GET /v1/trips/:tripId/draft - Lấy danh sách điểm nháp (inbox) của chuyến đi */
   getDraftDestinations: async (tripId: string): Promise<DraftDestinationsResult> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { destinations: [] };
-    }
     const res = await apiClient.get<DraftDestinationsResult | BackendStopResponse[]>(
       `/trips/${tripId}/draft`
     );
@@ -865,10 +807,6 @@ const tripService = {
     tripId: string,
     destinationId: string
   ): Promise<DraftDestinationsResult> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { destinations: [] };
-    }
     const res = await apiClient.post<DraftDestinationsResult>(`/trips/${tripId}/draft`, {
       destinationId,
     });
@@ -884,10 +822,6 @@ const tripService = {
     placeId: string,
     placeName: string
   ): Promise<SaveDraftPlaceResult> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { saved: true };
-    }
     const loc = await planningService.ensureLocation(placeId);
     const dest = await planningService.forkLocation(loc.locationId, {
       name: placeName || loc.name,
@@ -932,10 +866,6 @@ const tripService = {
    * Không nuốt lỗi 403/404 im lặng; rethrow để caller xử lý phù hợp.
    */
   getTripGraph: async (tripId: string): Promise<TripDetailResponse | null> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return null;
-    }
     const res = await apiClient.get<TripDetailResponse>(`/trips/${tripId}/graph`);
     return res.data;
   },
@@ -946,10 +876,6 @@ const tripService = {
     branches: string[][],
     openTail: boolean[]
   ): Promise<TripDetailResponse> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { id: tripId, name: '', status: 'planning', branches: [] };
-    }
     const res = await apiClient.put<TripDetailResponse>(`/trips/${tripId}/graph`, {
       branches,
       openTail,
@@ -970,10 +896,6 @@ const tripService = {
 
   /** GET /v1/trips/:tripId/travels */
   getStoredTravels: async (tripId: string): Promise<StoredTravelsResponse> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return { branches: [] };
-    }
     const res = await apiClient.get<StoredTravelsResponse>(`/trips/${tripId}/travels`);
     return {
       branches: Array.isArray(res.data?.branches) ? res.data.branches : [],
@@ -982,10 +904,6 @@ const tripService = {
 
   /** POST /v1/trips/:tripId/travels */
   computeStoredTravels: async (tripId: string): Promise<StoredTravelsResponse> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return { branches: [] };
-    }
     const res = await apiClient.post<StoredTravelsResponse>(`/trips/${tripId}/travels`);
     return {
       branches: Array.isArray(res.data?.branches) ? res.data.branches : [],
@@ -1011,10 +929,6 @@ const tripService = {
     userId: string,
     branchId: string
   ): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(200);
-      return;
-    }
     await apiClient.put(`/trips/${tripId}/assign`, {
       userId,
       branchId,
@@ -1029,16 +943,6 @@ const tripService = {
   ): Promise<BranchMetadataResponse> => {
     if (data.color !== undefined && data.color.trim() !== '' && !isValidBranchHexColor(data.color)) {
       throw new Error('Mã màu nhánh không hợp lệ. Vui lòng chọn màu theo định dạng #RRGGBB.');
-    }
-    if (USE_MOCK) {
-      await delay(200);
-      return {
-        id: branchId,
-        label: data.label || '',
-        description: data.description || '',
-        color: data.color || '',
-        isDraft: false,
-      };
     }
     const res = await apiClient.patch<BranchMetadataResponse>(
       `/trips/${tripId}/branches/${branchId}`,

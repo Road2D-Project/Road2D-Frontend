@@ -2,7 +2,7 @@
  * CustomDateTimePickerModal.tsx
  * Bộ chọn ngày và giờ xuất phát tuỳ biến theo tông màu Road2D (#CD8554, #5D3A29, #FDFBF7).
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -54,6 +54,17 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
   );
 
   const [activeTab, setActiveTab] = useState<'date' | 'time'>('date');
+
+  useEffect(() => {
+    if (!visible) return;
+    const d = initialDate || new Date();
+    setSelectedYear(d.getFullYear());
+    setSelectedMonth(d.getMonth());
+    setSelectedDay(d.getDate());
+    setSelectedHour(d.getHours());
+    setSelectedMinute((Math.round(d.getMinutes() / 5) * 5) % 60);
+    setActiveTab('date');
+  }, [visible, initialDate]);
 
   // Tính toán số ngày trong tháng
   const daysInMonth = useMemo(() => {
@@ -129,7 +140,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
     const dayName = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'][
       d.getDay()
     ];
-    return `${pad(selectedHour)}:${pad(selectedMinute)} · ${dayName}, ${pad(selectedDay)}/${pad(
+    return `${pad(selectedHour)}:${pad(selectedMinute)}, ${dayName}, ${pad(selectedDay)}/${pad(
       selectedMonth + 1
     )}/${selectedYear}`;
   }, [selectedYear, selectedMonth, selectedDay, selectedHour, selectedMinute]);
@@ -346,6 +357,7 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingBottom: 28,
     maxHeight: '85%',
+    overflow: 'hidden',
   },
   header: {
     flexDirection: 'row',
@@ -381,6 +393,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     borderWidth: 1,
     borderColor: C.border,
+    overflow: 'hidden',
   },
   previewText: {
     fontSize: 13.5,
@@ -394,6 +407,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 3,
     marginBottom: 14,
+    overflow: 'hidden',
   },
   tabBtn: {
     flex: 1,
@@ -427,6 +441,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.border,
     minHeight: 280,
+    overflow: 'hidden',
   },
   monthNav: {
     flexDirection: 'row',
@@ -499,6 +514,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.border,
     height: 280,
+    overflow: 'hidden',
   },
   timeCol: {
     flex: 1,

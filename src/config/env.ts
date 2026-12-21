@@ -1,15 +1,23 @@
 /**
  * env.ts — Cấu hình runtime đọc từ biến EXPO_PUBLIC_*.
- *
- * USE_MOCK = true  → mọi service trả MOCK DATA (backend chưa xong).
- * USE_MOCK = false → service gọi API thật qua axios.
- *
- * Mặc định BẬT mock. Khi backend sẵn sàng: đặt EXPO_PUBLIC_USE_MOCK=false trong .env.local.
  */
-export const USE_MOCK: boolean = process.env.EXPO_PUBLIC_USE_MOCK === 'true' ? true : false;
+function normalizeApiBaseUrl(raw?: string): string {
+  let base = (raw || 'http://192.168.1.162:8080/v1').trim();
+  if (!/^https?:\/\//i.test(base)) {
+    base = `http://${base}`;
+  }
+  base = base.replace(/\/+$/, '');
+  if (base.endsWith('/api/v1')) {
+    base = base.replace(/\/api\/v1$/, '/v1');
+  } else if (!base.endsWith('/v1')) {
+    base = `${base}/v1`;
+  }
+  return base;
+}
 
-export const API_BASE_URL: string =
-  process.env.EXPO_PUBLIC_API_URL || 'http://192.168.1.162:8080/v1';
+export const API_BASE_URL: string = normalizeApiBaseUrl(
+  process.env.EXPO_PUBLIC_API_URL
+);
 
 export const GOONG_MAP_KEY: string =
   process.env.EXPO_PUBLIC_GOONG_MAP_KEY || '';

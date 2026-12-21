@@ -2,7 +2,6 @@ import React from 'react';
 import { View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
-import { useFonts } from 'expo-font';
 import { colors } from '../theme/colors';
 import type { TabParamList } from '../types/navigation';
 
@@ -15,8 +14,7 @@ import ProfileScreen from '../screens/profile/ProfileScreen';
 const Tab = createBottomTabNavigator<TabParamList>();
 
 /**
- * TabIcon — wrapper đảm bảo Ionicons font luôn được load trước khi render icon.
- * Dùng useFonts hook thay vì static Font.isLoaded() để tránh race condition.
+ * TabIcon — hiển thị icon tab đồng bộ (font Ionicons đã được preload ở App.js).
  */
 const TabIcon = ({
   name,
@@ -25,8 +23,6 @@ const TabIcon = ({
   name: keyof typeof Ionicons.glyphMap;
   focused: boolean;
 }) => {
-  const [fontsLoaded] = useFonts(Ionicons.font);
-
   return (
     <View
       style={{
@@ -36,18 +32,14 @@ const TabIcon = ({
         borderRadius: 16,
         alignItems: 'center',
         justifyContent: 'center',
+        overflow: 'hidden',
       }}
     >
-      {fontsLoaded ? (
-        <Ionicons
-          name={name}
-          size={22}
-          color={focused ? '#FFFFFF' : '#795548'}
-        />
-      ) : (
-        // Placeholder giữ chỗ để layout không bị giật
-        <View style={{ width: 22, height: 22 }} />
-      )}
+      <Ionicons
+        name={name}
+        size={22}
+        color={focused ? '#FFFFFF' : '#795548'}
+      />
     </View>
   );
 };
@@ -57,15 +49,21 @@ const TabNavigator = () => {
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
+        animation: 'shift',
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: '#795548',
         tabBarStyle: {
-          backgroundColor: '#F9F6F0',
+          backgroundColor: '#FAF7F2',
           borderTopWidth: 1,
-          borderTopColor: colors.border,
-          height: 85,
-          paddingBottom: 25,
+          borderTopColor: colors.borderLight,
+          height: 84,
+          paddingBottom: 24,
           paddingTop: 8,
+          elevation: 14,
+          shadowColor: colors.heading,
+          shadowOffset: { width: 0, height: -4 },
+          shadowOpacity: 0.08,
+          shadowRadius: 10,
         },
         tabBarLabelStyle: {
           fontSize: 11,

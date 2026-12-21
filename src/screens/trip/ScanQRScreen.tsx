@@ -31,6 +31,10 @@ import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { ScanQRScreenNavigationProp, ScanQRRouteProp } from '../../types/navigation';
 import tripService from '../../services/api/tripService';
+import { useTripStore } from '../../store/useTripStore';
+import { LoadingScreen } from '../../components/common/LoadingScreen';
+import { getTripErrorMessage } from '../../utils/tripError';
+import { copyOrShareErrorReport } from '../../utils/apiError';
 import { colors } from '../../theme/colors';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -80,7 +84,7 @@ const ScanQRScreen = () => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [scanned, setScanned] = useState(false);
   const isProcessingRef = useRef(false);
-  const initialTokenHandledRef = useRef(false);
+  const lastHandledTokenRef = useRef<string | null>(null);
 
   // Modal trạng thái: Đã ở trong chuyến đi
   const [alreadyMemberModal, setAlreadyMemberModal] = useState<{
@@ -118,6 +122,7 @@ const ScanQRScreen = () => {
 
     try {
       const joinedTrip = await tripService.joinTrip(token);
+      await useTripStore.getState().fetchTrips().catch(() => {});
       const targetTripId = joinedTrip.id || tripId;
       const isPending =
         joinedTrip.isPendingJoinRequest ||
@@ -156,16 +161,42 @@ const ScanQRScreen = () => {
           tripId: matchedTripId,
         });
       } else if (status === 404 || errorMsg.includes('not found')) {
+        const msg = getTripErrorMessage(
+          err,
+          'Mã mời không tồn tại hoặc đã bị hủy bỏ bởi trưởng nhóm.'
+        );
         Alert.alert(
           'Không tìm thấy chuyến đi',
-          'Mã mời không tồn tại hoặc đã bị hủy bỏ bởi trưởng nhóm.',
-          [{ text: 'Quét lại', onPress: () => { setScanned(false); } }]
+          msg,
+          [
+            {
+              text: 'Sao chép / Gửi lỗi',
+              onPress: () => {
+                setScanned(false);
+                void copyOrShareErrorReport('Không tìm thấy chuyến đi', msg);
+              },
+            },
+            { text: 'Quét lại', onPress: () => { setScanned(false); } },
+          ]
         );
       } else {
+        const msg = getTripErrorMessage(
+          err,
+          'Đã có lỗi xảy ra khi tham gia chuyến đi. Vui lòng thử lại sau.'
+        );
         Alert.alert(
           'Không thể tham gia',
-          errorMsg || 'Đã có lỗi xảy ra khi tham gia chuyến đi. Vui lòng thử lại sau.',
-          [{ text: 'Thử lại', onPress: () => { setScanned(false); } }]
+          msg,
+          [
+            {
+              text: 'Sao chép / Gửi lỗi',
+              onPress: () => {
+                setScanned(false);
+                void copyOrShareErrorReport('Không thể tham gia chuyến đi', msg);
+              },
+            },
+            { text: 'Thử lại', onPress: () => { setScanned(false); } },
+          ]
         );
       }
     } finally {
@@ -177,8 +208,8 @@ const ScanQRScreen = () => {
   // Tự động xử lý token khi mở qua deep link road2d://join/:initialToken
   useEffect(() => {
     const initialToken = route.params?.initialToken?.trim();
-    if (initialToken && !initialTokenHandledRef.current) {
-      initialTokenHandledRef.current = true;
+    if (initialToken && lastHandledTokenRef.current !== initialToken) {
+      lastHandledTokenRef.current = initialToken;
       handleJoinByToken(initialToken);
     }
   }, [route.params?.initialToken, handleJoinByToken]);
@@ -191,6 +222,7 @@ const ScanQRScreen = () => {
 
   /** Chọn ảnh từ máy và quét QR qua scanFromURLAsync */
   const handlePickImage = async () => {
+    setScanned(true);
     try {
       const pickerResult = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -199,6 +231,7 @@ const ScanQRScreen = () => {
       });
 
       if (pickerResult.canceled || !pickerResult.assets?.[0]?.uri) {
+        setScanned(false);
         return;
       }
 
@@ -216,21 +249,31 @@ const ScanQRScreen = () => {
           [{ text: 'Đồng ý' }]
         );
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsProcessing(false);
-      Alert.alert(
-        'Lỗi đọc ảnh',
-        err?.message || 'Không thể đọc hình ảnh đã chọn. Vui lòng thử lại.'
+      const msg = getTripErrorMessage(
+        err,
+        'Không thể đọc hình ảnh đã chọn. Vui lòng thử lại.'
       );
+      Alert.alert('Lỗi đọc ảnh', msg, [
+        {
+          text: 'Sao chép / Gửi lỗi',
+          onPress: () => {
+            void copyOrShareErrorReport('Lỗi đọc ảnh QR', msg);
+          },
+        },
+        { text: 'Đóng', style: 'cancel' },
+      ]);
     }
   };
 
   return (
     <View style={styles.root}>
       {!permission ? (
-        <View style={styles.loadingCenter}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+        <SafeAreaView style={styles.permissionContainer}>
+          <StatusBar barStyle="dark-content" />
+          <LoadingScreen message="Đang kiểm tra quyền máy ảnh..." />
+        </SafeAreaView>
       ) : !permission.granted ? (
         <SafeAreaView style={styles.permissionContainer}>
           <StatusBar barStyle="dark-content" />
@@ -633,6 +676,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     borderRadius: 18,
     alignItems: 'center',
+    overflow: 'hidden',
   },
   processingText: {
     marginTop: 14,
@@ -743,6 +787,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     width: '100%',
     maxWidth: 340,
+    overflow: 'hidden',
     ...Platform.select({
       ios: {
         shadowColor: '#000',

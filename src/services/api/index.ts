@@ -1,9 +1,10 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import tokenStorage from '../storage/tokenStorage';
 import { clearRuntimeCache } from '../storage/runtimeCache';
+import { clearGoongCaches } from './goongMapService';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useSimulationStore } from '../../store/useSimulationStore';
-import { API_BASE_URL, USE_MOCK } from '../../config/env';
+import { API_BASE_URL } from '../../config/env';
 import { decodeHtmlEntitiesInPayload } from '../../utils/htmlEntities';
 
 const apiClient = axios.create({
@@ -27,14 +28,32 @@ apiClient.interceptors.request.use(
 );
 
 // ─── Response interceptor: 401 → refresh token → retry, fail → logout ───────
-//
-// Chỉ có tác dụng khi gọi API thật (USE_MOCK=false). Service mock không đi qua axios
-// nên không bao giờ kích hoạt đoạn này.
-//
-// TODO BACKEND: xác nhận endpoint refresh (/auth/user/refresh) và shape response
-// { access_token } — đang theo authService.refreshToken.
 
-type RetriableConfig = InternalAxiosRequestConfig & { _retry?: boolean };
+type RetriableConfig = InternalAxiosRequestConfig & {
+  _retry?: boolean;
+  _transientRetryCount?: number;
+};
+
+const PERMANENT_503_SUBSTRINGS = [
+  'r2 storage is not configured',
+  'invalid media configuration',
+  'goong_playground_key is not set',
+];
+
+function isPermanentServiceConfigError(error: AxiosError): boolean {
+  const data = error.response?.data as { message?: unknown; error?: unknown } | undefined;
+  const raw = [data?.message, data?.error]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+  if (!raw) return false;
+  return PERMANENT_503_SUBSTRINGS.some((sub) => raw.includes(sub));
+}
+
+const waitMs = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 let isRefreshing = false;
 /** Các request gặp 401 trong lúc đang refresh sẽ xếp hàng chờ token mới. */
@@ -54,6 +73,7 @@ export const registerOnForceLogout = (cb: () => void) => {
 const forceLogout = async () => {
   await tokenStorage.clearTokens();
   clearRuntimeCache();
+  clearGoongCaches();
   useSimulationStore.getState().stop();
   useAuthStore.getState().logout();
   onForceLogoutCallbacks.forEach((cb) => {
@@ -86,7 +106,32 @@ apiClient.interceptors.response.use(
     }
     const original = error.config as RetriableConfig | undefined;
 
-    if (USE_MOCK || error.response?.status !== 401 || !original || original._retry) {
+    // Auto-retry an toàn tối đa 2 lần cho GET khi gặp lỗi 502/503/504 tạm thời hoặc mạng thoáng qua.
+    // Bỏ qua ngay nếu là lỗi cấu hình cố định (ví dụ BE thiếu biến R2_*) để không bắt người dùng chờ vô ích.
+    const status = error.response?.status;
+    const isSafeGet = Boolean(original) && (original?.method || 'get').toLowerCase() === 'get';
+    const isTransientStatus =
+      (status === 502 || status === 503 || status === 504) &&
+      !isPermanentServiceConfigError(error);
+    const isTransientNetwork =
+      !error.response && (error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED');
+    const retryCount = original?._transientRetryCount ?? 0;
+
+    if (
+      original &&
+      isSafeGet &&
+      error.code !== 'ERR_CANCELED' &&
+      !SKIP_REFRESH_PATHS.some((path) => original.url?.includes(path)) &&
+      retryCount < 2 &&
+      (isTransientStatus || isTransientNetwork)
+    ) {
+      const nextAttempt = retryCount + 1;
+      original._transientRetryCount = nextAttempt;
+      await waitMs(nextAttempt === 1 ? 600 : 1500);
+      return apiClient(original);
+    }
+
+    if (error.response?.status !== 401 || !original || original._retry) {
       return Promise.reject(error);
     }
     // Không refresh cho chính các endpoint auth (tránh vòng lặp)

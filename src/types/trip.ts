@@ -22,21 +22,23 @@ export type TripStatus =
   | 'stay'
   | 'cancelled';
 
-/** Vai trò hệ thống / phân quyền quản trị của thành viên (utils/enum/TripRole.go) */
+/**
+ * Vai trò hệ thống / phân quyền quản trị của thành viên (utils/enum/TripRole.go).
+ * Lưu ý: giữ 'admin' trong BackendTripRole để tương thích DTO Backend;
+ * ở giao diện Frontend chỉ phân quyền 'leader' (Trưởng đoàn) và 'member' (Thành viên).
+ */
 export type BackendTripRole = 'leader' | 'member' | 'admin';
 
 /** Vai trò vị trí di chuyển trong đoàn xe khi đi phượt */
 export type TripRole =
   | 'LEADER'
-  | 'ADMIN'
   | 'MEMBER'
   | 'SWEEPER'
   | 'RIDER'
   | 'PILLION'
   | 'CAR'
   | 'leader'
-  | 'member'
-  | 'admin';
+  | 'member';
 
 /** Subscription Tier của chuyến đi (utils/enum/TripType.go) */
 export type TripType = 'bronze' | 'silver' | 'gold' | 'diamond';
@@ -84,6 +86,14 @@ export interface TripMember {
   accepted: boolean;
 }
 
+export interface TripRouteEndpoint {
+  destinationId: string;
+  locationId?: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
+
 export interface Trip {
   id: string;
   name: string;
@@ -99,6 +109,10 @@ export interface Trip {
   vehicle: VehicleType;
   maxMembers: number;
   currentMembers?: number;
+  activeMemberCount?: number;
+  canRequestJoin?: boolean;
+  origin?: TripRouteEndpoint | null;
+  destination?: TripRouteEndpoint | null;
   isPublic: boolean;
   note?: string;
   inviteCode: string;
@@ -121,7 +135,7 @@ export interface Trip {
   route?: any;
 }
 
-/** Khớp với DTO Backend TripResponse (module/trip/model/response/TripResponse.go) */
+/** Khớp với DTO Backend TripResponse / TripViewerResponse (module/trip/model/response/) */
 export interface BackendTripResponse {
   id: string;
   ownerId: string;
@@ -136,6 +150,11 @@ export interface BackendTripResponse {
   note: string;
   imageUrl?: string;
   myRole?: BackendTripRole;
+  origin?: TripRouteEndpoint | null;
+  destination?: TripRouteEndpoint | null;
+  activeMemberCount?: number;
+  myMembershipStatus?: MembershipStatus | null;
+  canRequestJoin?: boolean;
   createdTime: string;
   updatedTime: string;
 }

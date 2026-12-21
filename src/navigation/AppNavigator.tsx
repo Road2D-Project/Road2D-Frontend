@@ -11,9 +11,11 @@ import CreateRouteScreen from '../screens/trip/CreateRouteScreen';
 import AllUpcomingTripsScreen from '../screens/home/AllUpcomingTripsScreen';
 import TripHistoryScreen from '../screens/home/TripHistoryScreen';
 import ConversationScreen from '../screens/chat/ConversationScreen';
+import ConversationDetailsScreen from '../screens/chat/ConversationDetailsScreen';
 import ScanQRScreen from '../screens/trip/ScanQRScreen';
 import CreateBranchScreen from '../screens/trip/CreateBranchScreen';
 import NotificationScreen from '../screens/home/NotificationScreen';
+import CreatePostScreen from '../screens/community/CreatePostScreen';
 import FriendsScreen from '../screens/profile/FriendsScreen';
 import GroupsScreen from '../screens/profile/GroupsScreen';
 import TabNavigator from './TabNavigator';
@@ -66,10 +68,23 @@ const AppNavigator = () => {
       .then((me) => {
         if (isActive && me) {
           useAuthStore.getState().updateUser({
+            id: me.id,
             username: me.username,
+            displayName: me.displayName,
+            name: me.displayName || me.username,
+            nickname: me.displayName || me.username,
+            bio: me.bio,
+            vehicleName: me.vehicleName,
+            vehicle: me.vehicleName,
+            vehicleNote: me.vehicleNote ?? '',
+            vehicleId: me.vehicleNote ?? '',
             email: me.email,
+            numberPhone: me.numberPhone,
             phone: me.numberPhone || undefined,
-            avatar: me.avatarUrl || undefined,
+            avatar: me.avatarUrl || '',
+            avatarUrl: me.avatarUrl,
+            followerCount: me.followerCount,
+            followingCount: me.followingCount,
           });
         }
       })
@@ -87,24 +102,46 @@ const AppNavigator = () => {
 
   return (
     <NavigationContainer linking={linkingConfig}>
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Navigator
+        screenOptions={{
+          headerShown: false,
+          animation: 'slide_from_right',
+          animationDuration: 260,
+          gestureEnabled: true,
+        }}
+      >
         {!isAuthenticated ? (
           // --- Chưa đăng nhập ---
-          <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen
+            name="Login"
+            component={LoginScreen}
+            options={{
+              animation: 'fade',
+              animationTypeForReplace: 'pop',
+            }}
+          />
         ) : (
           // --- Đã đăng nhập ---
           <>
             {/* Main (Tabs) */}
-            <Stack.Screen name="Home" component={TabNavigator} />
+            <Stack.Screen name="Home" component={TabNavigator} options={{ animation: 'fade' }} />
 
             {/* Trip flow */}
             <Stack.Screen name="TripDetails" component={TripDetailsScreen} />
-            <Stack.Screen name="CreateTrip" component={CreateTripScreen} />
+            <Stack.Screen
+              name="CreateTrip"
+              component={CreateTripScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
             <Stack.Screen name="TeamRoster" component={TeamRosterScreen} />
             <Stack.Screen name="LiveTracking" component={LiveTrackingScreen} />
 
             {/* Route flow */}
-            <Stack.Screen name="CreateRoute" component={CreateRouteScreen} />
+            <Stack.Screen
+              name="CreateRoute"
+              component={CreateRouteScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
 
             {/* List screens */}
             <Stack.Screen name="AllUpcomingTrips" component={AllUpcomingTripsScreen} />
@@ -112,19 +149,47 @@ const AppNavigator = () => {
 
             {/* Chat */}
             <Stack.Screen name="Conversation" component={ConversationScreen} />
+            <Stack.Screen name="ConversationDetails" component={ConversationDetailsScreen} />
+
+            {/* Community Post Composer */}
+            <Stack.Screen
+              name="CreatePost"
+              component={CreatePostScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
 
             {/* Branch flow */}
-            <Stack.Screen name="CreateBranch" component={CreateBranchScreen} />
+            <Stack.Screen
+              name="CreateBranch"
+              component={CreateBranchScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
 
             {/* QR Scanner */}
-            <Stack.Screen name="ScanQR" component={ScanQRScreen} />
+            <Stack.Screen
+              name="ScanQR"
+              component={ScanQRScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
 
             {/* Notification */}
-            <Stack.Screen name="Notification" component={NotificationScreen} />
+            <Stack.Screen
+              name="Notification"
+              component={NotificationScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
 
             {/* Friends & Groups */}
-            <Stack.Screen name="Friends" component={FriendsScreen} />
-            <Stack.Screen name="Groups" component={GroupsScreen} />
+            <Stack.Screen
+              name="Friends"
+              component={FriendsScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
+            <Stack.Screen
+              name="Groups"
+              component={GroupsScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
           </>
         )}
       </Stack.Navigator>

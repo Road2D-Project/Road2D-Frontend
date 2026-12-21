@@ -1,10 +1,23 @@
 /**
- * tripError.ts — Chuẩn hoá lỗi từ Road2D-Backend (module/trip & module/maps) sang tiếng Việt rõ ràng.
+ * tripError.ts — Chuẩn hoá lỗi từ Road2D-Backend (module/trip & module/maps) sang tiếng Việt rõ ràng,
+ * kèm khối [Chẩn đoán: ...] và hộp thoại có nút "Sao chép / Gửi lỗi" cho điện thoại demo.
  */
+
+import { Alert } from 'react-native';
+import {
+  appendDiagnosticTag,
+  copyOrShareErrorReport,
+  DIAGNOSTIC_MARKER,
+  extractRawBackendMessage,
+  getApiErrorMessage,
+  getApiFieldErrors,
+  getApiStatus,
+} from './apiError';
 
 interface AxiosLikeError {
   message?: string;
   code?: string;
+  isAxiosError?: boolean;
   response?: {
     status?: number;
     data?: {
@@ -15,16 +28,28 @@ interface AxiosLikeError {
   };
 }
 
-function extractErrorMeta(err: unknown): { status?: number; raw: string; lower: string } {
+function extractErrorMeta(err: unknown): {
+  status?: number;
+  raw: string;
+  lower: string;
+  code?: string;
+  hasResponse: boolean;
+} {
   if (!err || typeof err !== 'object') {
     const raw = typeof err === 'string' ? err : '';
-    return { status: undefined, raw, lower: raw.toLowerCase() };
+    return { status: undefined, raw, lower: raw.toLowerCase(), hasResponse: false };
   }
   const e = err as AxiosLikeError;
-  const status = e.response?.status;
-  const dataMsg = e.response?.data?.message || e.response?.data?.error || e.response?.data?.detail;
+  const status = getApiStatus(err);
+  const dataMsg = extractRawBackendMessage(err);
   const raw = String(dataMsg || e.message || '').trim();
-  return { status, raw, lower: raw.toLowerCase() };
+  return {
+    status,
+    raw,
+    lower: raw.toLowerCase(),
+    code: e.code,
+    hasResponse: Boolean(e.response),
+  };
 }
 
 export function isRosterLockedError(err: unknown): boolean {
@@ -50,11 +75,15 @@ export function isPlanningConflictError(err: unknown): boolean {
   );
 }
 
-export function getTripErrorMessage(
+function resolveTripSummaryMessage(
   err: unknown,
-  fallback: string = 'Đã xảy ra lỗi. Vui lòng thử lại.'
+  fallback: string
 ): string {
-  const { status, raw, lower } = extractErrorMeta(err);
+  const { status, raw, lower, code, hasResponse } = extractErrorMeta(err);
+
+  if (err instanceof Error && err.message.includes(DIAGNOSTIC_MARKER)) {
+    return err.message;
+  }
 
   // 409 Conflict mappings
   if (isRosterLockedError(err)) {
@@ -111,7 +140,7 @@ export function getTripErrorMessage(
     return 'Bạn không đủ quyền hạn để thực hiện thao tác này.';
   }
   if (status === 403 && lower.includes('only update your own nickname')) {
-    return 'Bạn chỉ có thể thay đổi biệt danh của chính mình.';
+    return 'Hiện tại máy chủ chỉ cho phép mỗi thành viên tự đổi biệt danh của chính mình.';
   }
   if (status === 403 && lower.includes('cannot change the leader role')) {
     return 'Không thể thay đổi vai trò của Trưởng đoàn.';
@@ -125,7 +154,7 @@ export function getTripErrorMessage(
     return 'Chuyến đi cần có ít nhất 1 bạn bè cùng tham gia.';
   }
   if (lower.includes('member limit policy is not set')) {
-    return 'Hạng chuyến đi này hiện chưa được hỗ trợ. Vui lòng chọn hạng Bronze.';
+    return 'Loại chuyến đi hiện không hợp lệ. Vui lòng thử lại.';
   }
   if (lower.includes('color must be a hex code')) {
     return 'Mã màu nhánh không hợp lệ. Vui lòng chọn màu theo định dạng #RRGGBB.';
@@ -135,6 +164,9 @@ export function getTripErrorMessage(
   }
   if (lower.includes('draft branch is excluded')) {
     return 'Không thể thực hiện thao tác tuyến đường trên danh sách điểm nháp.';
+  }
+  if (lower.includes('goong_playground_key is not set')) {
+    return 'Máy chủ chưa cấu hình khoá Goong Map.';
   }
 
   // 404 Not Found
@@ -159,15 +191,33 @@ export function getTripErrorMessage(
     return 'Dịch vụ bản đồ Goong tạm thời phản hồi lỗi. Vui lòng thử lại sau.';
   }
   if (status === 503 || lower.includes('quota unavailable')) {
+    // Không nuốt message cụ thể từ Backend nếu không phải "service unavailable" chung chung
+    if (lower.includes('quota unavailable')) {
+      return 'Dịch vụ bản đồ hoặc hạn mức tuyến đường tạm thời không khả dụng.';
+    }
+    const backendDataMsg = extractRawBackendMessage(err);
+    if (
+      backendDataMsg &&
+      backendDataMsg.toLowerCase() !== 'service unavailable' &&
+      backendDataMsg.toLowerCase() !== 'rate limiter temporarily unavailable'
+    ) {
+      return getApiErrorMessage(err, 'Dịch vụ tạm thời gián đoạn. Vui lòng thử lại sau ít phút.');
+    }
     return 'Dịch vụ tạm thời gián đoạn. Vui lòng thử lại sau ít phút.';
   }
 
   // Network / timeout errors
-  if (lower.includes('network error')) {
-    return 'Không có kết nối mạng. Vui lòng kiểm tra kết nối và thử lại.';
+  if (!hasResponse && (code === 'ERR_NETWORK' || lower.includes('network error'))) {
+    return 'Không có kết nối mạng hoặc không liên lạc được máy chủ. Vui lòng kiểm tra kết nối và thử lại.';
   }
-  if (lower.includes('timeout')) {
-    return 'Kết nối tới máy chủ quá thời gian. Vui lòng thử lại.';
+  if (!hasResponse && (code === 'ECONNABORTED' || lower.includes('timeout'))) {
+    return 'Kết nối tới máy chủ quá thời gian chờ. Vui lòng thử lại.';
+  }
+
+  // Field validation errors nếu có
+  const fieldValues = Object.values(getApiFieldErrors(err));
+  if (fieldValues.length > 0) {
+    return fieldValues.join('; ');
   }
 
   if (
@@ -179,4 +229,41 @@ export function getTripErrorMessage(
   }
 
   return fallback;
+}
+
+export function getTripErrorMessage(
+  err: unknown,
+  fallback: string = 'Đã xảy ra lỗi. Vui lòng thử lại.',
+  context?: string
+): string {
+  const resolved = resolveTripSummaryMessage(err, fallback);
+  return appendDiagnosticTag(resolved, err, context);
+}
+
+/**
+ * Hiển thị Alert lỗi luồng Trip có sẵn khối [Chẩn đoán: ...] và nút 1-chạm "Sao chép / Gửi lỗi".
+ */
+export function showTripErrorAlert(
+  title: string,
+  err: unknown,
+  fallback?: string,
+  context?: string
+): void {
+  const message =
+    typeof err === 'string'
+      ? err
+      : getTripErrorMessage(err, fallback, context);
+
+  Alert.alert(title, message, [
+    {
+      text: 'Sao chép / Gửi lỗi',
+      onPress: () => {
+        void copyOrShareErrorReport(title, message);
+      },
+    },
+    {
+      text: 'Đóng',
+      style: 'cancel',
+    },
+  ]);
 }

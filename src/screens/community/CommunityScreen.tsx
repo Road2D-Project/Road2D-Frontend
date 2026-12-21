@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,1140 +6,3149 @@ import {
   ScrollView,
   Image,
   TouchableOpacity,
-  Modal,
+  Pressable,
   TextInput,
-  Platform,
-  KeyboardAvoidingView,
-  Animated,
-  Share,
+  Modal,
   Alert,
+  StatusBar,
+  RefreshControl,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
-import type { CommunityScreenNavigationProp } from '../../types/navigation';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { WebView } from 'react-native-webview';
 import { colors } from '../../theme/colors';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
+import { ResilientImage } from '../../components/common/ResilientImage';
 import { useAuthStore } from '../../store/useAuthStore';
+import socialService, {
+  PostItem,
+  CommentItem,
+  PostAudience,
+  PostType,
+  SocialAsset,
+} from '../../services/api/socialService';
+import assetService, {
+  inferMimeTypeFromFileName,
+  MAX_IMAGE_BYTES,
+  MAX_VIDEO_BYTES,
+} from '../../services/api/assetService';
+import authService from '../../services/api/authService';
+import planningService from '../../services/api/planningService';
+import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
+import tripService, { cleanNote } from '../../services/api/tripService';
+import { decodeHtmlEntities } from '../../utils/htmlEntities';
+import { getApiErrorMessage, showErrorAlert } from '../../utils/apiError';
+import { isSameId } from '../../utils/idUtils';
+import type { CommunityScreenNavigationProp } from '../../types/navigation';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+type FeedTab = 'explore' | 'home' | 'bookmarks';
 
-interface Comment {
-  id: string;
-  author: string;
-  avatar: string;
-  text: string;
-  time: string;
+interface DraftMediaItem {
+  key: string;
+  uri: string;
+  name: string;
+  contentType: string;
+  sizeBytes?: number;
+  existingAssetId?: string;
 }
 
-interface MomentPost {
-  id: string;
-  author: string;
-  avatar: string;
-  time: string;
-  caption: string;
-  location: string;
-  route: string;
-  distance: string;
-  duration: string;
-  images: string[];
-  likes: number;
-  rating: number;
-  ratingCount: number;
-  comments: Comment[];
-}
+const generateUuidV4 = (): string =>
+  'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 
-interface GhepDoanItem {
-  id: string;
-  author: string;
-  avatar: string;
-  type: string;
-  title: string;
-  route: string;
-  vehicle: string;
-  expense: string;
-  req: string;
-}
-
-// ─── Mock Data ────────────────────────────────────────────────────────────────
-
-const MOCK_COMMENTS: Record<string, Comment[]> = {
-  '1': [
-    { id: 'c1', author: 'Linh Hà', avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=80', text: 'Đỉnh quá anh ơi! Lần sau cho em theo với!', time: '1 giờ trước' },
-    { id: 'c2', author: 'Quân Moto', avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80', text: 'Mây đẹp vậy! Cung này mùa nào đẹp nhất vậy?', time: '45 phút trước' },
-    { id: 'c3', author: 'Bảo Ngọc', avatar: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80', text: '5 sao không chê vào đâu được. Đường đi có khó không anh?', time: '20 phút trước' },
-  ],
-  '2': [
-    { id: 'c4', author: 'Minh Xế', avatar: 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80', text: 'Đèo này mùa này đẹp lắm! Review thêm về đường xá đi chị.', time: '3 giờ trước' },
-    { id: 'c5', author: 'Hải Nam', avatar: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?q=80&w=80', text: 'Bảo Lộc ngon, lần trước mình cũng đi cung này!', time: '2 giờ trước' },
-    { id: 'c6', author: 'Lan Phương', avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=80', text: 'Quán cà phê view đồi thông đó tên gì vậy bạn?', time: '1 giờ trước' },
-  ],
-  '3': [
-    { id: 'c7', author: 'Tuấn Đạt', avatar: 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80', text: 'Loop đẹp nhất VN luôn! Lần này đi mấy ngày vậy bạn?', time: '30 phút trước' },
-    { id: 'c8', author: 'Khánh Vy', avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=80', text: 'Mã Pí Lèng hùng vĩ thật sự, ngắm sông Nho Quế từ trên cao không thể nào quên.', time: '15 phút trước' },
-  ],
-  '4': [
-    { id: 'c9', author: 'Trần Long', avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=80', text: 'Ruộng bậc thang Mù Cang Chải tháng 9-10 vàng rực, chụp góc nào cũng như tranh vẽ!', time: '2 giờ trước' },
-    { id: 'c10', author: 'Thảo My', avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?q=80&w=80', text: 'Đèo Khau Phạ mùa này có dù lượn không anh?', time: '1 giờ trước' },
-  ],
-  '5': [
-    { id: 'c11', author: 'Việt Anh', avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=80', text: 'Hải Vân Quan mới phục dựng xong nhìn cổ kính và đẹp ghê, cung ven biển này đi xe côn tay cực phê!', time: '4 giờ trước' },
-  ],
-  '6': [
-    { id: 'c12', author: 'Đức Huy', avatar: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?q=80&w=80', text: 'Cung Bàu Trắng hai bên là đồi cát trắng và hồ sen, chạy xe mát rượi, sống ảo hết nấc!', time: '5 giờ trước' },
-  ],
-  '7': [
-    { id: 'c13', author: 'Ngọc Hân', avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=80', text: 'Cổng trời Ô Quy Hồ ngắm hoàng hôn đỏ rực thì đỉnh nhất Tây Bắc rồi!', time: '6 giờ trước' },
-  ],
+const getAudienceMeta = (
+  audience: PostAudience
+): { label: string; icon: keyof typeof Ionicons.glyphMap } => {
+  if (audience === 'followers') return { label: 'Người theo dõi', icon: 'people-outline' };
+  if (audience === 'private') return { label: 'Riêng tư', icon: 'lock-closed-outline' };
+  return { label: 'Công khai', icon: 'globe-outline' };
 };
 
-const MOMENTS: MomentPost[] = [
-  {
-    id: '1',
-    author: 'Tuấn Đạt',
-    avatar: 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80',
-    time: '2 giờ trước',
-    caption: 'Tà Xùa săn mây thành công sau 2 năm chờ đợi! Đường lên dốc cực kỳ gắt nhưng hoàn toàn xứng đáng. Mây trắng kéo vào lúc 5:30 sáng, lạnh 8°C nhưng cảnh đẹp đến nín thở.',
-    location: 'Tà Xùa, Sơn La',
-    route: 'Hà Nội → Nghĩa Lộ → Mù Cang Chải → Tà Xùa',
-    distance: '285 km',
-    duration: '2 ngày 1 đêm',
-    images: [
-      'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=600',
-      'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=600',
-    ],
-    likes: 124,
-    rating: 4.8,
-    ratingCount: 37,
-    comments: MOCK_COMMENTS['1'],
-  },
-  {
-    id: '2',
-    author: 'Thu Hà',
-    avatar: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80',
-    time: '5 giờ trước',
-    caption: 'Đèo Bảo Lộc buổi sáng sương mù giăng kín, đi mà cứ tưởng mình ở đâu đó ở Châu Âu vậy. Cà phê ven đường thơm không đâu bằng, view đồi chè xanh mướt mát mắt!',
-    location: 'Đèo Bảo Lộc, Lâm Đồng',
-    route: 'Sài Gòn → Bảo Lộc → Đà Lạt',
-    distance: '180 km',
-    duration: '1 ngày',
-    images: [
-      'https://images.unsplash.com/photo-1568853118939-f9f257ceeeeb?q=80&w=600',
-      'https://images.unsplash.com/photo-1519098901909-b1553a1190af?q=80&w=600',
-    ],
-    likes: 45,
-    rating: 4.5,
-    ratingCount: 12,
-    comments: MOCK_COMMENTS['2'],
-  },
-  {
-    id: '3',
-    author: 'Minh Phượt',
-    avatar: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?q=80&w=80',
-    time: '1 ngày trước',
-    caption: 'Hà Giang Loop lần 3 và vẫn cứ thấy mới. Mỗi lần đi là một lần khác nhau — mùa này hoa tam giác mạch bắt đầu nở, cánh đồng màu tím trải dài tít tắp.',
-    location: 'Đồng Văn, Hà Giang',
-    route: 'Hà Giang → Quản Bạ → Yên Minh → Đồng Văn → Mèo Vạc → Mã Pí Lèng',
-    distance: '350 km',
-    duration: '3 ngày 2 đêm',
-    images: [
-      'https://images.unsplash.com/photo-1599423423926-17b5db30303a?q=80&w=600',
-      'https://images.unsplash.com/photo-1524661135-423995f22d0b?q=80&w=600',
-    ],
-    likes: 312,
-    rating: 5.0,
-    ratingCount: 89,
-    comments: MOCK_COMMENTS['3'],
-  },
-  {
-    id: '4',
-    author: 'Hoàng Nam',
-    avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80',
-    time: '1 ngày trước',
-    caption: 'Mù Cang Chải mùa vàng lúa chín đẹp rực rỡ! Vượt đèo Khau Phạ trong mây rồi thả dốc xuống thung lũng La Pán Tẩn, hương lúa mới ngào ngạt cả một góc trời.',
-    location: 'Mù Cang Chải, Yên Bái',
-    route: 'Hà Nội → Sơn Tây → Thanh Sơn → Thu Cúc → Khau Phạ → Mù Cang Chải',
-    distance: '300 km',
-    duration: '2 ngày 2 đêm',
-    images: [
-      'https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=600',
-      'https://images.unsplash.com/photo-1549880181-56a44cf4a9a5?q=80&w=600',
-    ],
-    likes: 215,
-    rating: 4.9,
-    ratingCount: 54,
-    comments: MOCK_COMMENTS['4'],
-  },
-  {
-    id: '5',
-    author: 'Quỳnh Chi',
-    avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=80',
-    time: '2 ngày trước',
-    caption: 'Đèo Hải Vân — Thiên hạ đệ nhất hùng quan. Một bên là vách núi sừng sững, một bên là biển xanh ngắt vịnh Lăng Cô. Buổi chiều dừng chân uống nước dừa ngắm tàu hoả uốn lượn dưới chân đèo.',
-    location: 'Đèo Hải Vân, Đà Nẵng',
-    route: 'Đà Nẵng → Đỉnh đèo Hải Vân → Vịnh Lăng Cô → TP Huế',
-    distance: '105 km',
-    duration: '1 ngày',
-    images: [
-      'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=600',
-      'https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=600',
-    ],
-    likes: 188,
-    rating: 4.9,
-    ratingCount: 42,
-    comments: MOCK_COMMENTS['5'],
-  },
-  {
-    id: '6',
-    author: 'Lê Duy',
-    avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=80',
-    time: '3 ngày trước',
-    caption: 'Cung đường cát trắng Bàu Trắng — Mũi Né dài bất tận. Hai bên đường cát trắng mịn như sa mạc, gió biển thổi lồng lộng. Đi xe phân khối lớn ở cung này cảm giác tự do vô cùng!',
-    location: 'Bàu Trắng, Bình Thuận',
-    route: 'Phan Thiết → Mũi Né → Bàu Trắng → Phan Rí Cửa',
-    distance: '90 km',
-    duration: '1 ngày',
-    images: [
-      'https://images.unsplash.com/photo-1509316975850-ff9c5deb0cd9?q=80&w=600',
-      'https://images.unsplash.com/photo-1518684079-3c830dcef090?q=80&w=600',
-    ],
-    likes: 167,
-    rating: 4.7,
-    ratingCount: 29,
-    comments: MOCK_COMMENTS['6'],
-  },
-  {
-    id: '7',
-    author: 'Đăng Khoa',
-    avatar: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?q=80&w=80',
-    time: '4 ngày trước',
-    caption: 'Đèo Ô Quy Hồ — Vua đèo Tây Bắc. Hoàng hôn buông xuống cổng trời ngập tràn sắc vàng cam lộng lẫy, biển mây bồng bềnh dưới chân dãy Hoàng Liên Sơn hùng vĩ.',
-    location: 'Đèo Ô Quy Hồ, Sa Pa',
-    route: 'Sa Pa → Thác Bạc → Cổng Trời Ô Quy Hồ → Lai Châu',
-    distance: '120 km',
-    duration: '1 ngày',
-    images: [
-      'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=600',
-      'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=600',
-    ],
-    likes: 279,
-    rating: 5.0,
-    ratingCount: 76,
-    comments: MOCK_COMMENTS['7'],
-  },
-];
-
-const GHEP_DOAN: GhepDoanItem[] = [
-  { id: '1', author: 'Hải Nam', avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80', type: 'Tìm Ôm', title: 'Tìm ôm đi Tà Xùa 15-17/3', route: 'Hà Nội → Tà Xùa', vehicle: 'Winner X', expense: 'Camp 50/50', req: 'Có kinh nghiệm đi đèo' },
-  { id: '2', author: 'Minh Trang', avatar: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80', type: 'Tìm Xế', title: 'Cần xế cứng đi Hà Giang', route: 'Hà Giang Loop', vehicle: 'Tùy xế', expense: 'Bao xăng xế', req: 'Tay lái cứng' },
-  { id: '3', author: 'Team FA', avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=80', type: 'Ghép Đoàn', title: 'Đoàn 3 xe cần thêm 2 xe đi Đà Lạt', route: 'Sài Gòn → Đà Lạt', vehicle: 'Xe số/Côn tay', expense: 'Quỹ chung 1tr/ng', req: 'Vui vẻ hòa đồng' },
-  { id: '4', author: 'Đức Mạnh', avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=80', type: 'Tìm Ôm', title: 'Tìm bạn đồng hành đi Mù Cang Chải ngắm lúa', route: 'Hà Nội → Mù Cang Chải', vehicle: 'Exciter 155', expense: 'Chia đều', req: 'Thích chụp ảnh, biết xem map' },
-  { id: '5', author: 'Lan Anh', avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=80', type: 'Tìm Xế', title: 'Cần xế đi săn mây Tà Xùa cuối tuần', route: 'Hà Nội → Bắc Yên → Tà Xùa', vehicle: 'Côn tay/Ga', expense: 'Hỗ trợ ăn uống + xăng', req: 'Điềm đạm, an toàn' },
-  { id: '6', author: 'Phượt Thủ Tây Bắc', avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=80', type: 'Ghép Đoàn', title: 'Tuyển thêm 3 xe chạy tứ đại đỉnh đèo', route: 'Hà Nội → Ô Quy Hồ → Khau Phạ → Mã Pí Lèng', vehicle: 'Phân khối lớn / Côn tay', expense: 'Tự túc 2.5tr/người', req: 'Đầy đủ giáp bảo hộ' },
-];
-
-// Danh sách nhóm chat để share
-const CHAT_GROUPS = [
-  { id: '1', name: 'Team Săn Mây Tà Xùa', avatar: 'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=80' },
-  { id: '2', name: 'Hội Ghiền Phượt VN', avatar: 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=80' },
-  { id: '3', name: 'Tuấn Đạt', avatar: 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80' },
-  { id: '4', name: 'Thu Hà', avatar: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80' },
-];
-
-// ─── Star Rating ───────────────────────────────────────────────────────────────
-
-const StarRating = ({
-  rating,
-  interactive = false,
-  onRate,
-  size = 16,
-}: {
-  rating: number;
-  interactive?: boolean;
-  onRate?: (star: number) => void;
-  size?: number;
-}) => (
-  <View style={{ flexDirection: 'row', gap: 2 }}>
-    {[1, 2, 3, 4, 5].map((star) => (
-      <TouchableOpacity
-        key={star}
-        onPress={() => interactive && onRate && onRate(star)}
-        disabled={!interactive}
-        activeOpacity={interactive ? 0.6 : 1}
-      >
-        <Ionicons
-          name={star <= Math.round(rating) ? 'star' : 'star-outline'}
-          size={size}
-          color={star <= Math.round(rating) ? colors.primary : colors.border}
-        />
-      </TouchableOpacity>
-    ))}
-  </View>
-);
-
-// ─── 3-dot Menu Component ─────────────────────────────────────────────────────
-
-interface MenuOption {
-  icon: keyof typeof Ionicons.glyphMap;
+const FEED_TABS: Array<{
+  key: FeedTab;
   label: string;
-  color?: string;
-  onPress: () => void;
+  activeIcon: keyof typeof Ionicons.glyphMap;
+  inactiveIcon: keyof typeof Ionicons.glyphMap;
+}> = [
+    {
+      key: 'explore',
+      label: 'Khám phá',
+      activeIcon: 'compass',
+      inactiveIcon: 'compass-outline',
+    },
+    {
+      key: 'home',
+      label: 'Đang theo dõi',
+      activeIcon: 'people',
+      inactiveIcon: 'people-outline',
+    },
+    {
+      key: 'bookmarks',
+      label: 'Đã lưu',
+      activeIcon: 'bookmark',
+      inactiveIcon: 'bookmark-outline',
+    },
+  ];
+
+const POST_TYPE_FILTERS: Array<{ key?: PostType; label: string }> = [
+  { key: undefined, label: 'Tất cả' },
+  { key: 'normal', label: 'Thảo luận' },
+  { key: 'trip', label: 'Khoảnh khắc' },
+];
+
+const REPORT_REASONS: string[] = [
+  'Nội dung sai sự thật',
+  'Ngôn từ công kích / Spam',
+  'Thông tin lộ trình nguy hiểm',
+  'Khác',
+];
+
+function getTripStatusLabel(status?: string): string {
+  const s = (status || '').toUpperCase();
+  if (s === 'ACTIVE' || s === 'STAY') return 'Đang diễn ra';
+  if (s === 'COMPLETED') return 'Đã hoàn thành';
+  if (s === 'LOCKED') return 'Đã chốt đoàn';
+  if (s === 'CANCELLED') return 'Đã huỷ';
+  return 'Lập kế hoạch';
 }
 
-const PostMenu = ({
-  visible,
-  options,
-  onClose,
-}: {
-  visible: boolean;
-  options: MenuOption[];
-  onClose: () => void;
-}) => {
-  const scaleAnim = useRef(new Animated.Value(0)).current;
-  const opacityAnim = useRef(new Animated.Value(0)).current;
+function formatTripDaysNights(startIso?: string, endIso?: string): string | null {
+  const startTs = startIso ? new Date(startIso).getTime() : NaN;
+  const endTs = endIso ? new Date(endIso).getTime() : NaN;
+  const startStr = Number.isFinite(startTs)
+    ? new Date(startTs).toLocaleDateString('vi-VN')
+    : null;
+  const endStr = Number.isFinite(endTs)
+    ? new Date(endTs).toLocaleDateString('vi-VN')
+    : null;
 
-  React.useEffect(() => {
-    if (visible) {
-      // Open: scale từ 0.7 → 1, fade in
-      Animated.parallel([
-        Animated.spring(scaleAnim, {
-          toValue: 1,
-          useNativeDriver: true,
-          damping: 18,
-          stiffness: 260,
-        }),
-        Animated.timing(opacityAnim, {
-          toValue: 1,
-          duration: 150,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    } else {
-      // Close: scale → 0.85, fade out nhanh
-      Animated.parallel([
-        Animated.timing(scaleAnim, {
-          toValue: 0.8,
-          duration: 120,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacityAnim, {
-          toValue: 0,
-          duration: 120,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }
-  }, [visible]);
+  if (Number.isFinite(startTs) && Number.isFinite(endTs) && endTs > startTs) {
+    const days = Math.max(1, Math.round((endTs - startTs) / (24 * 60 * 60 * 1000)));
+    const nights = Math.max(0, days - 1);
+    const durationText = days === 1 ? '1 ngày' : `${days} ngày ${nights} đêm`;
+    return `${durationText} (${startStr} - ${endStr})`;
+  }
+  if (startStr && endStr) return `${startStr} - ${endStr}`;
+  return startStr || endStr || null;
+}
 
-  if (!visible && (opacityAnim as any)._value === 0) return null;
-
-  return (
-    <>
-      {/* Invisible backdrop to close */}
-      <TouchableOpacity
-        style={StyleSheet.absoluteFill}
-        onPress={onClose}
-        activeOpacity={1}
-      />
-      <Animated.View
-        style={[
-          styles.dropdownMenu,
-          {
-            opacity: opacityAnim,
-            transform: [
-              { scale: scaleAnim },
-              { translateY: scaleAnim.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) },
-            ],
-          },
-        ]}
-      >
-        {options.map((opt, idx) => (
-          <TouchableOpacity
-            key={opt.label}
-            style={[
-              styles.dropdownItem,
-              idx < options.length - 1 && styles.dropdownItemBorder,
-            ]}
-            onPress={() => {
-              onClose();
-              opt.onPress();
-            }}
-          >
-            <Ionicons
-              name={opt.icon}
-              size={18}
-              color={opt.color ?? colors.textSecondary}
-              style={{ marginRight: 10 }}
-            />
-            <Text style={[styles.dropdownItemText, opt.color ? { color: opt.color } : null]}>
-              {opt.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </Animated.View>
-    </>
-  );
+const formatRelativeTime = (iso?: string): string => {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return 'Vừa xong';
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} giờ trước`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay} ngày trước`;
+  return new Date(iso).toLocaleDateString('vi-VN');
 };
 
-// ─── Share To Chat Modal ────────────────────────────────────────────────────────
+const VideoWebView = WebView as unknown as React.ComponentType<any>;
 
-const ShareToChatModal = ({
-  visible,
-  post,
-  onClose,
+const UserInitialBadge = ({
+  username,
+  size = 38,
 }: {
-  visible: boolean;
-  post: MomentPost | null;
-  onClose: () => void;
+  username?: string;
+  size?: number;
 }) => {
-  const [sentTo, setSentTo] = useState<Set<string>>(new Set());
-
-  const handleSend = (chatId: string) => {
-    setSentTo((prev) => new Set([...prev, chatId]));
-    // Giả lập gửi — thực tế sẽ gọi API
-    setTimeout(() => {
-      setSentTo((prev) => {
-        const next = new Set(prev);
-        next.delete(chatId);
-        return next;
-      });
-    }, 2000);
-  };
-
+  const letter = (username?.trim().charAt(0) || 'R').toUpperCase();
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
+    <View
+      style={[
+        styles.initialAvatar,
+        { width: size, height: size, borderRadius: size / 2 },
+      ]}
     >
-      <View style={styles.modalOverlay}>
-        <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={onClose} />
-        <View style={styles.shareSheet}>
-          <View style={styles.sheetHandle} />
-          <View style={styles.sheetHeader}>
-            <Text style={styles.sheetTitle}>Chia sẻ vào nhóm chat</Text>
-            <TouchableOpacity onPress={onClose}>
-              <Ionicons name="close" size={24} color={colors.textPrimary} />
-            </TouchableOpacity>
-          </View>
-
-          {/* Post preview */}
-          {post && (
-            <View style={styles.sharePostPreview}>
-              <Image source={{ uri: post.images[0] }} style={styles.sharePostThumb} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sharePostAuthor}>{post.author}</Text>
-                <Text style={styles.sharePostCaption} numberOfLines={2}>{post.caption}</Text>
-                <View style={styles.sharePostLocation}>
-                  <Ionicons name="location" size={12} color={colors.primary} />
-                  <Text style={styles.sharePostLocationText}>{post.location}</Text>
-                </View>
-              </View>
-            </View>
-          )}
-
-          <Text style={styles.shareSectionLabel}>Gửi đến</Text>
-
-          <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 300 }}>
-            {CHAT_GROUPS.map((chat) => {
-              const isSent = sentTo.has(chat.id);
-              return (
-                <View key={chat.id} style={styles.chatGroupRow}>
-                  <Image source={{ uri: chat.avatar }} style={styles.chatGroupAvatar} />
-                  <Text style={styles.chatGroupName}>{chat.name}</Text>
-                  <TouchableOpacity
-                    style={[styles.sendBtn, isSent && styles.sendBtnSent]}
-                    onPress={() => handleSend(chat.id)}
-                  >
-                    <Text style={styles.sendBtnText}>{isSent ? 'Đã gửi' : 'Gửi'}</Text>
-                  </TouchableOpacity>
-                </View>
-              );
-            })}
-          </ScrollView>
-
-          {/* Share ngoài app */}
-          <TouchableOpacity
-            style={styles.shareExternalBtn}
-            onPress={() => {
-              onClose();
-              Share.share({
-                message: `${post?.author} tại ${post?.location}\n${post?.caption}\n\nĐược chia sẻ từ Road2D`,
-                title: 'Chia sẻ khoảnh khắc',
-              });
-            }}
-          >
-            <Ionicons name="share-social-outline" size={20} color="#FFFFFF" />
-            <Text style={styles.shareExternalText}>Chia sẻ ra ngoài</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </Modal>
+      <Text style={[styles.initialAvatarText, { fontSize: Math.round(size * 0.42) }]}>
+        {letter}
+      </Text>
+    </View>
   );
 };
-
-// ─── Main Screen ───────────────────────────────────────────────────────────────
 
 const CommunityScreen = () => {
   const navigation = useNavigation<CommunityScreenNavigationProp>();
   const currentUser = useAuthStore((s) => s.user);
 
-  const [moments, setMoments] = useState<MomentPost[]>(MOMENTS);
-  const [hiddenPostIds, setHiddenPostIds] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<'Feed' | 'GhepDoan'>('Feed');
-  const [ghepDoanFilter, setGhepDoanFilter] = useState('Tất cả');
-  const [interested, setInterested] = useState<Record<string, boolean>>({});
-  const [likedPosts, setLikedPosts] = useState<Record<string, boolean>>({});
-  const [userRatings, setUserRatings] = useState<Record<string, number>>({});
+  const [activeTab, setActiveTab] = useState<FeedTab>('explore');
+  const [filterType, setFilterType] = useState<PostType | undefined>(undefined);
+  const [filterLocation, setFilterLocation] = useState<{ id: string; name: string } | null>(null);
+  const [posts, setPosts] = useState<PostItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
 
-  // 3-dot menu state
-  const [openMenuPostId, setOpenMenuPostId] = useState<string | null>(null);
+  const [followedAuthors, setFollowedAuthors] = useState<Record<string, boolean>>({});
+  const [busyFollowId, setBusyFollowId] = useState<string | null>(null);
+  const [busyRatingPostId, setBusyRatingPostId] = useState<string | null>(null);
+  const [ratingPopoverPostId, setRatingPopoverPostId] = useState<string | null>(null);
+  const [tripExtrasById, setTripExtrasById] = useState<
+    Record<string, { memberCount?: number; stops?: string[] }>
+  >({});
+  const fetchedTripExtrasRef = useRef<Set<string>>(new Set());
 
-  // Comment modal
-  const [commentModalPostId, setCommentModalPostId] = useState<string | null>(null);
-  const [newCommentText, setNewCommentText] = useState('');
-  const [localComments, setLocalComments] = useState<Record<string, Comment[]>>(
-    MOMENTS.reduce((acc, p) => ({ ...acc, [p.id]: p.comments }), {} as Record<string, Comment[]>)
+  // Menu ... modal cho bài viết
+  const [menuPost, setMenuPost] = useState<PostItem | null>(null);
+
+  // Modal Báo cáo bài viết (chờ BE mở API)
+  const [reportPost, setReportPost] = useState<PostItem | null>(null);
+  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
+  const [reportDetail, setReportDetail] = useState<string>('');
+
+  // Modal lọc theo địa điểm xác thực
+  const [locationFilterModalVisible, setLocationFilterModalVisible] = useState(false);
+  const [locationFilterQuery, setLocationFilterQuery] = useState('');
+  const [locationPredictions, setLocationPredictions] = useState<PlacePrediction[]>([]);
+  const [searchingLocation, setSearchingLocation] = useState(false);
+  const [resolvingLocationId, setResolvingLocationId] = useState<string | null>(null);
+  const locationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Modal xem hồ sơ công khai của tác giả
+  const [authorModal, setAuthorModal] = useState<{
+    visible: boolean;
+    loading: boolean;
+    userId?: string;
+    username?: string;
+    displayName?: string;
+    bio?: string;
+    vehicleName?: string;
+    avatarUrl?: string;
+    followerCount?: number;
+    followingCount?: number;
+    viewerIsFollowing?: boolean;
+    error?: string;
+  }>({ visible: false, loading: false });
+
+  // Modal xem ảnh / video theo gallery (hỗ trợ xem cả ảnh #5+ sau badge +N)
+  const [previewGallery, setPreviewGallery] = useState<{
+    assets: SocialAsset[];
+    index: number;
+  } | null>(null);
+  const feedReqIdRef = useRef(0);
+  const postsCountRef = useRef(0);
+
+  // Modal Bình luận & Phản hồi
+  const [commentPost, setCommentPost] = useState<PostItem | null>(null);
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentCursor, setCommentCursor] = useState<string | undefined>(undefined);
+  const [commentsHasMore, setCommentsHasMore] = useState(false);
+  const [repliesByComment, setRepliesByComment] = useState<Record<string, CommentItem[]>>({});
+  const [loadingRepliesId, setLoadingRepliesId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<CommentItem | null>(null);
+  const [editingComment, setEditingComment] = useState<CommentItem | null>(null);
+  const [commentText, setCommentText] = useState('');
+  const [commentMedia, setCommentMedia] = useState<DraftMediaItem | null>(null);
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+  const commentOpIdRef = useRef<string>(generateUuidV4());
+
+  const enrichTripAttachments = useCallback(async (items: PostItem[]) => {
+    const tripIdsToFetch = Array.from(
+      new Set(
+        items
+          .filter(
+            (p) =>
+              p.type === 'trip' &&
+              p.tripAttachment?.available &&
+              p.tripAttachment?.id &&
+              !fetchedTripExtrasRef.current.has(p.tripAttachment.id)
+          )
+          .map((p) => p.tripAttachment!.id!)
+      )
+    ).slice(0, 10);
+
+    if (tripIdsToFetch.length === 0) return;
+    tripIdsToFetch.forEach((tid) => fetchedTripExtrasRef.current.add(tid));
+
+    const results = await Promise.allSettled(
+      tripIdsToFetch.map(async (tid) => {
+        const trip = await tripService.getTripById(tid);
+        if (!trip) return null;
+        const memberCount = trip.activeMemberCount ?? trip.currentMembers;
+        let stops: string[] | undefined;
+        const isActiveMember = Boolean(
+          trip.myRole || trip.myMembershipStatus === 'active'
+        );
+        if (isActiveMember) {
+          try {
+            const graph = await tripService.getTripGraph(tid);
+            const mainStops = graph?.branches?.[0]?.stops || [];
+            if (mainStops.length > 2) {
+              stops = mainStops
+                .slice(1, -1)
+                .map((s) => decodeHtmlEntities(s.name || '').trim())
+                .filter(Boolean);
+            }
+          } catch {
+            // Bỏ qua nếu chưa có đồ thị lộ trình
+          }
+        }
+        return { tid, memberCount, stops };
+      })
+    );
+
+    setTripExtrasById((prev) => {
+      const next = { ...prev };
+      results.forEach((r) => {
+        if (r.status === 'fulfilled' && r.value) {
+          next[r.value.tid] = {
+            memberCount: r.value.memberCount,
+            stops: r.value.stops,
+          };
+        }
+      });
+      return next;
+    });
+  }, []);
+
+  const loadPosts = useCallback(
+    async (
+      tab: FeedTab,
+      isRefresh = false,
+      appendCursor?: string,
+      overrideType?: PostType | undefined,
+      overrideLocation?: { id: string; name: string } | null
+    ) => {
+      const reqId = ++feedReqIdRef.current;
+      const effectiveType = overrideType === undefined ? filterType : overrideType;
+      const effectiveLoc = overrideLocation === undefined ? filterLocation : overrideLocation;
+
+      if (appendCursor) {
+        setLoadingMore(true);
+      } else if (isRefresh) {
+        setRefreshing(true);
+      } else if (postsCountRef.current === 0) {
+        setLoading(true);
+      }
+      setFeedError(null);
+
+      try {
+        const usePostsFilterApi = tab !== 'bookmarks' && Boolean(effectiveLoc);
+
+        const page =
+          tab === 'bookmarks'
+            ? await socialService.getMyBookmarks(appendCursor, 20, effectiveType)
+            : usePostsFilterApi
+              ? await socialService.listPosts({
+                cursor: appendCursor,
+                limit: 20,
+                type: effectiveType,
+                locationId: effectiveLoc?.id,
+              })
+              : await socialService.getFeed(tab, appendCursor, 20, effectiveType);
+
+        if (reqId !== feedReqIdRef.current) return;
+        setPosts((prev) => {
+          const next = appendCursor ? [...prev, ...page.items] : page.items;
+          postsCountRef.current = next.length;
+          return next;
+        });
+        setHasMore(page.hasMore);
+        setNextCursor(page.nextCursor);
+        void enrichTripAttachments(page.items);
+
+        if (tab === 'home' && !usePostsFilterApi) {
+          setFollowedAuthors((prev) => {
+            const next = { ...prev };
+            page.items.forEach((p) => {
+              if (p.author?.id && !isSameId(p.author.id, currentUser?.id)) {
+                next[p.author.id] = true;
+              }
+            });
+            return next;
+          });
+        } else if (!appendCursor && currentUser?.id) {
+          socialService
+            .getFollowing(currentUser.id, undefined, 50)
+            .then((followPage) => {
+              setFollowedAuthors(() => {
+                const next: Record<string, boolean> = {};
+                (followPage.items || []).forEach((item) => {
+                  if (item.user?.id) {
+                    next[item.user.id] = true;
+                  }
+                });
+                return next;
+              });
+            })
+            .catch(() => {
+              // Giữ trạng thái hiện tại nếu phụ trợ following tạm thời lỗi
+            });
+        }
+      } catch (err: unknown) {
+        if (reqId !== feedReqIdRef.current) return;
+        if (isRefresh && postsCountRef.current > 0) {
+          showErrorAlert('Không thể làm mới bảng tin', err, 'Không thể tải lại bảng tin cộng đồng.');
+        } else {
+          setFeedError(getApiErrorMessage(err, 'Không thể tải bảng tin cộng đồng.'));
+          if (!appendCursor) {
+            postsCountRef.current = 0;
+            setPosts([]);
+          }
+        }
+      } finally {
+        if (reqId === feedReqIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [currentUser?.id, enrichTripAttachments, filterLocation, filterType]
   );
 
-  // Share modal
-  const [sharePost, setSharePost] = useState<MomentPost | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      void loadPosts(activeTab);
+    }, [activeTab, loadPosts])
+  );
 
-  // Create post modal
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [draftImages, setDraftImages] = useState<string[]>([]);
-  const [draft, setDraft] = useState({ caption: '', location: '', route: '', distance: '', duration: '' });
-
-  const handlePickDraftImages = async () => {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        quality: 0.85,
-      });
-      if (!result.canceled && result.assets?.length) {
-        const uris = result.assets.map((a) => a.uri).slice(0, 9);
-        setDraftImages((prev) => [...prev, ...uris].slice(0, 9));
+  React.useEffect(() => {
+    return () => {
+      if (locationTimerRef.current) {
+        clearTimeout(locationTimerRef.current);
       }
-    } catch {
-      Alert.alert('Thông báo', 'Không thể mở thư viện ảnh.');
+    };
+  }, []);
+
+  const handleTabChange = (nextTab: FeedTab) => {
+    setRatingPopoverPostId(null);
+    if (nextTab === activeTab) return;
+    setActiveTab(nextTab);
+    setPosts([]);
+    setNextCursor(undefined);
+    setHasMore(false);
+    if (nextTab === 'bookmarks') {
+      setFilterLocation(null);
     }
   };
 
-  const handlePublishMoment = () => {
-    if (!draft.caption.trim()) return;
-    const newId = 'post_' + Date.now();
-    const newPost: MomentPost = {
-      id: newId,
-      author: currentUser?.nickname || currentUser?.name || currentUser?.username || 'Bạn',
-      avatar:
-        currentUser?.avatar ||
-        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80',
-      time: 'Vừa xong',
-      caption: draft.caption.trim(),
-      location: draft.location.trim() || 'Việt Nam',
-      route: draft.route.trim() || 'Cung đường tự do',
-      distance: draft.distance.trim() || '120 km',
-      duration: draft.duration.trim() || '1 ngày',
-      images:
-        draftImages.length > 0
-          ? draftImages
-          : ['https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=600'],
-      likes: 0,
-      rating: 5.0,
-      ratingCount: 1,
-      comments: [],
-    };
-    setMoments((prev) => [newPost, ...prev]);
-    setLocalComments((prev) => ({ ...prev, [newId]: [] }));
-    setShowCreateModal(false);
-    setDraftImages([]);
-    setDraft({ caption: '', location: '', route: '', distance: '', duration: '' });
+  const handleSelectFilterType = (nextType?: PostType) => {
+    setRatingPopoverPostId(null);
+    if (nextType === filterType) return;
+    setFilterType(nextType);
+    setPosts([]);
+    setNextCursor(undefined);
+    setHasMore(false);
   };
 
-  const toggleLike = (id: string) => setLikedPosts((p) => ({ ...p, [id]: !p[id] }));
-  const toggleInterest = (id: string) => setInterested((p) => ({ ...p, [id]: !p[id] }));
-  const handleRateMoment = (postId: string, star: number) => setUserRatings((p) => ({ ...p, [postId]: star }));
-
-  const openComments = (postId: string) => {
-    setCommentModalPostId(postId);
-    setNewCommentText('');
+  const handleLocationSearchChange = (text: string) => {
+    setLocationFilterQuery(text);
+    if (locationTimerRef.current) clearTimeout(locationTimerRef.current);
+    const trimmed = text.trim();
+    if (trimmed.length < 2) {
+      setLocationPredictions([]);
+      setSearchingLocation(false);
+      return;
+    }
+    setSearchingLocation(true);
+    locationTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await goongMapService.searchPlaces(trimmed);
+        setLocationPredictions(res || []);
+      } catch {
+        setLocationPredictions([]);
+      } finally {
+        setSearchingLocation(false);
+      }
+    }, 350);
   };
 
-  const submitComment = () => {
-    if (!newCommentText.trim() || !commentModalPostId) return;
-    const newC: Comment = {
-      id: Date.now().toString(),
-      author: 'Bạn',
-      avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80',
-      text: newCommentText.trim(),
-      time: 'Vừa xong',
-    };
-    setLocalComments((prev) => ({
-      ...prev,
-      [commentModalPostId]: [...(prev[commentModalPostId] ?? []), newC],
-    }));
-    setNewCommentText('');
+  const handleSelectLocationPrediction = async (pred: PlacePrediction) => {
+    if (resolvingLocationId) return;
+    setResolvingLocationId(pred.place_id);
+    try {
+      const ensured = await planningService.ensureLocation(pred.place_id);
+      const picked = {
+        id: ensured.locationId,
+        name: ensured.name || pred.structured_formatting?.main_text || pred.description,
+      };
+      setFilterLocation(picked);
+      setLocationFilterModalVisible(false);
+      setLocationFilterQuery('');
+      setLocationPredictions([]);
+      if (activeTab === 'bookmarks') setActiveTab('explore');
+      setPosts([]);
+      setNextCursor(undefined);
+      setHasMore(false);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể lọc địa điểm', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setResolvingLocationId(null);
+    }
   };
 
-  const getMenuOptions = useCallback((post: MomentPost): MenuOption[] => [
-    {
-      icon: 'share-social-outline',
-      label: 'Chia sẻ vào nhóm chat',
-      onPress: () => setSharePost(post),
-    },
-    {
-      icon: 'copy-outline',
-      label: 'Sao chép liên kết',
-      onPress: () => Alert.alert('Đã sao chép', 'Liên kết bài viết đã được sao chép!'),
-    },
-    {
-      icon: 'bookmark-outline',
-      label: 'Lưu khoảnh khắc',
-      onPress: () => Alert.alert('Đã lưu', `Khoảnh khắc của ${post.author} đã được lưu!`),
-    },
-    {
-      icon: 'eye-off-outline',
-      label: 'Ẩn bài này',
-      onPress: () => {
-        setHiddenPostIds((prev) => new Set([...prev, post.id]));
+  const handleRatePost = async (post: PostItem, score: number) => {
+    if (busyRatingPostId) return;
+    setRatingPopoverPostId(null);
+    setBusyRatingPostId(post.id);
+    try {
+      await socialService.setPostRating(post.id, score);
+      const refreshed = await socialService.getPostById(post.id);
+      setPosts((prev) => prev.map((p) => (p.id === refreshed.id ? refreshed : p)));
+    } catch (err: unknown) {
+      showErrorAlert('Không thể đánh giá bài viết', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setBusyRatingPostId(null);
+    }
+  };
+
+  const handleRemovePostRating = async (post: PostItem) => {
+    if (busyRatingPostId) return;
+    setRatingPopoverPostId(null);
+    setBusyRatingPostId(post.id);
+    try {
+      await socialService.removePostRating(post.id);
+      const refreshed = await socialService.getPostById(post.id);
+      setPosts((prev) => prev.map((p) => (p.id === refreshed.id ? refreshed : p)));
+    } catch (err: unknown) {
+      showErrorAlert('Không thể gỡ đánh giá', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setBusyRatingPostId(null);
+    }
+  };
+
+  const handleOpenReportModal = (post: PostItem) => {
+    setMenuPost(null);
+    setReportReason(REPORT_REASONS[0]);
+    setReportDetail('');
+    setReportPost(post);
+  };
+
+  const handleSubmitReport = () => {
+    setReportPost(null);
+    setReportDetail('');
+    Alert.alert(
+      'Tính năng đang được phát triển',
+      'Hệ thống tiếp nhận báo cáo bài viết hiện chưa sẵn sàng. Vui lòng thử lại sau.'
+    );
+  };
+
+  const handleOpenAuthorProfile = async (userId: string, fallbackUsername: string) => {
+    setAuthorModal({
+      visible: true,
+      loading: true,
+      userId,
+      username: fallbackUsername,
+    });
+    try {
+      const profile = await authService.getUserById(userId);
+      setAuthorModal({
+        visible: true,
+        loading: false,
+        userId,
+        username: profile.username || fallbackUsername,
+        displayName: profile.displayName || profile.username || fallbackUsername,
+        bio: profile.bio || '',
+        vehicleName: profile.vehicleName || '',
+        avatarUrl: profile.avatarUrl,
+        followerCount: profile.followerCount,
+        followingCount: profile.followingCount,
+        viewerIsFollowing: profile.viewerIsFollowing,
+      });
+      setFollowedAuthors((prev) => ({
+        ...prev,
+        [userId]: profile.viewerIsFollowing,
+      }));
+    } catch (err: unknown) {
+      setAuthorModal((prev) => ({
+        ...prev,
+        loading: false,
+        error: getApiErrorMessage(err, 'Không thể tải hồ sơ người dùng.'),
+      }));
+    }
+  };
+
+  // ── Reaction & Bookmark ──
+  const handleToggleLike = async (post: PostItem) => {
+    const nextLiked = !post.viewerHasLiked;
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === post.id
+          ? {
+            ...p,
+            viewerHasLiked: nextLiked,
+            likeCount: Math.max(0, p.likeCount + (nextLiked ? 1 : -1)),
+          }
+          : p
+      )
+    );
+    try {
+      if (nextLiked) {
+        await socialService.likePost(post.id);
+      } else {
+        await socialService.unlikePost(post.id);
+      }
+    } catch (err: unknown) {
+      setPosts((prev) =>
+        prev.map((p) => (p.id === post.id ? post : p))
+      );
+      showErrorAlert('Không thể thực hiện', err, 'Không thể cập nhật lượt thích.');
+    }
+  };
+
+  const handleToggleBookmark = async (post: PostItem) => {
+    const nextBookmarked = !post.viewerHasBookmarked;
+    setPosts((prev) => {
+      if (activeTab === 'bookmarks' && !nextBookmarked) {
+        return prev.filter((p) => p.id !== post.id);
+      }
+      return prev.map((p) =>
+        p.id === post.id ? { ...p, viewerHasBookmarked: nextBookmarked } : p
+      );
+    });
+    try {
+      if (nextBookmarked) {
+        await socialService.bookmarkPost(post.id);
+      } else {
+        await socialService.unbookmarkPost(post.id);
+      }
+    } catch (err: unknown) {
+      void loadPosts(activeTab, true);
+      showErrorAlert('Không thể thực hiện', err, 'Không thể cập nhật mục đã lưu.');
+    }
+  };
+
+  const handleToggleFollow = async (authorId: string): Promise<boolean> => {
+    if (!authorId || isSameId(authorId, currentUser?.id) || busyFollowId) return false;
+    const isFollowing = !!followedAuthors[authorId];
+    setBusyFollowId(authorId);
+    try {
+      if (isFollowing) {
+        await socialService.unfollowUser(authorId);
+      } else {
+        await socialService.followUser(authorId);
+      }
+      setFollowedAuthors((prev) => ({ ...prev, [authorId]: !isFollowing }));
+      if (activeTab === 'home') {
+        void loadPosts('home', true);
+      }
+      return true;
+    } catch (err: unknown) {
+      showErrorAlert('Không thể thực hiện', err, 'Không thể cập nhật theo dõi.');
+      return false;
+    } finally {
+      setBusyFollowId(null);
+    }
+  };
+
+  // ── Create / Edit / Delete Post ──
+  const openCreatePostScreen = () => {
+    navigation.navigate('CreatePost');
+  };
+
+  const openEditPostScreen = (post: PostItem) => {
+    setMenuPost(null);
+    navigation.navigate('CreatePost', { editingPost: post });
+  };
+
+  const handleConfirmDeletePost = (post: PostItem) => {
+    setMenuPost(null);
+    Alert.alert('Xoá bài viết', 'Bạn có chắc chắn muốn xoá bài viết này không?', [
+      { text: 'Huỷ', style: 'cancel' },
+      {
+        text: 'Xoá bài viết',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await socialService.deletePost(post.id);
+            setPosts((prev) => prev.filter((p) => p.id !== post.id));
+          } catch (err: unknown) {
+            showErrorAlert('Không thể xoá bài viết', err, 'Vui lòng thử lại sau.');
+          }
+        },
       },
-    },
-    {
-      icon: 'flag-outline',
-      label: 'Tố cáo bài viết',
-      color: '#E53935',
-      onPress: () =>
-        Alert.alert(
-          'Tố cáo bài viết',
-          'Chọn lý do tố cáo:',
-          [
-            { text: 'Nội dung sai lệch', onPress: () => Alert.alert('Đã gửi', 'Cảm ơn bạn đã báo cáo!') },
-            { text: 'Spam', onPress: () => Alert.alert('Đã gửi', 'Cảm ơn bạn đã báo cáo!') },
-            { text: 'Nội dung phản cảm', onPress: () => Alert.alert('Đã gửi', 'Cảm ơn bạn đã báo cáo!') },
-            { text: 'Huỷ', style: 'cancel' },
-          ]
-        ),
-    },
-  ], []);
+    ]);
+  };
 
-  const getActiveComments = () => commentModalPostId ? (localComments[commentModalPostId] ?? []) : [];
-  const getActivePost = () => commentModalPostId ? moments.find((p) => p.id === commentModalPostId) : null;
+  // ── Comments & Replies ──
+  const openCommentsModal = async (post: PostItem) => {
+    setCommentPost(post);
+    setComments([]);
+    setRepliesByComment({});
+    setReplyingTo(null);
+    setEditingComment(null);
+    setCommentText('');
+    setCommentMedia(null);
+    commentOpIdRef.current = generateUuidV4();
+    setCommentsLoading(true);
+    try {
+      const page = await socialService.getPostComments(post.id, undefined, 20);
+      setComments(page.items);
+      setCommentsHasMore(page.hasMore);
+      setCommentCursor(page.nextCursor);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tải bình luận', err, 'Vui lòng thử lại.');
+    } finally {
+      setCommentsLoading(false);
+    }
+  };
+
+  const loadMoreComments = async () => {
+    if (!commentPost || !commentsHasMore || !commentCursor || commentsLoading) return;
+    setCommentsLoading(true);
+    try {
+      const page = await socialService.getPostComments(commentPost.id, commentCursor, 20);
+      setComments((prev) => [...prev, ...page.items]);
+      setCommentsHasMore(page.hasMore);
+      setCommentCursor(page.nextCursor);
+    } catch {
+      // ignore load more error silently
+    } finally {
+      setCommentsLoading(false);
+    }
+  };
+
+  const handleLoadReplies = async (parentCommentId: string) => {
+    if (!commentPost || loadingRepliesId) return;
+    setLoadingRepliesId(parentCommentId);
+    try {
+      const page = await socialService.getCommentReplies(commentPost.id, parentCommentId, undefined, 50);
+      setRepliesByComment((prev) => ({ ...prev, [parentCommentId]: page.items }));
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tải phản hồi', err, 'Vui lòng thử lại.');
+    } finally {
+      setLoadingRepliesId(null);
+    }
+  };
+
+  const handlePickCommentMedia = async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        quality: 0.72,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+      const a = res.assets[0];
+      const fileName = a.fileName || `comment_${Date.now()}.${a.type === 'video' ? 'mp4' : 'jpg'}`;
+      const rawMime =
+        a.mimeType ||
+        inferMimeTypeFromFileName(fileName, a.type === 'video' ? 'video/mp4' : 'image/jpeg');
+      const normalizedMime = rawMime.toLowerCase() === 'image/jpg' ? 'image/jpeg' : rawMime.toLowerCase();
+
+      if (a.fileSize && a.fileSize > 0) {
+        const isVideo = normalizedMime.startsWith('video/');
+        const limit = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+        if (a.fileSize > limit) {
+          const mb = (a.fileSize / 1_000_000).toFixed(2);
+          const limitLabel = isVideo ? '25 MB' : '50 MB';
+          Alert.alert(
+            'Tệp vượt giới hạn dung lượng',
+            `Tệp "${fileName}" (${mb} MB) vượt quá giới hạn tối đa ${limitLabel} của hệ thống.`
+          );
+          return;
+        }
+      }
+
+      setCommentMedia({
+        key: `${Date.now()}_${fileName}`,
+        uri: a.uri,
+        name: fileName,
+        contentType: normalizedMime,
+        sizeBytes: a.fileSize,
+      });
+    } catch (err: unknown) {
+      showErrorAlert(
+        'Không thể mở thư viện',
+        err,
+        'Vui lòng cấp quyền truy cập thư viện ảnh/video trên thiết bị.'
+      );
+    }
+  };
+
+  const handleSubmitComment = async () => {
+    if (!commentPost) return;
+    const trimmed = commentText.trim();
+    if (!trimmed) {
+      Alert.alert('Thiếu nội dung', 'Vui lòng nhập nội dung bình luận.');
+      return;
+    }
+
+    setIsSubmittingComment(true);
+    try {
+      let uploadedIds: string[] | undefined;
+      if (commentMedia && !commentMedia.existingAssetId) {
+        const up = await assetService.uploadAsset(
+          {
+            uri: commentMedia.uri,
+            name: commentMedia.name,
+            contentType: commentMedia.contentType,
+            sizeBytes: commentMedia.sizeBytes,
+          },
+          'COMMENT'
+        );
+        uploadedIds = [up.assetId];
+        setCommentMedia((prev) => (prev ? { ...prev, existingAssetId: up.assetId } : prev));
+      } else if (commentMedia?.existingAssetId) {
+        uploadedIds = [commentMedia.existingAssetId];
+      }
+
+      if (editingComment) {
+        const updated = await socialService.updateComment(commentPost.id, editingComment.id, {
+          expectedRevision: editingComment.revision,
+          body: trimmed,
+          assetIds: uploadedIds ?? (editingComment.assets?.length ? [] : undefined),
+        });
+        if (updated.parentCommentId) {
+          setRepliesByComment((prev) => ({
+            ...prev,
+            [updated.parentCommentId!]: (prev[updated.parentCommentId!] || []).map((r) =>
+              r.id === updated.id ? updated : r
+            ),
+          }));
+        } else {
+          setComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        }
+        setEditingComment(null);
+      } else {
+        const created = await socialService.createComment(commentPost.id, {
+          clientOperationId: commentOpIdRef.current,
+          body: trimmed,
+          parentCommentId: replyingTo?.id || null,
+          assetIds: uploadedIds,
+        });
+        commentOpIdRef.current = generateUuidV4();
+
+        if (replyingTo?.id) {
+          setRepliesByComment((prev) => ({
+            ...prev,
+            [replyingTo.id]: [...(prev[replyingTo.id] || []), created],
+          }));
+          setComments((prev) =>
+            prev.map((c) =>
+              c.id === replyingTo.id ? { ...c, replyCount: (c.replyCount || 0) + 1 } : c
+            )
+          );
+          setReplyingTo(null);
+        } else {
+          setComments((prev) => [...prev, created]);
+        }
+
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === commentPost.id ? { ...p, commentCount: (p.commentCount || 0) + 1 } : p
+          )
+        );
+        setCommentPost((prev) =>
+          prev ? { ...prev, commentCount: (prev.commentCount || 0) + 1 } : prev
+        );
+      }
+      setCommentText('');
+      setCommentMedia(null);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể gửi bình luận', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setIsSubmittingComment(false);
+    }
+  };
+
+  const handleDeleteComment = (comment: CommentItem) => {
+    if (!commentPost) return;
+    Alert.alert('Xoá bình luận', 'Bạn có chắc chắn muốn xoá bình luận này không?', [
+      { text: 'Huỷ', style: 'cancel' },
+      {
+        text: 'Xoá',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await socialService.deleteComment(commentPost.id, comment.id);
+            if (comment.parentCommentId) {
+              setRepliesByComment((prev) => ({
+                ...prev,
+                [comment.parentCommentId!]: (prev[comment.parentCommentId!] || []).filter(
+                  (r) => r.id !== comment.id
+                ),
+              }));
+              setComments((prev) =>
+                prev.map((c) =>
+                  c.id === comment.parentCommentId
+                    ? { ...c, replyCount: Math.max(0, (c.replyCount || 1) - 1) }
+                    : c
+                )
+              );
+            } else {
+              setComments((prev) => prev.filter((c) => c.id !== comment.id));
+            }
+            setPosts((prev) =>
+              prev.map((p) =>
+                p.id === commentPost.id
+                  ? { ...p, commentCount: Math.max(0, (p.commentCount || 1) - 1) }
+                  : p
+              )
+            );
+            setCommentPost((prev) =>
+              prev ? { ...prev, commentCount: Math.max(0, (prev.commentCount || 1) - 1) } : prev
+            );
+          } catch (err: unknown) {
+            showErrorAlert('Không thể xoá bình luận', err, 'Vui lòng thử lại.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const renderAssetGrid = (assets: SocialAsset[]) => {
+    if (!assets || assets.length === 0) return null;
+    const displayAssets = assets.slice(0, 4);
+    const extraCount = assets.length - 4;
+    const isSingle = displayAssets.length === 1;
+
+    return (
+      <View style={styles.mediaGrid}>
+        {displayAssets.map((asset, idx) => {
+          const isVideo = asset.contentType?.startsWith('video/');
+          const showExtraBadge = idx === 3 && extraCount > 0;
+          return (
+            <TouchableOpacity
+              key={asset.assetId}
+              style={[
+                styles.mediaTile,
+                isSingle ? styles.mediaTileSingle : styles.mediaTileHalf,
+              ]}
+              activeOpacity={0.88}
+              onPress={() => setPreviewGallery({ assets, index: idx })}
+            >
+              {isVideo ? (
+                <View style={styles.videoTilePlaceholder}>
+                  <Ionicons name="play-circle" size={38} color="#FFFFFF" />
+                  <Text style={styles.videoTileLabel} numberOfLines={1}>
+                    {asset.assetName || 'Video'}
+                  </Text>
+                </View>
+              ) : (
+                <ResilientImage
+                  uri={asset.url}
+                  assetId={asset.assetId}
+                  style={styles.mediaTileImage}
+                  resizeMode="cover"
+                  showRetry
+                />
+              )}
+              {showExtraBadge && (
+                <View style={styles.extraMediaOverlay}>
+                  <Text style={styles.extraMediaText}>+{extraCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const renderPostCard = (post: PostItem) => {
+    const isOwnPost = isSameId(post.author?.id, currentUser?.id);
+    const isFollowing = !!followedAuthors[post.author?.id];
+    const isEdited = !!post.editedAt;
+    const audienceMeta = getAudienceMeta(post.audience);
+    const att = post.tripAttachment;
+    const durationText = att?.available
+      ? formatTripDaysNights(att.startTime, att.endTime)
+      : null;
+    const tripExtras = att?.id ? tripExtrasById[att.id] : undefined;
+    const attCleanNote = att?.note ? cleanNote(decodeHtmlEntities(att.note)) : '';
+    const isRatingPopoverOpen = ratingPopoverPostId === post.id;
+    const hasRatingOrRated = post.viewerRating != null || post.ratingCount > 0;
+    const ratingBtnLabel =
+      post.ratingAverage != null && post.ratingCount > 0
+        ? `${post.ratingAverage.toFixed(1)} (${post.ratingCount})`
+        : 'Đánh giá';
+
+    return (
+      <Pressable
+        key={post.id}
+        style={styles.postCard}
+        onPress={() => {
+          if (ratingPopoverPostId) {
+            setRatingPopoverPostId(null);
+          }
+        }}
+      >
+        {/* Header */}
+        <View style={styles.postHeader}>
+          <TouchableOpacity
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              if (post.author?.id) {
+                void handleOpenAuthorProfile(post.author.id, post.author.username);
+              }
+            }}
+            activeOpacity={0.8}
+          >
+            <UserInitialBadge username={post.author?.username} size={40} />
+          </TouchableOpacity>
+          <View style={styles.postAuthorInfo}>
+            <View style={styles.postAuthorNameRow}>
+              <TouchableOpacity
+                style={{ flexShrink: 1 }}
+                onPress={() => {
+                  setRatingPopoverPostId(null);
+                  if (post.author?.id) {
+                    void handleOpenAuthorProfile(post.author.id, post.author.username);
+                  }
+                }}
+              >
+                <Text style={styles.postAuthorName} numberOfLines={1} ellipsizeMode="tail">
+                  {post.author?.username || 'Thành viên'}
+                </Text>
+              </TouchableOpacity>
+              {!isOwnPost && post.author?.id && (
+                <TouchableOpacity
+                  style={[
+                    isFollowing ? styles.followPillActive : styles.followTextBtn,
+                    busyFollowId === post.author.id && { opacity: 0.6 },
+                  ]}
+                  disabled={busyFollowId === post.author.id}
+                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  onPress={() => {
+                    setRatingPopoverPostId(null);
+                    void handleToggleFollow(post.author.id);
+                  }}
+                >
+                  <Text
+                    style={isFollowing ? styles.followPillTextActive : styles.followTextOnly}
+                    numberOfLines={1}
+                  >
+                    {isFollowing ? 'Đang theo dõi' : 'Theo dõi'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            <View style={styles.postMetaRow}>
+              <Text style={styles.postMetaText} numberOfLines={1}>
+                {formatRelativeTime(post.createdTime)}
+                {isEdited ? ' (Đã chỉnh sửa)' : ''}
+              </Text>
+              <View style={styles.audienceTag}>
+                <Ionicons
+                  name={audienceMeta.icon}
+                  size={11}
+                  color={colors.textSecondary}
+                  style={{ marginRight: 4 }}
+                />
+                <Text style={styles.audienceTagText}>{audienceMeta.label}</Text>
+              </View>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={styles.menuBtn}
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              setMenuPost(post);
+            }}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
+          </TouchableOpacity>
+        </View>
+
+        {/* Post Type Badge (Khoảnh khắc) */}
+        {post.type === 'trip' ? (
+          <View style={styles.postTypeBadgeRow}>
+            <View style={styles.postTypeBadge}>
+              <Ionicons name="map-outline" size={12} color={colors.primaryDark} style={{ marginRight: 4 }} />
+              <Text style={styles.postTypeBadgeText}>Khoảnh khắc</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Body */}
+        {post.body ? <Text style={styles.postBody}>{post.body}</Text> : null}
+
+        {/* Attached Location (tap to filter by this location) */}
+        {post.location?.name ? (
+          <TouchableOpacity
+            style={styles.attachmentChip}
+            activeOpacity={0.8}
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              if (post.location?.id) {
+                setFilterLocation({ id: post.location.id, name: post.location.name });
+                if (activeTab === 'bookmarks') setActiveTab('explore');
+                setPosts([]);
+                setNextCursor(undefined);
+                setHasMore(false);
+              }
+            }}
+          >
+            <Ionicons name="location-outline" size={14} color={colors.primary} style={{ marginRight: 6 }} />
+            <Text style={styles.attachmentChipText} numberOfLines={1}>
+              {post.location.name}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {/* Attached Trip Card */}
+        {att ? (
+          <TouchableOpacity
+            style={[
+              styles.tripAttachmentCard,
+              !att.available && { opacity: 0.65 },
+            ]}
+            disabled={!att.available || !att.id}
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              if (att.id) {
+                navigation.navigate('TripDetails', { tripId: att.id });
+              }
+            }}
+            activeOpacity={0.8}
+          >
+            <View style={{ flex: 1 }}>
+              <View style={styles.tripAttHeaderRow}>
+                <Ionicons name="map-outline" size={16} color={colors.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.tripAttachmentLabel}>Chuyến đi đính kèm</Text>
+                {att.status ? (
+                  <View style={styles.tripAttStatusPill}>
+                    <Text style={styles.tripAttStatusText}>{getTripStatusLabel(att.status)}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.tripAttachmentName} numberOfLines={2}>
+                {att.available
+                  ? decodeHtmlEntities(att.name || 'Xem chi tiết chuyến đi')
+                  : 'Chuyến đi không còn khả dụng'}
+              </Text>
+              {att.available && (att.origin?.name || att.destination?.name) ? (
+                <View style={styles.tripAttRouteRow}>
+                  <Text style={styles.tripAttRouteText} numberOfLines={1}>
+                    {decodeHtmlEntities(att.origin?.name || 'Điểm đi')}
+                  </Text>
+                  <Ionicons
+                    name="arrow-forward"
+                    size={12}
+                    color={colors.primary}
+                    style={{ marginHorizontal: 5 }}
+                  />
+                  <Text style={styles.tripAttRouteText} numberOfLines={1}>
+                    {decodeHtmlEntities(att.destination?.name || 'Điểm đến')}
+                  </Text>
+                </View>
+              ) : null}
+              {att.available && durationText ? (
+                <Text style={styles.tripAttMetaText} numberOfLines={1}>
+                  {`Thời gian: ${durationText}`}
+                </Text>
+              ) : null}
+              {att.available && typeof tripExtras?.memberCount === 'number' && tripExtras.memberCount > 0 ? (
+                <Text style={styles.tripAttMetaText} numberOfLines={1}>
+                  {`Thành viên: ${tripExtras.memberCount} người`}
+                </Text>
+              ) : null}
+              {att.available && tripExtras?.stops && tripExtras.stops.length > 0 ? (
+                <Text style={styles.tripAttMetaText} numberOfLines={2}>
+                  {`Điểm dừng: ${tripExtras.stops.join(', ')}`}
+                </Text>
+              ) : null}
+              {att.available && attCleanNote ? (
+                <Text style={styles.tripAttNoteText} numberOfLines={2}>
+                  {`Ghi chú: ${attCleanNote}`}
+                </Text>
+              ) : null}
+            </View>
+            {att.available ? (
+              <Ionicons name="chevron-forward" size={18} color={colors.primary} style={{ marginLeft: 6 }} />
+            ) : null}
+          </TouchableOpacity>
+        ) : null}
+
+        {/* Assets (Images / Videos) */}
+        {renderAssetGrid(post.assets)}
+
+        {/* Inline 5-Star Rating Popover Bar */}
+        {post.type === 'trip' && isRatingPopoverOpen ? (
+          <View style={styles.ratingPopoverBar}>
+            {post.canRate ? (
+              <View style={styles.ratingPopoverInner}>
+                {[1, 2, 3, 4, 5].map((star) => {
+                  const filled = (post.viewerRating || 0) >= star;
+                  return (
+                    <TouchableOpacity
+                      key={star}
+                      style={styles.ratingPopoverStarBtn}
+                      disabled={busyRatingPostId === post.id}
+                      onPress={() => void handleRatePost(post, star)}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                    >
+                      <Ionicons
+                        name={filled ? 'star' : 'star-outline'}
+                        size={22}
+                        color={filled ? colors.warning : colors.textMuted}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+                {post.viewerRating != null ? (
+                  <TouchableOpacity
+                    style={styles.ratingPopoverRemoveBtn}
+                    disabled={busyRatingPostId === post.id}
+                    onPress={() => void handleRemovePostRating(post)}
+                  >
+                    <Text style={styles.removeRatingText}>Gỡ</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : (
+              <View style={styles.ratingPopoverHintRow}>
+                <Text style={styles.ratingPopoverHintText}>
+                  Chỉ thành viên đã tham gia chuyến đi sau khi chuyến đi hoàn thành mới có thể đánh giá sao.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setRatingPopoverPostId(null)}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                >
+                  <Ionicons name="close" size={16} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        {/* Footer Actions */}
+        <View style={styles.postActionsRow}>
+          {post.type === 'trip' ? (
+            <TouchableOpacity
+              style={styles.postActionBtn}
+              onPress={() =>
+                setRatingPopoverPostId((prev) => (prev === post.id ? null : post.id))
+              }
+              onLongPress={() => setRatingPopoverPostId(post.id)}
+              activeOpacity={0.75}
+            >
+              <Ionicons
+                name={hasRatingOrRated ? 'star' : 'star-outline'}
+                size={19}
+                color={hasRatingOrRated ? colors.warning : colors.textSecondary}
+              />
+              <Text
+                style={[
+                  styles.postActionText,
+                  hasRatingOrRated && { color: colors.heading, fontWeight: '700' },
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
+                {ratingBtnLabel}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={styles.postActionBtn}
+              onPress={() => {
+                setRatingPopoverPostId(null);
+                void handleToggleLike(post);
+              }}
+              activeOpacity={0.75}
+            >
+              <Ionicons
+                name={post.viewerHasLiked ? 'heart' : 'heart-outline'}
+                size={19}
+                color={post.viewerHasLiked ? colors.danger : colors.textSecondary}
+              />
+              <Text
+                style={[
+                  styles.postActionText,
+                  post.viewerHasLiked && { color: colors.danger, fontWeight: '700' },
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
+                {`Thích${post.likeCount > 0 ? ` (${post.likeCount})` : ''}`}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            style={styles.postActionBtn}
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              void openCommentsModal(post);
+            }}
+            activeOpacity={0.75}
+          >
+            <Ionicons name="chatbubble-outline" size={18} color={colors.textSecondary} />
+            <Text
+              style={styles.postActionText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+            >
+              {`Bình luận${post.commentCount > 0 ? ` (${post.commentCount})` : ''}`}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.postActionBtn}
+            onPress={() => {
+              setRatingPopoverPostId(null);
+              void handleToggleBookmark(post);
+            }}
+            activeOpacity={0.75}
+          >
+            <Ionicons
+              name={post.viewerHasBookmarked ? 'bookmark' : 'bookmark-outline'}
+              size={18}
+              color={post.viewerHasBookmarked ? colors.primary : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.postActionText,
+                post.viewerHasBookmarked && { color: colors.primary, fontWeight: '700' },
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+            >
+              {post.viewerHasBookmarked ? 'Đã lưu' : 'Lưu'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </Pressable>
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <StatusBar barStyle="dark-content" />
+
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Cộng Đồng</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <TouchableOpacity
-            style={[styles.createPostBtn, { backgroundColor: '#FAF5EE', borderWidth: 1, borderColor: colors.border }]}
-            onPress={() => navigation.navigate('Groups')}
-          >
-            <Ionicons name="people-outline" size={20} color={colors.primary} />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.createPostBtn} onPress={() => setShowCreateModal(true)}>
-            <Ionicons name="add" size={24} color="#FFFFFF" />
-          </TouchableOpacity>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          Cộng đồng
+        </Text>
+        <TouchableOpacity
+          style={styles.createBtn}
+          onPress={() => {
+            setRatingPopoverPostId(null);
+            openCreatePostScreen();
+          }}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="add" size={18} color="#FFFFFF" style={{ marginRight: 4 }} />
+          <Text style={styles.createBtnText} numberOfLines={1}>
+            Đăng bài
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Segmented Tabs có Icon nhận diện rõ ràng */}
+      <View style={styles.tabBarWrap}>
+        <View style={styles.tabBar}>
+          {FEED_TABS.map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.tabPill, isActive && styles.tabPillActive]}
+                onPress={() => handleTabChange(tab.key)}
+                activeOpacity={0.8}
+              >
+                <Ionicons
+                  name={isActive ? tab.activeIcon : tab.inactiveIcon}
+                  size={15}
+                  color={isActive ? '#FFFFFF' : colors.textSecondary}
+                />
+                <Text
+                  style={[styles.tabPillText, isActive && styles.tabPillTextActive]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                >
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
 
-      {/* Tabs */}
-      <View style={styles.tabContainer}>
-        {(['Feed', 'GhepDoan'] as const).map((tab) => (
-          <TouchableOpacity
-            key={tab}
-            style={[styles.tab, activeTab === tab && styles.activeTab]}
-            onPress={() => setActiveTab(tab)}
-          >
-            <Text style={[styles.tabText, activeTab === tab && styles.activeTabText]}>
-              {tab === 'Feed' ? 'Khoảnh khắc' : 'Ghép đoàn'}
-            </Text>
-          </TouchableOpacity>
-        ))}
+      {/* Filter Chips: Post Type + Location */}
+      <View style={styles.filterSection}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterScrollContent}
+        >
+          {POST_TYPE_FILTERS.map((f) => {
+            const active = filterType === f.key;
+            return (
+              <TouchableOpacity
+                key={f.label}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => handleSelectFilterType(f.key)}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[styles.filterChipText, active && styles.filterChipTextActive]}
+                  numberOfLines={1}
+                >
+                  {f.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+
+          {activeTab !== 'bookmarks' && (
+            <TouchableOpacity
+              style={[styles.filterChip, filterLocation && styles.filterChipActive]}
+              onPress={() => {
+                setRatingPopoverPostId(null);
+                if (filterLocation) {
+                  setFilterLocation(null);
+                  setPosts([]);
+                  setNextCursor(undefined);
+                  setHasMore(false);
+                } else {
+                  setLocationFilterModalVisible(true);
+                }
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name={filterLocation ? 'location' : 'location-outline'}
+                size={13}
+                color={filterLocation ? '#FFFFFF' : colors.primary}
+                style={{ marginRight: 4 }}
+              />
+              <Text
+                style={[styles.filterChipText, filterLocation && styles.filterChipTextActive]}
+                numberOfLines={1}
+              >
+                {filterLocation ? filterLocation.name : 'Lọc địa điểm'}
+              </Text>
+              {filterLocation ? (
+                <Ionicons
+                  name="close-circle"
+                  size={14}
+                  color="#FFFFFF"
+                  style={{ marginLeft: 4 }}
+                />
+              ) : null}
+            </TouchableOpacity>
+          )}
+        </ScrollView>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-        {/* ════ FEED TAB ════ */}
-        {activeTab === 'Feed' && moments.filter((p) => !hiddenPostIds.has(p.id)).map((post) => {
-          const liked = !!likedPosts[post.id];
-          const myRating = userRatings[post.id];
-          const displayComments = localComments[post.id] ?? [];
-          const isMenuOpen = openMenuPostId === post.id;
-
-          return (
-            <View key={post.id} style={styles.momentCard}>
-              {/* Card Header */}
-              <View style={styles.cardHeader}>
-                <Image source={{ uri: post.avatar }} style={styles.avatar} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.authorName}>{post.author}</Text>
-                  <Text style={styles.postTime}>{post.time}</Text>
-                </View>
-
-                {/* 3-dot button */}
-                <View>
-                  <TouchableOpacity
-                    style={styles.menuDotBtn}
-                    onPress={() => setOpenMenuPostId(isMenuOpen ? null : post.id)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
-                  </TouchableOpacity>
-
-                  {/* Dropdown menu */}
-                  <PostMenu
-                    visible={isMenuOpen}
-                    options={getMenuOptions(post)}
-                    onClose={() => setOpenMenuPostId(null)}
-                  />
-                </View>
-              </View>
-
-              {/* Location */}
-              <View style={styles.locationRow}>
-                <Ionicons name="location" size={14} color={colors.primary} />
-                <Text style={styles.locationText} numberOfLines={1}>{post.location}</Text>
-              </View>
-              <View style={styles.routeRow}>
-                <Ionicons name="navigate" size={13} color={colors.textSecondary} />
-                <Text style={styles.routeText} numberOfLines={2}>{post.route}</Text>
-              </View>
-
-              {/* Stats chips */}
-              <View style={styles.statChips}>
-                <View style={styles.statChip}><Text style={styles.statChipText}>{post.distance}</Text></View>
-                <View style={styles.statChip}><Text style={styles.statChipText}>{post.duration}</Text></View>
-              </View>
-
-              {/* Caption */}
-              <Text style={styles.captionText}>{post.caption}</Text>
-
-              {/* Images */}
-              {post.images && post.images.length > 0 ? (
-                post.images.length === 1 ? (
-                  <Image source={{ uri: post.images[0] }} style={styles.singleImage} />
-                ) : (
-                  <View style={styles.imageGrid}>
-                    <Image source={{ uri: post.images[0] }} style={styles.gridImageLeft} />
-                    <Image source={{ uri: post.images[1] }} style={styles.gridImageRight} />
-                  </View>
-                )
-              ) : null}
-
-              {/* Rating */}
-              <View style={styles.ratingRow}>
-                <StarRating rating={post.rating} size={15} />
-                <Text style={styles.ratingValue}>{post.rating.toFixed(1)}</Text>
-                <Text style={styles.ratingCount}>({post.ratingCount} đánh giá)</Text>
-                {myRating ? (
-                  <Text style={styles.myRatingBadge}>Bạn: {myRating}/5</Text>
-                ) : (
-                  <TouchableOpacity onPress={() => handleRateMoment(post.id, 5)} style={styles.rateBtn}>
-                    <Text style={styles.rateBtnText}>Đánh giá</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              <View style={styles.divider} />
-
-              {/* Actions */}
-              <View style={styles.actionsRow}>
-                <TouchableOpacity style={styles.actionBtn} onPress={() => toggleLike(post.id)}>
-                  <Ionicons name={liked ? 'heart' : 'heart-outline'} size={20} color={liked ? colors.primary : colors.textSecondary} />
-                  <Text style={[styles.actionText, liked && styles.actionTextLiked]}>
-                    {post.likes + (liked ? 1 : 0)}
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity style={styles.actionBtn} onPress={() => openComments(post.id)}>
-                  <Ionicons name="chatbubble-outline" size={19} color={colors.textSecondary} />
-                  <Text style={styles.actionText}>{displayComments.length}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.actionBtn}
-                  onPress={() => handleRateMoment(post.id, myRating ? 0 : 5)}
-                >
-                  <Ionicons name={myRating ? 'star' : 'star-outline'} size={19} color={myRating ? colors.primary : colors.textSecondary} />
-                  <Text style={[styles.actionText, myRating ? styles.actionTextLiked : null]}>
-                    {myRating ? `${myRating}/5` : 'Đánh giá'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Latest comment preview */}
-              {displayComments.length > 0 && (
-                <TouchableOpacity style={styles.commentPreview} onPress={() => openComments(post.id)}>
-                  <Image source={{ uri: displayComments[displayComments.length - 1].avatar }} style={styles.commentAvatarSmall} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.commentPreviewAuthor}>{displayComments[displayComments.length - 1].author}</Text>
-                    <Text style={styles.commentPreviewText} numberOfLines={1}>{displayComments[displayComments.length - 1].text}</Text>
-                  </View>
-                </TouchableOpacity>
-              )}
-            </View>
-          );
-        })}
-
-        {/* ════ GHEP DOAN TAB ════ */}
-        {activeTab === 'GhepDoan' && (
+      {/* Feed Content */}
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        onScrollBeginDrag={() => {
+          if (ratingPopoverPostId) {
+            setRatingPopoverPostId(null);
+          }
+        }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadPosts(activeTab, true)}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        {loading ? (
+          <ListLoadingState message="Đang tải bài viết cộng đồng..." count={3} />
+        ) : feedError ? (
+          <EmptyState
+            icon="alert-circle-outline"
+            title="Không thể tải bảng tin"
+            subtitle={feedError}
+            actionLabel="Thử lại"
+            onAction={() => loadPosts(activeTab)}
+          />
+        ) : posts.length === 0 ? (
+          <EmptyState
+            icon={activeTab === 'bookmarks' ? 'bookmark-outline' : 'newspaper-outline'}
+            title={
+              activeTab === 'bookmarks'
+                ? 'Chưa có bài viết đã lưu'
+                : activeTab === 'home'
+                  ? 'Chưa có bài viết từ người bạn theo dõi'
+                  : 'Chưa có bài viết nào'
+            }
+            subtitle={
+              activeTab === 'bookmarks'
+                ? 'Những bài viết bạn đánh dấu lưu sẽ xuất hiện tại đây.'
+                : activeTab === 'home'
+                  ? 'Hãy chuyển sang mục Khám phá để theo dõi những thành viên khác.'
+                  : 'Hãy là người đầu tiên chia sẻ hành trình của bạn tới cộng đồng.'
+            }
+            actionLabel={activeTab === 'explore' ? 'Đăng bài mới' : undefined}
+            onAction={activeTab === 'explore' ? openCreatePostScreen : undefined}
+          />
+        ) : (
           <>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
-              {['Tất cả', 'Tìm Xế', 'Tìm Ôm', 'Ghép Đoàn'].map((f) => (
-                <TouchableOpacity
-                  key={f}
-                  style={[styles.filterChip, ghepDoanFilter === f && styles.activeFilterChip]}
-                  onPress={() => setGhepDoanFilter(f)}
-                >
-                  <Text style={[styles.filterChipText, ghepDoanFilter === f && styles.activeFilterText]}>{f}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            {GHEP_DOAN.filter((item) => ghepDoanFilter === 'Tất cả' || item.type === ghepDoanFilter).map((item) => (
-              <View key={item.id} style={styles.ghepDoanCard}>
-                <View style={styles.gdHeader}>
-                  <Image source={{ uri: item.avatar }} style={styles.gdAvatar} />
-                  <View style={styles.gdMeta}>
-                    <Text style={styles.gdAuthor}>{item.author}</Text>
-                    <View style={styles.gdTypePill}><Text style={styles.gdTypeText}>{item.type}</Text></View>
-                  </View>
-                </View>
-                <Text style={styles.gdTitle}>{item.title}</Text>
-                <View style={styles.gdDetails}>
-                  <Text style={styles.gdDetailText}>Lộ trình: {item.route}</Text>
-                  <Text style={styles.gdDetailText}>Xe: {item.vehicle}</Text>
-                  <Text style={styles.gdDetailText}>Chi phí: {item.expense}</Text>
-                  <Text style={styles.gdDetailText}>Yêu cầu: {item.req}</Text>
-                </View>
-                <View style={styles.gdActions}>
-                  <TouchableOpacity
-                    style={styles.gdActionBtn}
-                    onPress={() =>
-                      navigation.navigate('Conversation', {
-                        chatId: `community_${item.id}`,
-                        chatName: item.author,
-                        isDirect: true,
-                        memberCount: 2,
-                      })
-                    }
-                  >
-                    <Text style={styles.gdActionText}>Nhắn tin</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.gdActionBtn, styles.gdPrimaryBtn, interested[item.id] && styles.gdInterestedBtn]}
-                    onPress={() => toggleInterest(item.id)}
-                  >
-                    <Text style={[styles.gdPrimaryText, interested[item.id] && styles.gdInterestedText]}>
-                      {interested[item.id] ? 'Đã quan tâm' : 'Quan tâm'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))}
+            {posts.map(renderPostCard)}
+            {hasMore && nextCursor ? (
+              <TouchableOpacity
+                style={styles.loadMoreBtn}
+                onPress={() => loadPosts(activeTab, false, nextCursor)}
+                disabled={loadingMore}
+              >
+                {loadingMore ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Text style={styles.loadMoreText}>Xem thêm bài viết</Text>
+                )}
+              </TouchableOpacity>
+            ) : null}
           </>
         )}
-        <View style={{ height: 40 }} />
       </ScrollView>
 
-      {/* ══ COMMENT MODAL ══ */}
+      {/* Modal Menu 3 chấm bài viết */}
       <Modal
-        visible={commentModalPostId !== null}
-        animationType="slide"
+        visible={!!menuPost}
         transparent
-        onRequestClose={() => setCommentModalPostId(null)}
+        animationType="fade"
+        onRequestClose={() => setMenuPost(null)}
       >
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
-          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setCommentModalPostId(null)} />
-          <View style={styles.commentSheet}>
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={() => setMenuPost(null)}
+        >
+          <View style={styles.menuSheet}>
             <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle}>Tuỳ chọn bài viết</Text>
+
+            {menuPost ? (
+              <>
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    const target = menuPost;
+                    setMenuPost(null);
+                    void handleToggleBookmark(target);
+                  }}
+                >
+                  <Ionicons
+                    name={menuPost.viewerHasBookmarked ? 'bookmark' : 'bookmark-outline'}
+                    size={20}
+                    color={colors.primary}
+                    style={{ marginRight: 12 }}
+                  />
+                  <Text style={styles.menuRowText}>
+                    {menuPost.viewerHasBookmarked ? 'Bỏ lưu bài viết' : 'Lưu bài viết'}
+                  </Text>
+                </TouchableOpacity>
+
+                {menuPost.author?.id && !isSameId(menuPost.author.id, currentUser?.id) ? (
+                  <>
+                    <TouchableOpacity
+                      style={styles.menuRow}
+                      onPress={() => {
+                        const aid = menuPost.author.id;
+                        setMenuPost(null);
+                        void handleToggleFollow(aid);
+                      }}
+                    >
+                      <Ionicons
+                        name={followedAuthors[menuPost.author.id] ? 'person-remove-outline' : 'person-add-outline'}
+                        size={20}
+                        color={colors.heading}
+                        style={{ marginRight: 12 }}
+                      />
+                      <Text style={styles.menuRowText}>
+                        {followedAuthors[menuPost.author.id] ? 'Bỏ theo dõi tác giả' : 'Theo dõi tác giả'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.menuRow}
+                      onPress={() => handleOpenReportModal(menuPost)}
+                    >
+                      <Ionicons name="flag-outline" size={20} color={colors.danger} style={{ marginRight: 12 }} />
+                      <Text style={[styles.menuRowText, { color: colors.danger }]}>Báo cáo bài viết</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : null}
+
+                {menuPost.canEdit ? (
+                  <TouchableOpacity
+                    style={styles.menuRow}
+                    onPress={() => openEditPostScreen(menuPost)}
+                  >
+                    <Ionicons name="create-outline" size={20} color={colors.heading} style={{ marginRight: 12 }} />
+                    <Text style={styles.menuRowText}>Chỉnh sửa bài viết</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {menuPost.canDelete ? (
+                  <TouchableOpacity
+                    style={styles.menuRow}
+                    onPress={() => handleConfirmDeletePost(menuPost)}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={colors.danger} style={{ marginRight: 12 }} />
+                    <Text style={[styles.menuRowText, { color: colors.danger }]}>Xoá bài viết</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* Modal Bình luận & Phản hồi */}
+      <Modal
+        visible={!!commentPost}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCommentPost(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.modalOverlay, { paddingTop: Platform.OS === 'ios' ? 40 : 28 }]}
+        >
+          <View style={styles.commentsSheet}>
             <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Bình luận ({getActiveComments().length})</Text>
-              <TouchableOpacity onPress={() => setCommentModalPostId(null)}>
-                <Ionicons name="close" size={24} color={colors.textPrimary} />
+              <Text style={styles.sheetTitle} numberOfLines={1}>
+                Bình luận ({commentPost?.commentCount || comments.length})
+              </Text>
+              <TouchableOpacity onPress={() => setCommentPost(null)}>
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
-            {getActivePost() && (
-              <View style={styles.commentPostSummary}>
-                <Ionicons name="location" size={13} color={colors.primary} />
-                <Text style={styles.commentPostLocation}>{getActivePost()!.location}</Text>
-                <Text style={styles.commentPostDot}>·</Text>
-                <StarRating rating={getActivePost()!.rating} size={12} />
-              </View>
-            )}
-            {commentModalPostId && (
-              <View style={styles.modalRatingRow}>
-                <Text style={styles.modalRatingLabel}>Đánh giá khoảnh khắc này:</Text>
-                <StarRating rating={userRatings[commentModalPostId] ?? 0} interactive onRate={(s) => handleRateMoment(commentModalPostId, s)} size={24} />
-              </View>
-            )}
-            <ScrollView style={styles.commentList} showsVerticalScrollIndicator={false}>
-              {getActiveComments().map((c) => (
-                <View key={c.id} style={styles.commentItem}>
-                  <Image source={{ uri: c.avatar }} style={styles.commentAvatar} />
-                  <View style={styles.commentBubble}>
-                    <Text style={styles.commentAuthor}>{c.author}</Text>
-                    <Text style={styles.commentText}>{c.text}</Text>
-                    <Text style={styles.commentTime}>{c.time}</Text>
-                  </View>
-                </View>
-              ))}
-              {getActiveComments().length === 0 && (
-                <Text style={styles.emptyComments}>Chưa có bình luận. Hãy là người đầu tiên!</Text>
+
+            <ScrollView
+              style={styles.commentsScroll}
+              contentContainerStyle={{ paddingBottom: 8 }}
+              bounces={false}
+              overScrollMode="never"
+              nestedScrollEnabled
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
+            >
+              {commentsLoading && comments.length === 0 ? (
+                <ListLoadingState message="Đang tải bình luận..." count={2} />
+              ) : comments.length === 0 ? (
+                <Text style={styles.emptyCommentsText}>
+                  Chưa có bình luận nào. Hãy để lại bình luận đầu tiên.
+                </Text>
+              ) : (
+                comments.map((c) => {
+                  const isDeleted = !!c.deletedAt;
+                  const replies = repliesByComment[c.id] || [];
+                  return (
+                    <View key={c.id} style={styles.commentCard}>
+                      <View style={styles.commentTopRow}>
+                        <UserInitialBadge username={c.author?.username} size={32} />
+                        <View style={styles.commentBubble}>
+                          <Text style={styles.commentAuthor} numberOfLines={1}>
+                            {isDeleted ? 'Bình luận đã bị xoá' : c.author?.username || 'Thành viên'}
+                          </Text>
+                          {!isDeleted && c.body ? (
+                            <Text style={styles.commentBody}>{c.body}</Text>
+                          ) : null}
+                          {!isDeleted && renderAssetGrid(c.assets || [])}
+                        </View>
+                      </View>
+
+                      {!isDeleted && (
+                        <View style={styles.commentMetaActions}>
+                          <Text style={styles.commentTime}>{formatRelativeTime(c.createdTime)}</Text>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setEditingComment(null);
+                              setReplyingTo(c);
+                            }}
+                          >
+                            <Text style={styles.commentActionLink}>Trả lời</Text>
+                          </TouchableOpacity>
+                          {c.canEdit ? (
+                            <TouchableOpacity
+                              onPress={() => {
+                                setReplyingTo(null);
+                                setEditingComment(c);
+                                setCommentText(c.body || '');
+                                const firstAsset = c.assets?.[0];
+                                setCommentMedia(
+                                  firstAsset
+                                    ? {
+                                      key: firstAsset.assetId,
+                                      uri: firstAsset.url,
+                                      name: firstAsset.assetName || 'media',
+                                      contentType: firstAsset.contentType || 'image/jpeg',
+                                      sizeBytes: firstAsset.sizeBytes || 0,
+                                      existingAssetId: firstAsset.assetId,
+                                    }
+                                    : null
+                                );
+                              }}
+                            >
+                              <Text style={styles.commentActionLink}>Sửa</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                          {c.canDelete ? (
+                            <TouchableOpacity onPress={() => handleDeleteComment(c)}>
+                              <Text style={[styles.commentActionLink, { color: colors.danger }]}>Xoá</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                      )}
+
+                      {c.replyCount > 0 && replies.length < c.replyCount && (
+                        <TouchableOpacity
+                          style={styles.viewRepliesBtn}
+                          onPress={() => handleLoadReplies(c.id)}
+                          disabled={loadingRepliesId === c.id}
+                        >
+                          {loadingRepliesId === c.id ? (
+                            <ActivityIndicator size="small" color={colors.primary} />
+                          ) : (
+                            <Text style={styles.viewRepliesText}>
+                              Xem {c.replyCount - replies.length} phản hồi
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      )}
+
+                      {replies.map((rep) => (
+                        <View key={rep.id} style={styles.replyCard}>
+                          <UserInitialBadge username={rep.author?.username} size={26} />
+                          <View style={{ flex: 1, marginLeft: 8 }}>
+                            <Text style={styles.commentAuthor} numberOfLines={1}>
+                              {rep.author?.username || 'Thành viên'}
+                            </Text>
+                            {rep.body ? <Text style={styles.commentBody}>{rep.body}</Text> : null}
+                            {renderAssetGrid(rep.assets || [])}
+                            <View style={styles.commentMetaActions}>
+                              <Text style={styles.commentTime}>{formatRelativeTime(rep.createdTime)}</Text>
+                              {rep.canEdit ? (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setReplyingTo(null);
+                                    setEditingComment(rep);
+                                    setCommentText(rep.body || '');
+                                    const firstAsset = rep.assets?.[0];
+                                    setCommentMedia(
+                                      firstAsset
+                                        ? {
+                                          key: firstAsset.assetId,
+                                          uri: firstAsset.url,
+                                          name: firstAsset.assetName || 'media',
+                                          contentType: firstAsset.contentType || 'image/jpeg',
+                                          sizeBytes: firstAsset.sizeBytes || 0,
+                                          existingAssetId: firstAsset.assetId,
+                                        }
+                                        : null
+                                    );
+                                  }}
+                                >
+                                  <Text style={styles.commentActionLink}>Sửa</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {rep.canDelete ? (
+                                <TouchableOpacity onPress={() => handleDeleteComment(rep)}>
+                                  <Text style={[styles.commentActionLink, { color: colors.danger }]}>
+                                    Xoá
+                                  </Text>
+                                </TouchableOpacity>
+                              ) : null}
+                            </View>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  );
+                })
+              )}
+
+              {commentsHasMore && (
+                <TouchableOpacity style={styles.loadMoreBtn} onPress={loadMoreComments}>
+                  <Text style={styles.loadMoreText}>Tải thêm bình luận</Text>
+                </TouchableOpacity>
               )}
             </ScrollView>
+
+            {(replyingTo || editingComment) && (
+              <View style={styles.commentContextBar}>
+                <Text style={styles.commentContextText} numberOfLines={1}>
+                  {editingComment
+                    ? 'Đang chỉnh sửa bình luận'
+                    : `Đang trả lời ${replyingTo?.author?.username || 'thành viên'}`}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setReplyingTo(null);
+                    setEditingComment(null);
+                    if (editingComment) setCommentText('');
+                  }}
+                >
+                  <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {commentMedia ? (
+              <View style={styles.commentMediaPreviewBar}>
+                {commentMedia.contentType.startsWith('video/') ? (
+                  <View style={styles.commentMediaVideoThumb}>
+                    <Ionicons name="play-circle" size={22} color="#FFFFFF" />
+                  </View>
+                ) : (
+                  <Image
+                    source={{ uri: commentMedia.uri }}
+                    style={styles.commentMediaImgThumb}
+                    resizeMode="cover"
+                  />
+                )}
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={styles.commentMediaLabel} numberOfLines={1}>
+                    {commentMedia.name}
+                  </Text>
+                  <Text style={styles.commentMediaSub}>
+                    {commentMedia.contentType.startsWith('video/') ? 'Video đính kèm' : 'Ảnh đính kèm'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setCommentMedia(null)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons name="close-circle" size={20} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
             <View style={styles.commentInputRow}>
-              <Image source={{ uri: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=80' }} style={styles.commentAvatar} />
+              <TouchableOpacity
+                style={styles.commentAttachBtn}
+                onPress={handlePickCommentMedia}
+                disabled={isSubmittingComment}
+              >
+                <Ionicons name="image-outline" size={20} color={colors.primary} />
+              </TouchableOpacity>
               <TextInput
-                style={styles.commentInput}
+                style={styles.commentTextInput}
                 placeholder="Viết bình luận..."
-                placeholderTextColor={colors.textSecondary}
-                value={newCommentText}
-                onChangeText={setNewCommentText}
+                placeholderTextColor={colors.textMuted}
+                value={commentText}
+                onChangeText={setCommentText}
+                maxLength={2000}
                 multiline
               />
               <TouchableOpacity
-                style={[styles.sendCommentBtn, !newCommentText.trim() && styles.sendBtnDisabled]}
-                onPress={submitComment}
-                disabled={!newCommentText.trim()}
+                style={[styles.commentSendBtn, isSubmittingComment && { opacity: 0.6 }]}
+                onPress={handleSubmitComment}
+                disabled={isSubmittingComment}
               >
-                <Ionicons name="send" size={20} color="#FFFFFF" />
+                {isSubmittingComment ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons name="send" size={16} color="#FFFFFF" />
+                )}
               </TouchableOpacity>
             </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* ══ SHARE TO CHAT MODAL ══ */}
-      <ShareToChatModal
-        visible={sharePost !== null}
-        post={sharePost}
-        onClose={() => setSharePost(null)}
-      />
-
-      {/* ══ CREATE MOMENT MODAL ══ */}
-      <Modal visible={showCreateModal} animationType="slide" transparent onRequestClose={() => setShowCreateModal(false)}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
-          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setShowCreateModal(false)} />
-          <View style={styles.createSheet}>
-            <View style={styles.sheetHandle} />
+      {/* Modal Lọc theo Địa điểm */}
+      <Modal
+        visible={locationFilterModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLocationFilterModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.modalOverlay, { paddingTop: Platform.OS === 'ios' ? 40 : 28 }]}
+        >
+          <View style={styles.locationModalSheet}>
             <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Chia sẻ khoảnh khắc</Text>
-              <TouchableOpacity onPress={() => setShowCreateModal(false)}>
-                <Ionicons name="close" size={24} color={colors.textPrimary} />
+              <Text style={styles.sheetTitle}>Lọc bài viết theo địa điểm</Text>
+              <TouchableOpacity onPress={() => setLocationFilterModalVisible(false)}>
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
-            <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }}>
-              <TouchableOpacity style={styles.photoPlaceholder} onPress={handlePickDraftImages}>
-                <Ionicons name="camera-outline" size={40} color={colors.textSecondary} />
-                <Text style={styles.photoPlaceholderText}>
-                  {draftImages.length > 0 ? `Đã chọn ${draftImages.length} ảnh (Bấm để thêm)` : 'Thêm ảnh chuyến đi'}
-                </Text>
-                <Text style={styles.photoPlaceholderSub}>Tối đa 9 ảnh</Text>
-              </TouchableOpacity>
-              <View style={styles.createField}>
-                <Text style={styles.createLabel}>Khoảnh khắc của bạn</Text>
-                <TextInput style={[styles.createInput, styles.createTextArea]} placeholder="Kể về chuyến đi, cảm xúc, mẹo hay..." placeholderTextColor={colors.textSecondary} multiline numberOfLines={4} value={draft.caption} onChangeText={(t) => setDraft((d) => ({ ...d, caption: t }))} />
-              </View>
-              <View style={styles.createField}>
-                <Text style={styles.createLabel}>Địa điểm</Text>
-                <View style={styles.createInputRow}>
-                  <Ionicons name="location-outline" size={18} color={colors.primary} style={{ marginRight: 8 }} />
-                  <TextInput style={[styles.createInput, { flex: 1 }]} placeholder="VD: Tà Xùa, Sơn La" placeholderTextColor={colors.textSecondary} value={draft.location} onChangeText={(t) => setDraft((d) => ({ ...d, location: t }))} />
-                </View>
-              </View>
-              <View style={styles.createField}>
-                <Text style={styles.createLabel}>Lộ trình</Text>
-                <View style={styles.createInputRow}>
-                  <Ionicons name="navigate-outline" size={18} color={colors.primary} style={{ marginRight: 8 }} />
-                  <TextInput style={[styles.createInput, { flex: 1 }]} placeholder="VD: Hà Nội → Nghĩa Lộ → Tà Xùa" placeholderTextColor={colors.textSecondary} value={draft.route} onChangeText={(t) => setDraft((d) => ({ ...d, route: t }))} />
-                </View>
-              </View>
-              <View style={styles.createRow}>
-                <View style={[styles.createField, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.createLabel}>Quãng đường</Text>
-                  <TextInput style={styles.createInput} placeholder="VD: 285 km" placeholderTextColor={colors.textSecondary} value={draft.distance} onChangeText={(t) => setDraft((d) => ({ ...d, distance: t }))} />
-                </View>
-                <View style={[styles.createField, { flex: 1 }]}>
-                  <Text style={styles.createLabel}>Thời gian</Text>
-                  <TextInput style={styles.createInput} placeholder="VD: 2 ngày 1 đêm" placeholderTextColor={colors.textSecondary} value={draft.duration} onChangeText={(t) => setDraft((d) => ({ ...d, duration: t }))} />
-                </View>
-              </View>
-            </ScrollView>
-            <TouchableOpacity
-              style={[styles.submitBtn, !draft.caption.trim() && styles.submitBtnDisabled]}
-              disabled={!draft.caption.trim()}
-              onPress={handlePublishMoment}
+            <View style={styles.locSearchRow}>
+              <Ionicons name="search-outline" size={18} color={colors.textMuted} style={{ marginRight: 8 }} />
+              <TextInput
+                style={styles.locSearchInput}
+                placeholder="Nhập tên tỉnh, thành phố hoặc địa điểm..."
+                placeholderTextColor={colors.textMuted}
+                value={locationFilterQuery}
+                onChangeText={handleLocationSearchChange}
+                autoFocus
+              />
+              {searchingLocation ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+            </View>
+            <ScrollView
+              style={styles.locationModalScroll}
+              bounces={false}
+              overScrollMode="never"
+              nestedScrollEnabled
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
             >
-              <Text style={styles.submitBtnText}>Đăng khoảnh khắc</Text>
-            </TouchableOpacity>
+              {locationPredictions.length === 0 ? (
+                <Text style={styles.emptyCommentsText}>
+                  {locationFilterQuery.trim().length < 2
+                    ? 'Nhập ít nhất 2 ký tự để tìm địa điểm.'
+                    : 'Không tìm thấy địa điểm phù hợp.'}
+                </Text>
+              ) : (
+                locationPredictions.map((pred) => (
+                  <TouchableOpacity
+                    key={pred.place_id}
+                    style={styles.menuRow}
+                    disabled={Boolean(resolvingLocationId)}
+                    onPress={() => void handleSelectLocationPrediction(pred)}
+                  >
+                    <Ionicons
+                      name="location-outline"
+                      size={18}
+                      color={colors.primary}
+                      style={{ marginRight: 10 }}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.menuRowText} numberOfLines={1}>
+                        {pred.structured_formatting?.main_text || pred.description}
+                      </Text>
+                      <Text style={styles.postMetaText} numberOfLines={1}>
+                        {pred.structured_formatting?.secondary_text || pred.description}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Báo cáo bài viết */}
+      <Modal
+        visible={!!reportPost}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setReportPost(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.modalOverlay, { paddingTop: Platform.OS === 'ios' ? 40 : 28 }]}
+        >
+          <View style={styles.reportModalSheet}>
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Báo cáo bài viết</Text>
+              <TouchableOpacity onPress={() => setReportPost(null)}>
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              bounces={false}
+              overScrollMode="never"
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.reportFieldLabel}>Chọn lý do báo cáo</Text>
+              <View style={styles.reportReasonGrid}>
+                {REPORT_REASONS.map((reason) => {
+                  const active = reportReason === reason;
+                  return (
+                    <TouchableOpacity
+                      key={reason}
+                      style={[styles.reportReasonChip, active && styles.reportReasonChipActive]}
+                      onPress={() => setReportReason(reason)}
+                      activeOpacity={0.8}
+                    >
+                      <Text
+                        style={[
+                          styles.reportReasonText,
+                          active && styles.reportReasonTextActive,
+                        ]}
+                      >
+                        {reason}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.reportFieldLabel}>Mô tả chi tiết</Text>
+              <TextInput
+                style={styles.reportDetailInput}
+                placeholder="Nhập thông tin bổ sung về vi phạm (tuỳ chọn)..."
+                placeholderTextColor={colors.textMuted}
+                value={reportDetail}
+                onChangeText={setReportDetail}
+                multiline
+                maxLength={500}
+              />
+
+              <TouchableOpacity
+                style={styles.reportSubmitBtn}
+                onPress={handleSubmitReport}
+                activeOpacity={0.85}
+              >
+                <Text
+                  style={styles.reportSubmitBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                >
+                  Gửi báo cáo
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Hồ sơ công khai của tác giả */}
+      <Modal
+        visible={authorModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAuthorModal({ visible: false, loading: false })}
+      >
+        <View style={styles.authorModalOverlay}>
+          <View style={styles.authorModalCard}>
+            {authorModal.loading ? (
+              <ActivityIndicator size="large" color={colors.primary} style={{ marginVertical: 20 }} />
+            ) : (
+              <>
+                {authorModal.avatarUrl ? (
+                  <Image source={{ uri: authorModal.avatarUrl }} style={styles.authorModalAvatar} />
+                ) : (
+                  <UserInitialBadge username={authorModal.displayName || authorModal.username} size={68} />
+                )}
+                <Text style={styles.authorModalTitle} numberOfLines={2}>
+                  {authorModal.displayName || authorModal.username}
+                </Text>
+                {authorModal.username ? (
+                  <Text style={styles.authorModalSub}>@{authorModal.username}</Text>
+                ) : null}
+                {authorModal.error ? (
+                  <Text selectable style={[styles.postMetaText, { color: colors.danger, marginVertical: 6 }]}>
+                    {authorModal.error}
+                  </Text>
+                ) : null}
+                {authorModal.bio ? (
+                  <Text style={styles.authorModalBio}>{authorModal.bio}</Text>
+                ) : null}
+                {authorModal.vehicleName ? (
+                  <Text style={styles.authorModalVehicle}>
+                    Phương tiện: {authorModal.vehicleName}
+                  </Text>
+                ) : null}
+                <View style={styles.authorStatsRow}>
+                  <View style={{ flex: 1, alignItems: 'center' }}>
+                    <Text style={styles.authorStatNum}>{authorModal.followerCount ?? 0}</Text>
+                    <Text style={styles.authorStatLbl}>Người theo dõi</Text>
+                  </View>
+                  <View style={styles.authorStatDivider} />
+                  <View style={{ flex: 1, alignItems: 'center' }}>
+                    <Text style={styles.authorStatNum}>{authorModal.followingCount ?? 0}</Text>
+                    <Text style={styles.authorStatLbl}>Đang theo dõi</Text>
+                  </View>
+                </View>
+                {authorModal.userId && !isSameId(authorModal.userId, currentUser?.id) ? (
+                  <TouchableOpacity
+                    style={[
+                      authorModal.viewerIsFollowing
+                        ? styles.authorModalFollowOutline
+                        : styles.authorModalFollowBtn,
+                    ]}
+                    onPress={async () => {
+                      const uid = authorModal.userId!;
+                      const ok = await handleToggleFollow(uid);
+                      if (!ok) return;
+                      setAuthorModal((prev) => ({
+                        ...prev,
+                        viewerIsFollowing: !prev.viewerIsFollowing,
+                        followerCount:
+                          typeof prev.followerCount === 'number'
+                            ? Math.max(0, prev.followerCount + (!prev.viewerIsFollowing ? 1 : -1))
+                            : prev.followerCount,
+                      }));
+                    }}
+                  >
+                    <Text
+                      style={
+                        authorModal.viewerIsFollowing
+                          ? styles.authorModalFollowOutlineText
+                          : styles.authorModalFollowBtnText
+                      }
+                    >
+                      {authorModal.viewerIsFollowing ? 'Đang theo dõi' : 'Theo dõi'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            )}
+            <TouchableOpacity
+              style={styles.authorModalCloseBtn}
+              onPress={() => setAuthorModal({ visible: false, loading: false })}
+            >
+              <Text style={styles.authorModalCloseText}>Đóng</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal xem full ảnh / video theo gallery (xem được cả ảnh #5+ sau badge +N) */}
+      <Modal
+        visible={!!previewGallery}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewGallery(null)}
+      >
+        <View style={styles.lightboxOverlay}>
+          <TouchableOpacity style={styles.lightboxCloseBtn} onPress={() => setPreviewGallery(null)}>
+            <Ionicons name="close" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
+          {previewGallery && previewGallery.assets.length > 1 ? (
+            <View
+              style={{
+                position: 'absolute',
+                top: 52,
+                alignSelf: 'center',
+                paddingHorizontal: 12,
+                paddingVertical: 4,
+                borderRadius: 12,
+                backgroundColor: 'rgba(0,0,0,0.55)',
+                zIndex: 10,
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>
+                {previewGallery.index + 1} / {previewGallery.assets.length}
+              </Text>
+            </View>
+          ) : null}
+          {previewGallery?.assets[previewGallery.index] ? (() => {
+            const activeAsset = previewGallery.assets[previewGallery.index];
+            return activeAsset.contentType?.startsWith('video/') ? (
+              <View style={styles.videoPlayerWrap}>
+                <VideoWebView
+                  source={{
+                    html: `<!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video controls autoplay playsinline style="max-width:100%;max-height:100%;" src="${activeAsset.url}"></video></body></html>`,
+                  }}
+                  style={{ flex: 1, backgroundColor: '#000' }}
+                  allowsInlineMediaPlayback
+                />
+              </View>
+            ) : (
+              <ResilientImage
+                uri={activeAsset.url}
+                assetId={activeAsset.assetId}
+                style={styles.lightboxImage}
+                resizeMode="contain"
+                showRetry
+              />
+            );
+          })() : null}
+          {previewGallery && previewGallery.assets.length > 1 ? (
+            <>
+              {previewGallery.index > 0 ? (
+                <TouchableOpacity
+                  style={{
+                    position: 'absolute',
+                    left: 14,
+                    top: '48%',
+                    width: 42,
+                    height: 42,
+                    borderRadius: 21,
+                    backgroundColor: 'rgba(0,0,0,0.55)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 10,
+                  }}
+                  onPress={() =>
+                    setPreviewGallery((prev) =>
+                      prev ? { ...prev, index: Math.max(0, prev.index - 1) } : null
+                    )
+                  }
+                >
+                  <Ionicons name="chevron-back" size={24} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : null}
+              {previewGallery.index < previewGallery.assets.length - 1 ? (
+                <TouchableOpacity
+                  style={{
+                    position: 'absolute',
+                    right: 14,
+                    top: '48%',
+                    width: 42,
+                    height: 42,
+                    borderRadius: 21,
+                    backgroundColor: 'rgba(0,0,0,0.55)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 10,
+                  }}
+                  onPress={() =>
+                    setPreviewGallery((prev) =>
+                      prev
+                        ? { ...prev, index: Math.min(prev.assets.length - 1, prev.index + 1) }
+                        : null
+                    )
+                  }
+                >
+                  <Ionicons name="chevron-forward" size={24} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : null}
+            </>
+          ) : null}
+        </View>
       </Modal>
     </SafeAreaView>
   );
 };
 
-// ─── Styles ────────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, backgroundColor: colors.background },
-  headerTitle: { fontSize: 28, fontWeight: '800', color: colors.heading },
-  createPostBtn: { width: 40, height: 40, backgroundColor: colors.primary, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
-
-  tabContainer: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: colors.border, paddingHorizontal: 20, backgroundColor: colors.background },
-  tab: { paddingVertical: 12, marginRight: 24, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  activeTab: { borderBottomColor: colors.primary },
-  tabText: { fontSize: 15, color: colors.textSecondary, fontWeight: '600' },
-  activeTabText: { color: colors.primary, fontWeight: 'bold' },
-  scrollContent: { paddingTop: 12, paddingHorizontal: 16 },
-
-  // Moment Card
-  momentCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, marginBottom: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 8, elevation: 3 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
-  avatar: { width: 44, height: 44, borderRadius: 22, marginRight: 12 },
-  authorName: { fontSize: 15, fontWeight: 'bold', color: colors.textPrimary },
-  postTime: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
-
-  // 3-dot menu
-  menuDotBtn: { padding: 4 },
-  dropdownMenu: {
-    position: 'absolute',
-    top: 32,
-    right: 0,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    width: 220,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 12,
-    zIndex: 100,
-    borderWidth: 1,
-    borderColor: 'rgba(0,0,0,0.06)',
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 10,
+    backgroundColor: colors.background,
+  },
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: colors.heading,
+    flex: 1,
+    marginRight: 12,
+  },
+  createBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
     overflow: 'hidden',
   },
-  dropdownItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 16 },
-  dropdownItemBorder: { borderBottomWidth: 1, borderBottomColor: '#F5F0EB' },
-  dropdownItemText: { fontSize: 14, fontWeight: '500', color: colors.textPrimary },
-
-  locationRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-  locationText: { fontSize: 13, fontWeight: '700', color: colors.primary, marginLeft: 4, flex: 1 },
-  routeRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 },
-  routeText: { fontSize: 12, color: colors.textSecondary, marginLeft: 4, flex: 1, lineHeight: 18 },
-  statChips: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-  statChip: { backgroundColor: colors.cardBg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-  statChipText: { fontSize: 12, fontWeight: '600', color: colors.textSecondary },
-  captionText: { fontSize: 14, color: colors.textPrimary, lineHeight: 21, marginBottom: 12 },
-  singleImage: { width: '100%', height: 200, borderRadius: 12, marginBottom: 12 },
-  imageGrid: { flexDirection: 'row', gap: 4, marginBottom: 12 },
-  gridImageLeft: { flex: 1, height: 160, borderRadius: 12 },
-  gridImageRight: { flex: 1, height: 160, borderRadius: 12 },
-
-  ratingRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4, gap: 6 },
-  ratingValue: { fontSize: 13, fontWeight: 'bold', color: colors.textPrimary },
-  ratingCount: { fontSize: 12, color: colors.textSecondary },
-  myRatingBadge: { marginLeft: 'auto', fontSize: 12, fontWeight: '700', color: colors.primary, backgroundColor: colors.cardBg, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
-  rateBtn: { marginLeft: 'auto', backgroundColor: colors.cardBg, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 },
-  rateBtnText: { fontSize: 12, fontWeight: '600', color: colors.primary },
-
-  divider: { height: 1, backgroundColor: colors.border, marginVertical: 10 },
-  actionsRow: { flexDirection: 'row', justifyContent: 'space-around' },
-  actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 4 },
-  actionText: { fontSize: 12, color: colors.textSecondary, fontWeight: '500' },
-  actionTextLiked: { color: colors.primary, fontWeight: '700' },
-
-  commentPreview: { flexDirection: 'row', alignItems: 'center', marginTop: 10, padding: 10, backgroundColor: colors.background, borderRadius: 10, gap: 8 },
-  commentAvatarSmall: { width: 28, height: 28, borderRadius: 14 },
-  commentPreviewAuthor: { fontSize: 12, fontWeight: '700', color: colors.textPrimary },
-  commentPreviewText: { fontSize: 12, color: colors.textSecondary },
-
-  // Ghep Doan
-  filterScroll: { marginBottom: 12 },
-  filterChip: { backgroundColor: '#FFFFFF', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, marginRight: 8, borderWidth: 1, borderColor: colors.border },
-  activeFilterChip: { backgroundColor: colors.primary, borderColor: colors.primary },
-  filterChipText: { fontSize: 13, fontWeight: '600', color: colors.textPrimary },
-  activeFilterText: { color: '#FFFFFF' },
-  ghepDoanCard: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, marginBottom: 16, elevation: 2, borderWidth: 1, borderColor: colors.border },
-  gdHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
-  gdAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 12 },
-  gdMeta: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  gdAuthor: { fontSize: 15, fontWeight: 'bold', color: colors.textPrimary },
-  gdTypePill: { backgroundColor: '#E8F5E9', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-  gdTypeText: { fontSize: 11, color: '#2E7D32', fontWeight: 'bold' },
-  gdTitle: { fontSize: 17, fontWeight: 'bold', color: colors.textPrimary, marginBottom: 12 },
-  gdDetails: { backgroundColor: colors.background, padding: 12, borderRadius: 8, marginBottom: 16, gap: 4 },
-  gdDetailText: { fontSize: 13, color: colors.textSecondary },
-  gdActions: { flexDirection: 'row', gap: 12 },
-  gdActionBtn: { flex: 1, height: 44, borderRadius: 12, justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: colors.border },
-  gdActionText: { fontSize: 14, fontWeight: 'bold', color: colors.textPrimary },
-  gdPrimaryBtn: { backgroundColor: colors.primary, borderColor: colors.primary },
-  gdPrimaryText: { fontSize: 14, fontWeight: 'bold', color: '#FFFFFF' },
-  gdInterestedBtn: { backgroundColor: colors.cardBg, borderColor: colors.border },
-  gdInterestedText: { color: colors.textPrimary },
-
-  // Modal base
-  modalOverlay: { flex: 1, justifyContent: 'flex-end' },
-  modalBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.4)' },
-
-  // Comment Sheet
-  commentSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '75%', paddingHorizontal: 20, paddingBottom: Platform.OS === 'ios' ? 34 : 16 },
-  sheetHandle: { width: 40, height: 4, backgroundColor: colors.border, borderRadius: 2, alignSelf: 'center', marginTop: 10, marginBottom: 16 },
-  sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  sheetTitle: { fontSize: 18, fontWeight: 'bold', color: colors.textPrimary },
-  commentPostSummary: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 10, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
-  commentPostLocation: { fontSize: 12, color: colors.textSecondary, flex: 1 },
-  commentPostDot: { fontSize: 12, color: colors.textSecondary },
-  modalRatingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, marginBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
-  modalRatingLabel: { fontSize: 13, color: colors.textSecondary },
-  commentList: { flex: 1, marginBottom: 12 },
-  commentItem: { flexDirection: 'row', marginBottom: 16, alignItems: 'flex-start' },
-  commentAvatar: { width: 36, height: 36, borderRadius: 18, marginRight: 10 },
-  commentBubble: { flex: 1, backgroundColor: colors.background, borderRadius: 12, padding: 10 },
-  commentAuthor: { fontSize: 13, fontWeight: '700', color: colors.textPrimary, marginBottom: 2 },
-  commentText: { fontSize: 14, color: colors.textPrimary, lineHeight: 20 },
-  commentTime: { fontSize: 11, color: colors.textSecondary, marginTop: 4 },
-  emptyComments: { textAlign: 'center', color: colors.textSecondary, fontSize: 14, marginTop: 40 },
-  commentInputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border },
-  commentInput: { flex: 1, backgroundColor: colors.background, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, fontSize: 14, color: colors.textPrimary, maxHeight: 100 },
-  sendCommentBtn: { width: 40, height: 40, backgroundColor: colors.primary, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
-  sendBtnDisabled: { opacity: 0.4 },
-
-  // Share Modal
-  shareSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingBottom: Platform.OS === 'ios' ? 34 : 20, maxHeight: '80%' },
-  sharePostPreview: { flexDirection: 'row', backgroundColor: colors.background, borderRadius: 12, padding: 12, marginBottom: 16, gap: 12, borderWidth: 1, borderColor: colors.border },
-  sharePostThumb: { width: 64, height: 64, borderRadius: 10 },
-  sharePostAuthor: { fontSize: 13, fontWeight: '700', color: colors.textPrimary, marginBottom: 3 },
-  sharePostCaption: { fontSize: 12, color: colors.textSecondary, lineHeight: 17, marginBottom: 4 },
-  sharePostLocation: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  sharePostLocationText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  shareSectionLabel: { fontSize: 13, fontWeight: '700', color: colors.textSecondary, marginBottom: 12 },
-  chatGroupRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F5F0EB', gap: 12 },
-  chatGroupAvatar: { width: 44, height: 44, borderRadius: 22 },
-  chatGroupName: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.textPrimary },
-  sendBtn: { paddingHorizontal: 18, paddingVertical: 7, backgroundColor: colors.primary, borderRadius: 20 },
-  sendBtnSent: { backgroundColor: colors.cardBg, borderWidth: 1, borderColor: colors.border },
-  sendBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
-  shareExternalBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, height: 50, borderRadius: 16, marginTop: 16 },
-  shareExternalText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 15 },
-
-  // Create Moment Sheet
-  createSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '90%', paddingHorizontal: 20, paddingBottom: Platform.OS === 'ios' ? 34 : 16 },
-  photoPlaceholder: { height: 150, borderRadius: 16, borderWidth: 2, borderColor: colors.border, borderStyle: 'dashed', justifyContent: 'center', alignItems: 'center', marginBottom: 20, backgroundColor: colors.background, gap: 8 },
-  photoPlaceholderText: { fontSize: 15, fontWeight: '600', color: colors.textSecondary },
-  photoPlaceholderSub: { fontSize: 12, color: colors.border },
-  createField: { marginBottom: 16 },
-  createLabel: { fontSize: 13, fontWeight: '700', color: colors.textPrimary, marginBottom: 6 },
-  createInput: { backgroundColor: colors.background, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14, color: colors.textPrimary, borderWidth: 1, borderColor: colors.border },
-  createTextArea: { height: 100, textAlignVertical: 'top' },
-  createInputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.background, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: colors.border },
-  createRow: { flexDirection: 'row' },
-  submitBtn: { backgroundColor: colors.primary, height: 52, borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginTop: 8 },
-  submitBtnDisabled: { opacity: 0.5 },
-  submitBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 16 },
+  createBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  tabBarWrap: {
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    padding: 4,
+    gap: 4,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    overflow: 'hidden',
+  },
+  tabPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 10,
+    backgroundColor: 'transparent',
+    overflow: 'hidden',
+  },
+  tabPillActive: {
+    backgroundColor: colors.primary,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.14,
+    shadowRadius: 3,
+    elevation: 2,
+  },
+  tabPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textSecondary,
+    includeFontPadding: false,
+  },
+  tabPillTextActive: {
+    color: '#FFFFFF',
+  },
+  scrollView: { flex: 1 },
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 30,
+  },
+  postCard: {
+    backgroundColor: colors.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 16,
+    marginBottom: 14,
+    overflow: 'hidden',
+    elevation: 2,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+  },
+  postHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  initialAvatar: {
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  initialAvatarText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  postAuthorInfo: {
+    flex: 1,
+    marginLeft: 10,
+    marginRight: 8,
+  },
+  postAuthorNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  postAuthorName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.heading,
+    flexShrink: 1,
+  },
+  followTextBtn: {
+    paddingHorizontal: 2,
+    paddingVertical: 2,
+  },
+  followTextOnly: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  followPillActive: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    backgroundColor: colors.primary,
+    overflow: 'hidden',
+  },
+  followPillTextActive: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  postMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  postMetaText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    flexShrink: 1,
+  },
+  audienceTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+  audienceTagText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  menuBtn: {
+    padding: 4,
+  },
+  postBody: {
+    fontSize: 14.5,
+    lineHeight: 21,
+    color: colors.textPrimary,
+    marginBottom: 10,
+  },
+  attachmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 10,
+    maxWidth: '100%',
+    overflow: 'hidden',
+  },
+  attachmentChipText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.heading,
+    flexShrink: 1,
+  },
+  tripAttachmentCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  tripAttachmentLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  tripAttachmentName: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.heading,
+    marginTop: 1,
+  },
+  mediaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 10,
+  },
+  mediaTile: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+    position: 'relative',
+  },
+  mediaTileSingle: {
+    width: '100%',
+    height: 220,
+  },
+  mediaTileHalf: {
+    width: '48.8%',
+    height: 146,
+  },
+  mediaTileImage: {
+    width: '100%',
+    height: '100%',
+  },
+  videoTilePlaceholder: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#2A1D15',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 10,
+  },
+  videoTileLabel: {
+    marginTop: 6,
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  extraMediaOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  extraMediaText: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  postActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+    paddingTop: 10,
+    marginTop: 2,
+    gap: 6,
+  },
+  postActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 5,
+    gap: 6,
+  },
+  postActionText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  loadMoreBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    marginTop: 4,
+    borderRadius: 12,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  loadMoreText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'flex-end',
+  },
+  menuSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+    overflow: 'hidden',
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sheetTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.heading,
+    flex: 1,
+    marginRight: 10,
+    marginBottom: 4,
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  menuRowText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  commentsSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 18,
+    paddingHorizontal: 18,
+    paddingBottom: Platform.OS === 'ios' ? 28 : 14,
+    height: '86%',
+    maxHeight: '92%',
+    overflow: 'hidden',
+  },
+  commentsScroll: {
+    flex: 1,
+    marginBottom: 10,
+  },
+  emptyCommentsText: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    paddingVertical: 24,
+  },
+  commentCard: {
+    marginBottom: 12,
+  },
+  commentTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  commentBubble: {
+    flex: 1,
+    marginLeft: 8,
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    padding: 10,
+    overflow: 'hidden',
+  },
+  commentAuthor: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.heading,
+    marginBottom: 2,
+  },
+  commentBody: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: colors.textPrimary,
+  },
+  commentMetaActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginLeft: 40,
+    marginTop: 4,
+  },
+  commentTime: {
+    fontSize: 11.5,
+    color: colors.textMuted,
+  },
+  commentActionLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  viewRepliesBtn: {
+    marginLeft: 40,
+    marginTop: 6,
+    alignSelf: 'flex-start',
+  },
+  viewRepliesText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  replyCard: {
+    flexDirection: 'row',
+    marginLeft: 40,
+    marginTop: 8,
+    padding: 8,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  commentContextBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 6,
+  },
+  commentContextText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.heading,
+    flex: 1,
+    marginRight: 8,
+  },
+  commentMediaPreviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    padding: 8,
+    marginBottom: 8,
+    overflow: 'hidden',
+  },
+  commentMediaImgThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    marginRight: 10,
+    backgroundColor: colors.cardBg,
+    overflow: 'hidden',
+  },
+  commentMediaVideoThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    marginRight: 10,
+    backgroundColor: '#2A1D15',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  commentMediaLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  commentMediaSub: {
+    fontSize: 11,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  commentInputRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  commentAttachBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  commentTextInput: {
+    flex: 1,
+    minHeight: 40,
+    maxHeight: 96,
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    fontSize: 14,
+    color: colors.textPrimary,
+  },
+  commentSendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.92)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lightboxCloseBtn: {
+    position: 'absolute',
+    top: 48,
+    right: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
+  lightboxImage: {
+    width: '94%',
+    height: '76%',
+  },
+  videoPlayerWrap: {
+    width: '96%',
+    height: 300,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: '#000',
+  },
+  filterSection: {
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.background,
+  },
+  filterScrollContent: {
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    overflow: 'hidden',
+  },
+  filterChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  filterChipTextActive: {
+    color: '#FFFFFF',
+  },
+  postTypeBadgeRow: {
+    flexDirection: 'row',
+    marginBottom: 8,
+  },
+  postTypeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    overflow: 'hidden',
+  },
+  postTypeBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  tripAttHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 2,
+    gap: 6,
+  },
+  tripAttStatusPill: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    overflow: 'hidden',
+  },
+  tripAttStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  tripAttRouteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 3,
+    flexWrap: 'wrap',
+  },
+  tripAttRouteText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.heading,
+    flexShrink: 1,
+  },
+  tripAttMetaText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  tripAttNoteText: {
+    fontSize: 12,
+    color: colors.textPrimary,
+    marginTop: 4,
+    lineHeight: 16,
+  },
+  ratingPopoverBar: {
+    position: 'absolute',
+    bottom: 50,
+    left: 12,
+    right: 12,
+    zIndex: 30,
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    overflow: 'hidden',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+  },
+  ratingPopoverInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  ratingPopoverStarBtn: {
+    padding: 2,
+  },
+  ratingPopoverRemoveBtn: {
+    marginLeft: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: colors.dangerBg,
+    overflow: 'hidden',
+  },
+  ratingPopoverHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ratingPopoverHintText: {
+    flex: 1,
+    fontSize: 12,
+    color: colors.textSecondary,
+    lineHeight: 17,
+  },
+  removeRatingText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+  locationModalSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 18,
+    paddingHorizontal: 18,
+    paddingBottom: Platform.OS === 'ios' ? 28 : 14,
+    height: '78%',
+    maxHeight: '90%',
+    overflow: 'hidden',
+  },
+  locationModalScroll: {
+    flex: 1,
+  },
+  locSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    height: 42,
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  locSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: colors.textPrimary,
+    paddingVertical: 0,
+  },
+  reportModalSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 18,
+    paddingHorizontal: 18,
+    paddingBottom: Platform.OS === 'ios' ? 30 : 18,
+    maxHeight: '86%',
+    overflow: 'hidden',
+  },
+  reportFieldLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.heading,
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  reportReasonGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 14,
+  },
+  reportReasonChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  reportReasonChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  reportReasonText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  reportReasonTextActive: {
+    color: '#FFFFFF',
+  },
+  reportDetailInput: {
+    minHeight: 90,
+    maxHeight: 140,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13.5,
+    color: colors.textPrimary,
+    textAlignVertical: 'top',
+    marginBottom: 14,
+  },
+  reportSubmitBtn: {
+    backgroundColor: colors.danger,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  reportSubmitBtnText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    includeFontPadding: false,
+  },
+  authorModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  authorModalCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: colors.card,
+    borderRadius: 20,
+    padding: 22,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  authorModalAvatar: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    borderWidth: 2,
+    borderColor: colors.primary,
+    marginBottom: 8,
+  },
+  authorModalTitle: {
+    fontSize: 17.5,
+    fontWeight: '800',
+    color: colors.heading,
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  authorModalSub: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.primary,
+    marginTop: 2,
+    marginBottom: 8,
+  },
+  authorModalBio: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginBottom: 6,
+  },
+  authorModalVehicle: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.heading,
+    marginBottom: 8,
+  },
+  authorStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingVertical: 10,
+    marginVertical: 8,
+    overflow: 'hidden',
+  },
+  authorStatNum: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.heading,
+  },
+  authorStatLbl: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+  },
+  authorStatDivider: {
+    width: 1,
+    height: 24,
+    backgroundColor: colors.border,
+  },
+  authorModalFollowBtn: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  authorModalFollowBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  authorModalFollowOutline: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  authorModalFollowOutlineText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  authorModalCloseBtn: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+    marginTop: 8,
+    overflow: 'hidden',
+  },
+  authorModalCloseText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: colors.heading,
+  },
 });
 
 export default CommunityScreen;

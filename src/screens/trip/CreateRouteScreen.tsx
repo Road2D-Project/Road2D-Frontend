@@ -42,6 +42,7 @@ import {
   decodePolyline,
 } from '../../services/api/goongMapService';
 import planningService, { RoutePreviewSummary } from '../../services/api/planningService';
+import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -56,6 +57,48 @@ const MAP_DARK = '#1A110B';
 type Waypoint = PlaceDetail;
 export interface StopWaypoint extends PlaceDetail {
   stayMinutes: number;
+}
+
+function isValidRouteCoord(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function normalizeIncomingEndpoint(raw: any, fallbackPrefix: string): Waypoint | null {
+  if (!raw || !isValidRouteCoord(raw.lat, raw.lng)) return null;
+  return {
+    place_id: String(raw.place_id || raw.id || raw.destinationId || `${fallbackPrefix}_${raw.lat.toFixed(4)}_${raw.lng.toFixed(4)}`),
+    ...(raw.locationId ? { locationId: String(raw.locationId) } : {}),
+    name: String(raw.name || 'Địa điểm đã chọn'),
+    address: String(raw.address || raw.name || ''),
+    lat: raw.lat,
+    lng: raw.lng,
+  } as Waypoint;
+}
+
+function normalizeIncomingStops(rawStops: any): StopWaypoint[] {
+  if (!Array.isArray(rawStops)) return [];
+  return rawStops
+    .map((raw, idx) => {
+      const ep = normalizeIncomingEndpoint(raw, `stop_${idx}`);
+      if (!ep) return null;
+      const stay =
+        typeof raw?.stayMinutes === 'number' && Number.isFinite(raw.stayMinutes)
+          ? raw.stayMinutes
+          : typeof raw?.stayOverTime === 'number' && Number.isFinite(raw.stayOverTime)
+            ? raw.stayOverTime
+            : 15;
+      return {
+        ...ep,
+        stayMinutes: Math.max(0, stay),
+      };
+    })
+    .filter((item): item is StopWaypoint => item !== null);
 }
 type RouteLeg = RouteLegResult;
 type Phase = 0 | 1;
@@ -153,7 +196,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({
           value={query}
           onChangeText={handleChange}
           placeholder={placeholder}
-          placeholderTextColor={colors.border}
+          placeholderTextColor={colors.textMuted}
           multiline={false}
           numberOfLines={1}
           onFocus={() => {
@@ -345,24 +388,33 @@ export const CreateRouteScreen: React.FC = () => {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const [phase, setPhase] = useState<Phase>(0);
-  const [origin, setOrigin] = useState<Waypoint | null>(route.params?.initialOrigin || null);
-  const [destination, setDestination] = useState<Waypoint | null>(route.params?.initialDestination || null);
-  const [stops, setStops] = useState<StopWaypoint[]>(route.params?.initialStops || []);
+  const [origin, setOrigin] = useState<Waypoint | null>(() =>
+    normalizeIncomingEndpoint(route.params?.initialOrigin, 'origin')
+  );
+  const [destination, setDestination] = useState<Waypoint | null>(() =>
+    normalizeIncomingEndpoint(route.params?.initialDestination, 'dest')
+  );
+  const [stops, setStops] = useState<StopWaypoint[]>(() =>
+    normalizeIncomingStops(route.params?.initialStops)
+  );
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const mapHeightAnim = useRef(new Animated.Value(NORMAL_MAP_HEIGHT)).current;
 
-  // Lắng nghe dữ liệu ban đầu khi được điều hướng từ chuyến đi cũ
+  // Lắng nghe dữ liệu ban đầu khi được điều hướng từ chuyến đi cũ hoặc combo
   useEffect(() => {
-    if (route.params?.initialOrigin) {
-      setOrigin(route.params.initialOrigin);
+    const nextOrigin = normalizeIncomingEndpoint(route.params?.initialOrigin, 'origin');
+    const nextDest = normalizeIncomingEndpoint(route.params?.initialDestination, 'dest');
+    const nextStops = normalizeIncomingStops(route.params?.initialStops);
+    if (nextOrigin) {
+      setOrigin(nextOrigin);
     }
-    if (route.params?.initialDestination) {
-      setDestination(route.params.initialDestination);
+    if (nextDest) {
+      setDestination(nextDest);
     }
-    if (Array.isArray(route.params?.initialStops) && route.params.initialStops.length > 0) {
-      setStops(route.params.initialStops);
+    if (nextStops.length > 0) {
+      setStops(nextStops);
     }
-  }, [route.params]);
+  }, [route.params?.initialOrigin, route.params?.initialDestination, route.params?.initialStops]);
 
   // Đảo chiều điểm đầu - điểm cuối và tự động đảo ngược thứ tự các trạm dừng
   const handleSwapOriginDestination = () => {
@@ -548,8 +600,24 @@ export const CreateRouteScreen: React.FC = () => {
 
     const fetchDirectRoute = async () => {
       setIsPreviewLoading(true);
+      const pts: Waypoint[] = [origin, ...stops, destination];
+      const hasSyntheticId = pts.some((p) => {
+        const pid = String(p.place_id || '').trim();
+        return (
+          !pid ||
+          pid.startsWith('origin_') ||
+          pid.startsWith('dest_') ||
+          pid.startsWith('stop_') ||
+          pid.startsWith('loc_') ||
+          pid.startsWith('pin_') ||
+          pid.startsWith('rev_')
+        );
+      });
       try {
-        const summary = await planningService.previewRouteFromWaypoints([origin, destination]);
+        if (hasSyntheticId) {
+          throw new Error('use_goong_directions_fallback');
+        }
+        const summary = await planningService.previewRouteFromWaypoints(pts);
         if (isCancelled) return;
 
         if (summary.legs && summary.legs.length > 0) {
@@ -562,38 +630,53 @@ export const CreateRouteScreen: React.FC = () => {
           );
         }
         setPreviewSummary(summary);
-      } catch (err: any) {
+      } catch {
         if (isCancelled) return;
-        // Fallback gọi Goong directions nếu backend catalog chưa có địa điểm
+        // Fallback gọi Goong directions từng chặng gồm cả trạm dừng
         try {
-          const leg = await goongMapService.getDirections(
-            { lat: origin.lat, lng: origin.lng },
-            { lat: destination.lat, lng: destination.lng },
-            'bike'
-          );
-          if (isCancelled) return;
-          if (leg) {
-            setLegs([leg]);
+          const builtLegs: Array<{ coords: [number, number][]; distanceM: number; durationS: number }> = [];
+          let totalDistM = 0;
+          let totalDurS = 0;
+          const allCoords: [number, number][] = [];
+          for (let i = 0; i < pts.length - 1; i++) {
+            const leg = await goongMapService.getDirections(
+              { lat: pts[i].lat, lng: pts[i].lng },
+              { lat: pts[i + 1].lat, lng: pts[i + 1].lng },
+              'bike'
+            );
+            if (isCancelled) return;
+            if (leg) {
+              builtLegs.push(leg);
+              totalDistM += leg.distanceM || 0;
+              totalDurS += leg.durationS || 0;
+              if (leg.coords.length >= 2) {
+                if (allCoords.length > 0) allCoords.push(...leg.coords.slice(1));
+                else allCoords.push(...leg.coords);
+              }
+            }
+          }
+          if (builtLegs.length > 0) {
+            setLegs(builtLegs);
             setPreviewSummary({
-              locations: [
-                { locationId: 'origin', name: origin.name, lat: origin.lat, lng: origin.lng },
-                { locationId: 'dest', name: destination.name, lat: destination.lat, lng: destination.lng },
-              ],
-              legs: [
-                {
-                  from: { name: origin.name, stayOverTime: 0 },
-                  to: { name: destination.name, stayOverTime: 0 },
-                  vehicle: 'bike',
-                  polyline: '',
-                  distanceM: leg.distanceM,
-                  durationS: leg.durationS,
-                },
-              ],
-              totalDistanceM: leg.distanceM,
-              totalDurationS: leg.durationS,
-              distanceFormatted: fmtDistance(leg.distanceM),
-              durationFormatted: fmtDuration(leg.durationS),
-              polylineCoords: leg.coords,
+              locations: pts.map((p, idx) => ({
+                locationId: p.place_id || `pt_${idx}`,
+                name: p.name,
+                lat: p.lat,
+                lng: p.lng,
+              })),
+              legs: builtLegs.map((l, idx) => ({
+                from: { name: pts[idx].name, stayOverTime: 0 },
+                to: { name: pts[idx + 1].name, stayOverTime: 0 },
+                vehicle: 'bike',
+                polyline: '',
+                distanceM: l.distanceM,
+                durationS: l.durationS,
+              })),
+              totalDistanceM: totalDistM,
+              totalDurationS: totalDurS,
+              distanceFormatted: fmtDistance(totalDistM),
+              durationFormatted: fmtDuration(totalDurS),
+              polylineCoords: allCoords,
               raw: {} as any,
             });
           }
@@ -612,7 +695,7 @@ export const CreateRouteScreen: React.FC = () => {
     return () => {
       isCancelled = true;
     };
-  }, [origin, destination]);
+  }, [origin, destination, stops]);
 
   // ── Tối ưu thứ tự điểm dừng cho đường ngắn nhất (GET /v1/goong/trips) ──
   const handleOptimizeStopsOrder = useCallback(async () => {
@@ -637,7 +720,7 @@ export const CreateRouteScreen: React.FC = () => {
       });
 
       if (!result || !Array.isArray(result.visit_order) || result.visit_order.length === 0) {
-        Alert.alert('Không thể tối ưu lộ trình', 'Máy chủ chưa trả về thứ tự tối ưu hợp lệ. Vui lòng thử lại.');
+        Alert.alert('Không thể tối ưu lộ trình', 'Chưa thể tối ưu thứ tự điểm dừng lúc này. Vui lòng thử lại.');
         return;
       }
 
@@ -684,8 +767,7 @@ export const CreateRouteScreen: React.FC = () => {
           : 'Các trạm dừng đã được sắp xếp lại theo hành trình ngắn nhất.'
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Không thể tối ưu thứ tự trạm dừng.';
-      Alert.alert('Lỗi tối ưu lộ trình', msg);
+      showTripErrorAlert('Lỗi tối ưu lộ trình', err, 'Không thể tối ưu thứ tự trạm dừng.');
     } finally {
       setIsOptimizing(false);
     }
@@ -729,9 +811,9 @@ export const CreateRouteScreen: React.FC = () => {
               leg.polyline
                 ? decodePolyline(leg.polyline)
                 : [
-                    [pts[i].lng, pts[i].lat],
-                    [pts[i + 1].lng, pts[i + 1].lat],
-                  ],
+                  [pts[i].lng, pts[i].lat],
+                  [pts[i + 1].lng, pts[i + 1].lat],
+                ],
             distanceM: leg.distanceM || 0,
             durationS: leg.durationS || 0,
           }));
@@ -778,7 +860,7 @@ export const CreateRouteScreen: React.FC = () => {
 
     const totalDist = results.reduce((s, l) => s + l.distanceM, 0);
     const travelDurationS = results.reduce((s, l) => s + l.durationS, 0);
-    const restDurationMinutes = stops.reduce((s, st) => s + (st.stayMinutes || 15), 0);
+    const restDurationMinutes = stops.reduce((s, st) => s + (st.stayMinutes ?? 15), 0);
     const totalDurationS = travelDurationS + restDurationMinutes * 60;
 
     const customRoute = {
@@ -797,7 +879,7 @@ export const CreateRouteScreen: React.FC = () => {
       stops: stops.map((s, idx) => ({
         ...s,
         order: idx + 1,
-        stayMinutes: s.stayMinutes || 15,
+        stayMinutes: s.stayMinutes ?? 15,
       })),
       waypoints: allWaypoints,
       legs: results,
@@ -1024,9 +1106,13 @@ export const CreateRouteScreen: React.FC = () => {
           style={[sb.input, { marginLeft: 6 }]}
           value={stopQuery}
           onChangeText={handleStopQuery}
-          onFocus={() => scrollRef.current?.scrollToEnd({ animated: true })}
+          onFocus={() => {
+            setTimeout(() => {
+              scrollRef.current?.scrollToEnd({ animated: true });
+            }, 180);
+          }}
           placeholder="Thêm điểm dừng..."
-          placeholderTextColor={colors.border}
+          placeholderTextColor={colors.textMuted}
           returnKeyType="search"
         />
         {stopLoading && <ActivityIndicator size="small" color={colors.primary} />}
@@ -1046,7 +1132,7 @@ export const CreateRouteScreen: React.FC = () => {
                 color={colors.primary}
                 style={{ marginRight: 8 }}
               />
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                 <Text style={sb.predName} numberOfLines={1}>
                   {p.structured_formatting?.main_text ?? p.description.split(',')[0]}
                 </Text>
@@ -1063,13 +1149,13 @@ export const CreateRouteScreen: React.FC = () => {
   );
 
   const PHASE_TITLES: Record<Phase, string> = {
-    0: '1/2 · Chọn lộ trình',
-    1: '2/2 · Thêm điểm dừng',
+    0: '1/2 - Chọn lộ trình',
+    1: '2/2 - Thêm điểm dừng',
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -1100,7 +1186,7 @@ export const CreateRouteScreen: React.FC = () => {
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* Bản đồ: Ở Phase 0 khi không mở bàn phím chiếm trọn không gian flex: 1, khi mở bàn phím co lại */}
+        {/* Bản đồ: Ở Phase 0 & Phase 1 khi mở bàn phím đều co lại để chừa chỗ cho ô nhập và gợi ý */}
         <Animated.View
           style={[
             styles.mapWrap,
@@ -1108,7 +1194,9 @@ export const CreateRouteScreen: React.FC = () => {
               ? isKeyboardVisible
                 ? { height: KEYBOARD_MAP_HEIGHT }
                 : { flex: 1 }
-              : { height: 240 },
+              : isKeyboardVisible
+                ? { height: KEYBOARD_MAP_HEIGHT }
+                : { height: 240 },
           ]}
         >
           <SharedGoongMap
@@ -1149,17 +1237,17 @@ export const CreateRouteScreen: React.FC = () => {
             <View style={styles.mapBadge} pointerEvents="none">
               <Text style={styles.mapBadgeText}>
                 {phase === 0
-                  ? 'Tìm kiếm hoặc giữ 4 - 5s trên bản đồ để chọn điểm'
+                  ? 'Tìm kiếm hoặc giữ khoảng 2 giây trên bản đồ để chọn điểm'
                   : routeLoading
-                    ? 'Đang tính lộ trình qua backend...'
-                    : 'Thêm điểm dừng · Bấm "Hoàn tất" để xác nhận'}
+                    ? 'Đang tính toán lộ trình...'
+                    : 'Thêm điểm dừng, nhấn "Hoàn tất" để xác nhận'}
               </Text>
             </View>
           ) : null}
           {routeLoading && (
             <View style={styles.routeLoader}>
               <ActivityIndicator color={colors.primary} size="large" />
-              <Text style={styles.routeLoaderText}>Đang tính lộ trình xe máy qua backend...</Text>
+              <Text style={styles.routeLoaderText}>Đang tính toán lộ trình...</Text>
             </View>
           )}
         </Animated.View>
@@ -1184,6 +1272,7 @@ export const CreateRouteScreen: React.FC = () => {
             style={styles.scroll}
             contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
           >
             {renderPhase1()}
           </ScrollView>
@@ -1324,6 +1413,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EFEBE6',
     zIndex: 10,
+    overflow: 'hidden',
   },
   floatingMetricContent: {
     flexDirection: 'row',
@@ -1467,6 +1557,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 3,
     elevation: 2,
+    overflow: 'hidden',
   },
   stopCardHeader: {
     flexDirection: 'row',

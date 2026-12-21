@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,258 +6,589 @@ import {
   ScrollView,
   Image,
   TouchableOpacity,
+  TextInput,
+  StatusBar,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
-import { useNavigation } from '@react-navigation/native';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
+import chatService, { ConversationSummary, buildChatWsUrl } from '../../services/api/chatService';
+import tripService from '../../services/api/tripService';
+import tokenStorage from '../../services/storage/tokenStorage';
+import { useTripStore } from '../../store/useTripStore';
+import { getApiErrorMessage } from '../../utils/apiError';
 import type { ChatScreenNavigationProp } from '../../types/navigation';
 
-interface Chat {
-  id: string;
-  name: string;
-  avatar: string;
-  lastMessage: string;
-  time: string;
-  unread: number;
-  type: 'group' | 'direct';
-}
+const formatConversationTime = (iso?: string): string => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const isToday =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
 
-const CHATS: Chat[] = [
-  {
-    id: '1',
-    name: 'Team Săn Mây Tà Xùa',
-    avatar: 'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=80',
-    lastMessage: 'Tuấn Đạt: Mọi người chuẩn bị áo ấm nhé!',
-    time: '10:42',
-    unread: 3,
-    type: 'group',
-  },
-  {
-    id: '2',
-    name: 'Hội Ghiền Phượt VN',
-    avatar: 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=80',
-    lastMessage: 'Minh Trang: Mình xin 1 slot ôm.',
-    time: 'Hôm qua',
-    unread: 0,
-    type: 'group',
-  },
-  {
-    id: '3',
-    name: 'Tuấn Đạt',
-    avatar: 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80',
-    lastMessage: 'Oke bro, mình sẽ ghé qua điểm tập kết lúc 5 giờ.',
-    time: '08:15',
-    unread: 1,
-    type: 'direct',
-  },
-  {
-    id: '4',
-    name: 'Thu Hà',
-    avatar: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80',
-    lastMessage: 'Chị tìm được chỗ camp rồi nhé, sẽ share link sau!',
-    time: 'T2',
-    unread: 0,
-    type: 'direct',
-  },
-];
+  if (isToday) {
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
+};
+
+const getPreviewText = (conv: ConversationSummary): string => {
+  const preview = conv.lastMessagePreview;
+  if (!preview) {
+    return `${conv.activeMemberCount} thành viên trong chuyến đi`;
+  }
+  if (preview.deleted) {
+    return 'Tin nhắn đã bị thu hồi';
+  }
+  if (preview.kind === 'poll') {
+    return preview.text ? `Bình chọn: ${preview.text}` : 'Đã tạo một cuộc bình chọn mới';
+  }
+  if (preview.kind === 'media') {
+    const caption = preview.text?.trim();
+    return caption ? `Đã gửi ảnh / video: ${caption}` : 'Đã gửi ảnh / video';
+  }
+  return preview.text?.trim() || `${conv.activeMemberCount} thành viên trong chuyến đi`;
+};
 
 const ChatScreen = () => {
   const navigation = useNavigation<ChatScreenNavigationProp>();
 
-  const openConversation = (chat: Chat) => {
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [tripAvatars, setTripAvatars] = useState<Record<string, string | undefined>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  const fetchConversations = useCallback(
+    async (mode: 'initial' | 'refresh' | 'silent' = 'initial', appendCursor?: string) => {
+      if (appendCursor) {
+        setLoadingMore(true);
+      } else if (mode === 'refresh') {
+        setRefreshing(true);
+      } else if (mode === 'initial' && !hasLoadedRef.current) {
+        setLoading(true);
+      }
+      if (!appendCursor && mode !== 'silent') {
+        setLoadError(null);
+      }
+
+      try {
+        const res = await chatService.listConversations(appendCursor, 30);
+        if (!isMountedRef.current) return;
+        hasLoadedRef.current = true;
+        setNextCursor(res.nextCursor);
+        setConversations((prev) => {
+          if (!appendCursor) return res.conversations;
+          const existingIds = new Set(prev.map((c) => c.id));
+          return [...prev, ...res.conversations.filter((c) => !existingIds.has(c.id))];
+        });
+
+        // Ưu tiên lấy ảnh bìa từ useTripStore để tránh bão N+1 request
+        const storeTrips = useTripStore.getState().trips || [];
+        const storeCoverMap: Record<string, string> = {};
+        storeTrips.forEach((t) => {
+          if (t.id && t.coverImage) {
+            storeCoverMap[t.id] = t.coverImage;
+          }
+        });
+        if (Object.keys(storeCoverMap).length > 0) {
+          setTripAvatars((prev) => ({ ...storeCoverMap, ...prev }));
+        }
+
+        const missingTripIds = Array.from(
+          new Set(
+            res.conversations
+              .filter((c) => !c.avt_url && c.tripId && !storeCoverMap[c.tripId])
+              .map((c) => c.tripId)
+          )
+        );
+        if (missingTripIds.length > 0) {
+          Promise.allSettled(
+            missingTripIds.slice(0, 6).map(async (tid) => {
+              const trip = await tripService.getTripById(tid);
+              return { tid, coverImage: trip?.coverImage };
+            })
+          ).then((results) => {
+            if (!isMountedRef.current) return;
+            setTripAvatars((prev) => {
+              const next = { ...prev };
+              results.forEach((r) => {
+                if (r.status === 'fulfilled' && r.value.coverImage) {
+                  next[r.value.tid] = r.value.coverImage;
+                }
+              });
+              return next;
+            });
+          });
+        }
+      } catch (err: unknown) {
+        if (!isMountedRef.current) return;
+        if (!appendCursor && mode !== 'silent') {
+          setLoadError(getApiErrorMessage(err, 'Không thể tải danh sách cuộc trò chuyện.'));
+          if (!hasLoadedRef.current) {
+            setConversations([]);
+          }
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    []
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      isMountedRef.current = true;
+      let active = true;
+      let ws: WebSocket | null = null;
+
+      void fetchConversations(hasLoadedRef.current ? 'silent' : 'initial');
+
+      tokenStorage.getAccessToken().then((token) => {
+        if (!active || !token) return;
+        try {
+          ws = new WebSocket(buildChatWsUrl('/realtime/me', token));
+          ws.onmessage = (evt) => {
+            try {
+              const frame = JSON.parse(evt.data);
+              if (
+                frame?.type === 'chat.conversationUpdated' ||
+                frame?.type === 'chat.conversationRemoved' ||
+                frame?.type === 'chat.conversationInfoUpdated' ||
+                frame?.type === 'chat.syncRequired'
+              ) {
+                void fetchConversations('silent');
+              }
+            } catch {
+              // ignore malformed realtime frame
+            }
+          };
+        } catch {
+          // ignore ws failure, manual refresh remains active
+        }
+      });
+
+      return () => {
+        active = false;
+        isMountedRef.current = false;
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
+      };
+    }, [fetchConversations])
+  );
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter((c) => c.name.toLowerCase().includes(q));
+  }, [conversations, searchQuery]);
+
+  const openConversation = (conv: ConversationSummary) => {
     navigation.navigate('Conversation', {
-      chatId: chat.id,
-      chatName: chat.name,
-      isDirect: chat.type === 'direct',
-      memberCount: chat.type === 'direct' ? 2 : 5,
+      chatId: conv.id,
+      chatName: conv.name,
+      tripId: conv.tripId,
+      isDirect: false,
+      memberCount: conv.activeMemberCount,
     });
   };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      {/* Header — gọn, không icon dư */}
+      <StatusBar barStyle="dark-content" />
+
+      {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Trò Chuyện</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          Trò chuyện
+        </Text>
+        {(conversations.length > 0 || searchQuery.trim().length > 0) && (
+          <TouchableOpacity
+            style={styles.newGroupBtn}
+            onPress={() => navigation.navigate('CreateTrip')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="add-circle-outline" size={17} color={colors.primary} style={{ marginRight: 5 }} />
+            <Text style={styles.newGroupBtnText} numberOfLines={1}>
+              Tạo chuyến
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.container}>
-        {/* Active Trip Quick Actions */}
-        <View style={styles.quickActionsBox}>
-          <Text style={styles.quickActionsTitle}>Thao tác nhanh cho chuyến đang diễn ra</Text>
-          <View style={styles.qaRow}>
-            <TouchableOpacity
-              style={styles.qaButton}
-              onPress={() => openConversation(CHATS[0])}
-            >
-              <Text style={styles.qaBtnText}>Chia sẻ vị trí</Text>
+      {/* Search bar */}
+      <View style={styles.searchWrap}>
+        <View style={styles.searchBar}>
+          <Ionicons name="search-outline" size={18} color={colors.textSecondary} style={{ marginRight: 8 }} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Tìm kiếm cuộc trò chuyện theo tên chuyến đi..."
+            placeholderTextColor={colors.textMuted}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color={colors.textMuted} />
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.qaButton}
-              onPress={() => openConversation(CHATS[0])}
-            >
-              <Text style={styles.qaBtnText}>Tạo Bình chọn</Text>
-            </TouchableOpacity>
-          </View>
+          )}
         </View>
+      </View>
 
-        {/* Section label */}
-        <Text style={styles.sectionLabel}>Tin nhắn</Text>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchConversations('refresh')}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        <Text style={styles.sectionLabel}>Cuộc trò chuyện đoàn ({filteredConversations.length})</Text>
 
-        {CHATS.map((chat) => (
-          <TouchableOpacity
-            key={chat.id}
-            style={styles.chatRow}
-            onPress={() => openConversation(chat)}
-            activeOpacity={0.75}
-          >
-            <View style={styles.avatarWrap}>
-              <Image source={{ uri: chat.avatar }} style={styles.chatAvatar} />
-              {chat.type === 'group' && (
-                <View style={styles.groupBadge} />
-              )}
-            </View>
-            <View style={styles.chatInfo}>
-              <View style={styles.chatHeader}>
-                <Text style={styles.chatName} numberOfLines={1}>{chat.name}</Text>
-                <Text style={[styles.chatTime, chat.unread > 0 && styles.chatTimeUnread]}>
-                  {chat.time}
-                </Text>
-              </View>
-              <View style={styles.chatFooter}>
-                <Text
-                  style={[styles.chatMessage, chat.unread > 0 && styles.chatMessageUnread]}
-                  numberOfLines={1}
-                >
-                  {chat.lastMessage}
-                </Text>
-                {chat.unread > 0 && (
-                  <View style={styles.unreadBadge}>
-                    <Text style={styles.unreadText}>{chat.unread}</Text>
+        {loading ? (
+          <ListLoadingState message="Đang tải các cuộc trò chuyện..." count={4} />
+        ) : loadError ? (
+          <EmptyState
+            icon="alert-circle-outline"
+            title="Không thể tải trò chuyện"
+            subtitle={loadError}
+            actionLabel="Thử lại"
+            onAction={() => fetchConversations('initial')}
+          />
+        ) : filteredConversations.length === 0 ? (
+          <EmptyState
+            icon="chatbubbles-outline"
+            title={searchQuery.trim() ? 'Không tìm thấy kết quả' : 'Chưa có cuộc trò chuyện nào'}
+            subtitle={
+              searchQuery.trim()
+                ? 'Không có cuộc trò chuyện nào khớp với từ khoá tìm kiếm.'
+                : 'Nhóm trò chuyện sẽ tự động được tạo khi bạn tạo mới hoặc tham gia một chuyến đi.'
+            }
+            actionLabel={searchQuery.trim() ? undefined : 'Tạo chuyến đi mới'}
+            onAction={searchQuery.trim() ? undefined : () => navigation.navigate('CreateTrip')}
+          />
+        ) : (
+          filteredConversations.map((conv) => {
+            const avatarUrl = conv.avt_url || tripAvatars[conv.tripId];
+            const isMuted = Boolean(
+              conv.mutedUntil && new Date(conv.mutedUntil).getTime() > Date.now()
+            );
+            const initial = (conv.name.charAt(0) || 'R').toUpperCase();
+
+            return (
+              <TouchableOpacity
+                key={conv.id}
+                style={[styles.chatRow, conv.unreadCount > 0 && styles.chatRowUnread]}
+                onPress={() => openConversation(conv)}
+                activeOpacity={0.78}
+              >
+                <View style={styles.avatarWrap}>
+                  {avatarUrl ? (
+                    <Image source={{ uri: avatarUrl }} style={styles.chatAvatar} />
+                  ) : (
+                    <View style={[styles.chatAvatar, styles.avatarFallback]}>
+                      <Text style={styles.avatarFallbackText}>{initial}</Text>
+                    </View>
+                  )}
+                  <View style={styles.groupBadge}>
+                    <Ionicons name="people" size={10} color="#FFFFFF" />
                   </View>
-                )}
-              </View>
-            </View>
+                </View>
+
+                <View style={styles.chatInfo}>
+                  <View style={styles.chatTop}>
+                    <Text
+                      style={[
+                        styles.chatName,
+                        conv.unreadCount > 0 && { color: colors.heading },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {conv.name}
+                    </Text>
+                    <View style={styles.timeRow}>
+                      {isMuted && (
+                        <Ionicons
+                          name="notifications-off-outline"
+                          size={13}
+                          color={colors.textMuted}
+                          style={{ marginRight: 4 }}
+                        />
+                      )}
+                      {typeof conv.activeMemberCount === 'number' && conv.activeMemberCount > 0 ? (
+                        <View style={styles.memberMiniPill}>
+                          <Ionicons name="people-outline" size={11} color={colors.textSecondary} />
+                          <Text style={styles.memberMiniText}>{conv.activeMemberCount}</Text>
+                        </View>
+                      ) : null}
+                      <Text style={styles.chatTime}>
+                        {formatConversationTime(conv.lastActivityAt)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.chatBottom}>
+                    <Text
+                      style={[
+                        styles.chatLastMsg,
+                        conv.unreadCount > 0 && styles.chatLastMsgUnread,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {getPreviewText(conv)}
+                    </Text>
+                    {conv.unreadCount > 0 && (
+                      <View style={styles.unreadBadge}>
+                        <Text style={styles.unreadText}>
+                          {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              </TouchableOpacity>
+            );
+          })
+        )}
+
+        {nextCursor && filteredConversations.length > 0 ? (
+          <TouchableOpacity
+            style={styles.loadMoreBtn}
+            disabled={loadingMore}
+            activeOpacity={0.8}
+            onPress={() => void fetchConversations('silent', nextCursor)}
+          >
+            {loadingMore ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Text style={styles.loadMoreBtnText}>Tải thêm cuộc trò chuyện</Text>
+            )}
           </TouchableOpacity>
-        ))}
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
+  safeArea: { flex: 1, backgroundColor: colors.background },
   header: {
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    backgroundColor: colors.background,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 10,
   },
   headerTitle: {
-    fontSize: 28,
+    fontSize: 22,
     fontWeight: '800',
     color: colors.heading,
-  },
-  container: { padding: 16 },
-
-  quickActionsBox: {
-    backgroundColor: '#FFFFFF',
-    padding: 16,
-    borderRadius: 16,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  quickActionsTitle: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: colors.textPrimary,
-    marginBottom: 12,
-  },
-  qaRow: { flexDirection: 'row', gap: 12 },
-  qaButton: {
     flex: 1,
-    backgroundColor: colors.background,
-    paddingVertical: 10,
-    borderRadius: 10,
+    marginRight: 10,
+  },
+  newGroupBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+    overflow: 'hidden',
   },
-  qaBtnText: { fontSize: 13, fontWeight: '600', color: colors.primary },
-
+  newGroupBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  searchWrap: {
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 12,
+    height: 42,
+    overflow: 'hidden',
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: colors.textPrimary,
+    paddingVertical: 0,
+  },
+  container: {
+    paddingHorizontal: 18,
+    paddingBottom: 32,
+  },
   sectionLabel: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
     color: colors.textSecondary,
     marginBottom: 10,
   },
-
   chatRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 14,
+    backgroundColor: colors.card,
     borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 13,
     marginBottom: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
+    overflow: 'hidden',
     elevation: 2,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
   },
-  avatarWrap: { position: 'relative', marginRight: 14 },
-  chatAvatar: { width: 52, height: 52, borderRadius: 26 },
+  chatRowUnread: {
+    borderColor: colors.primary,
+    backgroundColor: colors.surface,
+  },
+  memberMiniPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: colors.cardBg,
+    borderRadius: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginRight: 6,
+    overflow: 'hidden',
+  },
+  memberMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  avatarWrap: {
+    position: 'relative',
+    marginRight: 13,
+  },
+  chatAvatar: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: colors.surface,
+  },
+  avatarFallback: {
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarFallbackText: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '800',
+  },
   groupBadge: {
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: colors.primary,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: colors.card,
   },
   chatInfo: { flex: 1 },
-  chatHeader: {
+  chatTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 4,
   },
   chatName: {
-    fontSize: 15,
-    fontWeight: 'bold',
+    fontSize: 15.5,
+    fontWeight: '700',
     color: colors.textPrimary,
     flex: 1,
     marginRight: 8,
   },
-  chatTime: { fontSize: 12, color: colors.textSecondary },
-  chatTimeUnread: { color: colors.primary, fontWeight: 'bold' },
-  chatFooter: {
+  timeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  chatTime: { fontSize: 12, color: colors.textMuted },
+  chatBottom: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  chatMessage: { fontSize: 13, color: colors.textSecondary, flex: 1, marginRight: 8 },
-  chatMessageUnread: { color: colors.textPrimary, fontWeight: '600' },
+  chatLastMsg: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    flex: 1,
+    marginRight: 8,
+  },
+  chatLastMsgUnread: {
+    color: colors.heading,
+    fontWeight: '600',
+  },
   unreadBadge: {
     backgroundColor: colors.primary,
+    borderRadius: 10,
     minWidth: 20,
     height: 20,
-    borderRadius: 10,
-    justifyContent: 'center',
+    paddingHorizontal: 6,
     alignItems: 'center',
-    paddingHorizontal: 4,
+    justifyContent: 'center',
   },
-  unreadText: { color: '#FFFFFF', fontSize: 11, fontWeight: 'bold' },
+  unreadText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  loadMoreBtn: {
+    marginTop: 6,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  loadMoreBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
 });
 
 export default ChatScreen;

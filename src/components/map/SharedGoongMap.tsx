@@ -7,7 +7,7 @@
  * - Tuyến đường nổi bật với tông màu cam nâu thương hiệu #CD8554.
  * - Tái sử dụng cố định cho cả LiveTrackingScreen, CreateRouteScreen và mọi màn hình khác.
  */
-import React, { useMemo, forwardRef } from 'react';
+import React, { useMemo, useRef, useEffect, useImperativeHandle, forwardRef } from 'react';
 import { StyleSheet, View, ActivityIndicator, StyleProp, ViewStyle } from 'react-native';
 import { WebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
 
@@ -33,7 +33,7 @@ export interface MapMember {
   avatar: string;
   lat: number;
   lng: number;
-  role?: 'leader' | 'member' | 'sweeper' | 'admin' | string;
+  role?: 'leader' | 'member' | 'sweeper' | string;
   status?: MemberStatus;
   hasSOS?: boolean;
 }
@@ -51,6 +51,8 @@ export interface SharedGoongMapProps {
   initialZoom?: number;
   waypoints?: MapWaypoint[];
   routeCoords?: [number, number][]; // [[lng, lat], ...]
+  routeColor?: string;
+  fitPadding?: { top: number; bottom: number; left: number; right: number };
   secondaryRouteCoords?: [number, number][]; // [[lng, lat], ...]
   branchRoutes?: MapBranchRoute[];
   searchedMarker?: { lat: number; lng: number } | null;
@@ -79,6 +81,8 @@ function buildMapHTML({
   zoom,
   waypoints,
   routeCoords,
+  routeColor,
+  fitPadding,
   secondaryRouteCoords = [],
   branchRoutes = [],
   searchedMarker = null,
@@ -90,6 +94,8 @@ function buildMapHTML({
   zoom: number;
   waypoints: MapWaypoint[];
   routeCoords: [number, number][];
+  routeColor?: string;
+  fitPadding?: { top: number; bottom: number; left: number; right: number };
   secondaryRouteCoords?: [number, number][];
   branchRoutes?: MapBranchRoute[];
   searchedMarker?: { lat: number; lng: number } | null;
@@ -98,57 +104,61 @@ function buildMapHTML({
   variant?: 'brown' | 'default';
 }): string {
   const isBrown = variant === 'brown';
+  const mainLineColor = routeColor || (isBrown ? BRAND.routeMain : '#CD8554');
+  const mainGlowColor = routeColor ? 'rgba(139, 69, 19, 0.28)' : (isBrown ? BRAND.routeGlow : 'rgba(205, 133, 84, 0.35)');
+  const fitPaddingJSON = JSON.stringify(fitPadding ?? 60);
   const routeGeoJSON = JSON.stringify(routeCoords);
   const hasRoute = routeCoords.length >= 2;
   const secondaryGeoJSON = JSON.stringify(secondaryRouteCoords);
   const hasSecondaryRoute = secondaryRouteCoords.length >= 2;
 
   // Render Waypoint markers với tone màu nâu chủ đạo của Road2D và tag nhãn ở phía trên
-  const waypointsJS = waypoints.map((wp, i) => {
-    const isFirst = wp.type === 'start' || i === 0;
-    const isLast = wp.type === 'end' || (i === waypoints.length - 1 && waypoints.length > 1);
+  const waypointsData = JSON.stringify(waypoints);
+  const waypointsJS = `
+    window.waypointMarkers = window.waypointMarkers || [];
+    window.renderWaypoints = function(wps) {
+      try {
+        (window.waypointMarkers || []).forEach(function(mk) { try { mk.remove(); } catch(e) {} });
+        window.waypointMarkers = [];
+        var list = Array.isArray(wps) ? wps : [];
+        list.forEach(function(wp, i) {
+          if (typeof wp.lng !== 'number' || typeof wp.lat !== 'number' || !isFinite(wp.lng) || !isFinite(wp.lat)) return;
+          var isFirst = wp.type === 'start' || (wp.type !== 'stop' && wp.type !== 'end' && i === 0);
+          var isLast = wp.type === 'end' || (wp.type !== 'stop' && wp.type !== 'start' && i === list.length - 1 && list.length > 1);
+          var tagText = wp.label || wp.name || (isFirst ? 'Điểm xuất phát' : isLast ? 'Điểm đến' : ('Trạm ' + i));
+          var pinColor = isFirst ? '#CD8554' : isLast ? '#5C3A21' : '#8D6E63';
+          var iconSVG = isFirst
+            ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle></svg>'
+            : isLast
+              ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>'
+              : '<span style="color:#FFF;font-size:11px;font-weight:700;">' + (i > 0 ? i : 1) + '</span>';
 
-    // Tag nhãn phía trên marker
-    const tagText = wp.label ?? (isFirst ? 'Điểm xuất phát' : isLast ? 'Điểm đến' : `Trạm ${i}`);
+          var wrap = document.createElement('div');
+          wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;cursor:pointer;pointer-events:auto;user-select:none;';
 
-    // Tone màu chuẩn Road2D: Xuất phát (#2E7D32 / #CD8554), Đích đến (#C62828 / #5C3A21), Trạm (#8D6E63)
-    const pinColor = isFirst ? '#CD8554' : isLast ? '#5C3A21' : '#8D6E63';
+          var tag = document.createElement('div');
+          tag.style.cssText = 'background:#FFFFFF;color:#5D3A29;font-weight:700;font-size:11px;padding:3px 9px;border-radius:12px;border:1.5px solid ' + pinColor + ';box-shadow:0 3px 8px rgba(0,0,0,0.22);white-space:nowrap;margin-bottom:3px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;letter-spacing:0.2px;max-width:180px;overflow:hidden;text-overflow:ellipsis;';
+          tag.textContent = tagText;
+          wrap.appendChild(tag);
 
-    // Icon SVG bên trong pin (thay thế cho chữ A, B cũ)
-    const iconSVG = isFirst
-      ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle></svg>'
-      : isLast
-        ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>'
-        : `<span style="color:#FFF;font-size:11px;font-weight:700;">${i}</span>`;
+          var pin = document.createElement('div');
+          pin.style.cssText = 'width:28px;height:28px;border-radius:50% 50% 50% 0;background:' + pinColor + ';transform:rotate(-45deg);border:2px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 8px rgba(0,0,0,0.32);';
 
-    return `
-      (function() {
-        var wrap = document.createElement('div');
-        wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;cursor:pointer;pointer-events:auto;user-select:none;';
+          var inner = document.createElement('div');
+          inner.style.cssText = 'transform:rotate(45deg);display:flex;align-items:center;justify-content:center;';
+          inner.innerHTML = iconSVG;
+          pin.appendChild(inner);
+          wrap.appendChild(pin);
 
-        // Tag nhãn ở trên: "Điểm xuất phát", "Điểm đến", tên trạm
-        var tag = document.createElement('div');
-        tag.style.cssText = 'background:#FFFFFF;color:#5D3A29;font-weight:700;font-size:11px;padding:3px 9px;border-radius:12px;border:1.5px solid ${pinColor};box-shadow:0 3px 8px rgba(0,0,0,0.25);white-space:nowrap;margin-bottom:3px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;letter-spacing:0.2px;max-width:180px;overflow:hidden;text-overflow:ellipsis;';
-        tag.textContent = ${JSON.stringify(tagText)};
-        wrap.appendChild(tag);
-
-        // Marker pin hình giọt nước xoay -45 độ màu nâu chủ đạo
-        var pin = document.createElement('div');
-        pin.style.cssText = 'width:28px;height:28px;border-radius:50% 50% 50% 0;background:${pinColor};transform:rotate(-45deg);border:2px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 8px rgba(0,0,0,0.35);';
-
-        var inner = document.createElement('div');
-        inner.style.cssText = 'transform:rotate(45deg);display:flex;align-items:center;justify-content:center;';
-        inner.innerHTML = ${JSON.stringify(iconSVG)};
-        pin.appendChild(inner);
-
-        wrap.appendChild(pin);
-
-        new maplibregl.Marker({ element: wrap, anchor: 'bottom' })
-          .setLngLat([${wp.lng}, ${wp.lat}])
-          .addTo(map);
-      })();
-    `;
-  }).join('\n');
+          var mk = new maplibregl.Marker({ element: wrap, anchor: 'bottom' })
+            .setLngLat([wp.lng, wp.lat])
+            .addTo(map);
+          window.waypointMarkers.push(mk);
+        });
+      } catch(e) {}
+    };
+    window.renderWaypoints(${waypointsData});
+  `;
 
   // Render Member markers (cho Live Tracking)
   const membersData = JSON.stringify(members.map(m => ({
@@ -371,6 +381,77 @@ function buildMapHTML({
               map.fitBounds(sBounds, { padding: 80, maxZoom: 15 });
             } catch(e) {}
           }
+        } else if (data.type === 'SET_ROUTE_AND_WAYPOINTS') {
+          try {
+            var nextCoords = Array.isArray(data.routeCoords) ? data.routeCoords : [];
+            var nextWps = Array.isArray(data.waypoints) ? data.waypoints : [];
+            var nextLineColor = data.routeColor || '${mainLineColor}';
+            var nextGlowColor = data.routeColor ? 'rgba(139, 69, 19, 0.28)' : '${mainGlowColor}';
+            var nextPad = data.fitPadding || 60;
+
+            if (nextCoords.length >= 2) {
+              if (map.getSource('route')) {
+                map.getSource('route').setData({
+                  type: 'Feature',
+                  properties: {},
+                  geometry: { type: 'LineString', coordinates: nextCoords }
+                });
+                if (map.getLayer('route-main')) {
+                  map.setPaintProperty('route-main', 'line-color', nextLineColor);
+                }
+                if (map.getLayer('route-glow')) {
+                  map.setPaintProperty('route-glow', 'line-color', nextGlowColor);
+                }
+              } else {
+                map.addSource('route', {
+                  type: 'geojson',
+                  data: {
+                    type: 'Feature',
+                    properties: {},
+                    geometry: { type: 'LineString', coordinates: nextCoords }
+                  }
+                });
+                map.addLayer({
+                  id: 'route-glow',
+                  type: 'line',
+                  source: 'route',
+                  layout: { 'line-join': 'round', 'line-cap': 'round' },
+                  paint: { 'line-color': nextGlowColor, 'line-width': 10, 'line-opacity': 0.35 }
+                });
+                map.addLayer({
+                  id: 'route-main',
+                  type: 'line',
+                  source: 'route',
+                  layout: { 'line-join': 'round', 'line-cap': 'round' },
+                  paint: { 'line-color': nextLineColor, 'line-width': 5.2, 'line-opacity': 0.98 }
+                });
+              }
+            } else {
+              if (map.getLayer('route-main')) map.removeLayer('route-main');
+              if (map.getLayer('route-glow')) map.removeLayer('route-glow');
+              if (map.getSource('route')) map.removeSource('route');
+            }
+
+            if (typeof window.renderWaypoints === 'function') {
+              window.renderWaypoints(nextWps);
+            }
+
+            if (data.shouldFit !== false) {
+              if (nextCoords.length >= 2 || nextWps.length >= 2) {
+                var ub = new maplibregl.LngLatBounds();
+                nextWps.forEach(function(wp) {
+                  if (typeof wp.lng === 'number' && typeof wp.lat === 'number') ub.extend([wp.lng, wp.lat]);
+                });
+                for (var ui = 0; ui < nextCoords.length; ui += 2) {
+                  ub.extend(nextCoords[ui]);
+                }
+                if (nextCoords.length > 0) ub.extend(nextCoords[nextCoords.length - 1]);
+                map.fitBounds(ub, { padding: nextPad, maxZoom: 14, duration: 650 });
+              } else if (nextWps.length === 1) {
+                map.flyTo({ center: [nextWps[0].lng, nextWps[0].lat], zoom: 14.5, speed: 1.2 });
+              }
+            }
+          } catch(e) {}
         } else if (data.type === 'FOCUS_BRANCH' && data.coords && data.coords.length >= 2) {
           try {
             var fb = new maplibregl.LngLatBounds();
@@ -378,7 +459,7 @@ function buildMapHTML({
               fb.extend(data.coords[fbi]);
             }
             fb.extend(data.coords[data.coords.length - 1]);
-            map.fitBounds(fb, { padding: 70, maxZoom: 15 });
+            map.fitBounds(fb, { padding: data.padding || 70, maxZoom: 15 });
           } catch(e) {}
         } else if (data.type === 'CLEAR_SECONDARY_ROUTE') {
           if (map.getLayer('secondary-route-main')) map.removeLayer('secondary-route-main');
@@ -465,7 +546,7 @@ function buildMapHTML({
           })();
         `;
   }).join('\n')}
-      map.fitBounds(bounds, { padding: 60, maxZoom: 14 });
+      map.fitBounds(bounds, { padding: ${fitPaddingJSON}, maxZoom: 14 });
     } catch(e) {}
   ` : (waypoints.length === 1 ? `
     try {
@@ -535,7 +616,6 @@ function buildMapHTML({
 
     .member-marker.leader { border-width: 3.5px; border-color: #E67E22; }
     .member-marker.sweeper { border-width: 3.5px; border-color: #F39C12; }
-    .member-marker.admin { border-width: 3.5px; border-color: #3498DB; }
 
     .member-marker::after {
       content: "";
@@ -588,9 +668,13 @@ function buildMapHTML({
   });
 
   ${isBrown ? `
-  // Tinh chỉnh layers cho chế độ nâu: Sông ngòi, ao hồ, biển đổi sang nâu trầm ấm, loại bỏ viền chữ trắng
+  // Tinh chỉnh layers cho chế độ nâu 1 lần duy nhất (tránh vòng lặp styledata)
+  var styleCustomized = false;
   map.on('styledata', function() {
+    if (styleCustomized) return;
     var layers = map.getStyle()?.layers || [];
+    if (layers.length === 0) return;
+    styleCustomized = true;
     layers.forEach(function(layer) {
       if (layer.type === 'symbol') {
         try { map.setPaintProperty(layer.id, 'text-halo-width', 0); } catch(e){}
@@ -719,7 +803,7 @@ function buildMapHTML({
         source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': '${isBrown ? BRAND.routeGlow : 'rgba(205, 133, 84, 0.35)'}',
+          'line-color': '${mainGlowColor}',
           'line-width': 10,
           'line-opacity': 0.35
         }
@@ -732,7 +816,7 @@ function buildMapHTML({
         source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': '${isBrown ? BRAND.routeMain : '#CD8554'}',
+          'line-color': '${mainLineColor}',
           'line-width': 5.2,
           'line-opacity': 0.98
         }
@@ -759,6 +843,10 @@ function buildMapHTML({
     ${waypointsJS}
     ${membersJS}
     ${fitBoundsJS}
+
+    if (window.ReactNativeWebView) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'MAP_READY' }));
+    }
 
     // Long press handler (giữ tay 1.8s - 2.2s) để chọn toạ độ trên bản đồ
     var longPressTimer = null;
@@ -840,6 +928,8 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       initialZoom = 11,
       waypoints = [],
       routeCoords = [],
+      routeColor,
+      fitPadding,
       secondaryRouteCoords = [],
       branchRoutes = [],
       searchedMarker = null,
@@ -852,6 +942,13 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
     },
     ref
   ) => {
+    const internalRef = useRef<WebView | null>(null);
+    const isMapReadyRef = useRef(false);
+    const initialMountKeyRef = useRef(false);
+    const pendingRoutePayloadRef = useRef<string | null>(null);
+
+    useImperativeHandle(ref, () => internalRef.current as WebView, []);
+
     const centerLng = waypoints.length > 0 ? waypoints[0].lng : initialCenter[0];
     const centerLat = waypoints.length > 0 ? waypoints[0].lat : initialCenter[1];
 
@@ -866,36 +963,30 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
     }, [waypoints.length, routeCoords.length, branchRoutes?.length, initialZoom]);
 
     const waypointsKey = useMemo(() => {
-      return waypoints.map((w) => `${w.lng.toFixed(5)},${w.lat.toFixed(5)}`).join(';');
+      return waypoints.map((w) => `${w.id || ''}:${w.type || ''}:${w.label || ''}:${w.lng.toFixed(5)},${w.lat.toFixed(5)}`).join(';');
     }, [waypoints]);
 
     const routeCoordsKey = useMemo(() => {
       if (routeCoords.length === 0) return '';
-      return `${routeCoords.length}_${routeCoords[0][0].toFixed(4)}_${routeCoords[routeCoords.length - 1][0].toFixed(4)}`;
+      const mid = routeCoords[Math.floor(routeCoords.length / 2)];
+      const first = routeCoords[0];
+      const last = routeCoords[routeCoords.length - 1];
+      return `${routeCoords.length}_${first[0].toFixed(4)},${first[1].toFixed(4)}_${mid[0].toFixed(4)},${mid[1].toFixed(4)}_${last[0].toFixed(4)},${last[1].toFixed(4)}`;
     }, [routeCoords]);
 
-    const secondaryRouteKey = useMemo(() => {
-      if (secondaryRouteCoords.length === 0) return '';
-      return `${secondaryRouteCoords.length}_${secondaryRouteCoords[0][0].toFixed(4)}_${secondaryRouteCoords[secondaryRouteCoords.length - 1][0].toFixed(4)}`;
-    }, [secondaryRouteCoords]);
-
-    const branchRoutesKey = useMemo(() => {
-      if (!branchRoutes || branchRoutes.length === 0) return '';
-      return branchRoutes.map((b) => `${b.id}_${b.color}_${b.coords?.length || 0}`).join(';');
-    }, [branchRoutes]);
-
-    const searchedMarkerKey = searchedMarker ? `${searchedMarker.lat.toFixed(5)},${searchedMarker.lng.toFixed(5)}` : '';
-
-    const memberIdsKey = useMemo(() => {
-      return members.map((m) => m.id).join(',');
-    }, [members]);
-
-    const html = useMemo(() => {
-      return buildMapHTML({
+    const initialHtmlRef = useRef<string | null>(null);
+    const lastVariantRef = useRef(variant);
+    if (!initialHtmlRef.current || lastVariantRef.current !== variant) {
+      lastVariantRef.current = variant;
+      isMapReadyRef.current = false;
+      initialMountKeyRef.current = false;
+      initialHtmlRef.current = buildMapHTML({
         center,
         zoom,
         waypoints,
         routeCoords,
+        routeColor,
+        fitPadding,
         secondaryRouteCoords,
         branchRoutes,
         searchedMarker,
@@ -903,12 +994,44 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         interactive,
         variant,
       });
+    }
+    const html = initialHtmlRef.current;
+
+    const fitPaddingBottom = fitPadding?.bottom ?? 0;
+
+    // Push route & waypoint updates live via postMessage (zero WebView remount!)
+    useEffect(() => {
+      if (!initialMountKeyRef.current) {
+        initialMountKeyRef.current = true;
+        return;
+      }
+      const msg = JSON.stringify({
+        type: 'SET_ROUTE_AND_WAYPOINTS',
+        routeCoords,
+        waypoints,
+        routeColor,
+        fitPadding: fitPadding ?? 60,
+        shouldFit: true,
+      });
+      if (isMapReadyRef.current && internalRef.current) {
+        internalRef.current.postMessage(msg);
+      } else {
+        pendingRoutePayloadRef.current = msg;
+      }
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [center[0], center[1], zoom, waypointsKey, routeCoordsKey, secondaryRouteKey, branchRoutesKey, searchedMarkerKey, memberIdsKey, interactive, variant]);
+    }, [waypointsKey, routeCoordsKey, routeColor, fitPaddingBottom]);
 
     const handleMessage = (event: WebViewMessageEvent) => {
       try {
         const data = JSON.parse(event.nativeEvent.data);
+        if (data.type === 'MAP_READY') {
+          isMapReadyRef.current = true;
+          if (pendingRoutePayloadRef.current && internalRef.current) {
+            internalRef.current.postMessage(pendingRoutePayloadRef.current);
+            pendingRoutePayloadRef.current = null;
+          }
+          return;
+        }
         if (data.type === 'MARKER_TAP' && data.memberId && onMarkerPress) {
           onMarkerPress(data.memberId);
         } else if (data.type === 'MAP_LONG_PRESS' && onMapLongPress) {
@@ -920,28 +1043,23 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       onMessage?.(event);
     };
 
-    const webviewKey = useMemo(() => {
-      const rcLen = routeCoords.length;
-      const wpLen = waypoints.length;
-      const brLen = branchRoutes ? branchRoutes.length : 0;
-      const cStr = `${center[0].toFixed(3)}_${center[1].toFixed(3)}`;
-      return `map_wv_${cStr}_${rcLen}_${wpLen}_${brLen}_${variant}`;
-    }, [center[0], center[1], routeCoords.length, waypoints.length, branchRoutes?.length, variant]);
+    const isLight = variant === 'default';
+    const webviewKey = `map_wv_${variant}`;
 
     return (
-      <View style={[styles.container, style]}>
+      <View style={[styles.container, isLight && styles.containerLight, style]}>
         <NativeWebView
           key={webviewKey}
-          ref={ref}
+          ref={internalRef}
           originWhitelist={['*']}
           source={{ html }}
-          style={styles.webview}
+          style={[styles.webview, isLight && styles.webviewLight]}
           scrollEnabled={false}
           bounces={false}
           onMessage={handleMessage}
           startInLoadingState
           renderLoading={() => (
-            <View style={styles.loadingContainer}>
+            <View style={[styles.loadingContainer, isLight && styles.loadingContainerLight]}>
               <ActivityIndicator size="large" color="#CD8554" />
             </View>
           )}
@@ -958,15 +1076,24 @@ const styles = StyleSheet.create({
     backgroundColor: BRAND.mapBg,
     overflow: 'hidden',
   },
+  containerLight: {
+    backgroundColor: '#F4F5F7',
+  },
   webview: {
     flex: 1,
     backgroundColor: BRAND.mapBg,
+  },
+  webviewLight: {
+    backgroundColor: '#F4F5F7',
   },
   loadingContainer: {
     ...StyleSheet.absoluteFill,
     backgroundColor: BRAND.mapBg,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  loadingContainerLight: {
+    backgroundColor: '#F4F5F7',
   },
 });
 

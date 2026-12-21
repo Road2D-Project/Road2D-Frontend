@@ -11,8 +11,8 @@
  *  - DELETE /v1/planning/destination/:destinationId
  */
 import apiClient from './index';
-import { decodePolyline } from './goongMapService';
-import { USE_MOCK } from '../../config/env';
+import { decodePolyline, goongMapService } from './goongMapService';
+import { UUID_REGEX, isInvalidGoongPlaceId } from '../../utils/idUtils';
 
 export interface EnsureLocationResponse {
   locationId: string;
@@ -90,15 +90,6 @@ const planningService = {
    * POST /v1/planning/location
    */
   ensureLocation: async (placeId: string): Promise<EnsureLocationResponse> => {
-    if (USE_MOCK) {
-      return {
-        locationId: 'loc-mock-' + (placeId ? placeId.slice(0, 8) : 'rnd'),
-        placeId,
-        name: 'Địa điểm mô phỏng',
-        lat: 21.0285,
-        lng: 105.8542,
-      };
-    }
     const res = await apiClient.post<EnsureLocationResponse>('/planning/location', { placeId });
     return res.data;
   },
@@ -120,9 +111,6 @@ const planningService = {
     locationId: string,
     data: { name?: string; stayOverTime?: number; arriveTime?: string } = {}
   ): Promise<{ destinationId: string }> => {
-    if (USE_MOCK) {
-      return { destinationId: 'dest-mock-' + Date.now() };
-    }
     const payload: Record<string, string | number> = {
       name: data.name || '',
       stayOverTime: data.stayOverTime ?? 0,
@@ -199,11 +187,59 @@ const planningService = {
   },
 
   /**
+   * Chuẩn hoá 1 waypoint (từ Goong / Explore / chuyến cũ) thành Backend `locationId` (UUID thật).
+   * - Nếu đã có `locationId` hợp lệ (UUID) -> dùng trực tiếp, không gọi POST /planning/location.
+   * - Nếu `place_id` là UUID/`pin_`/`rev_`/ID giả -> resolve lại qua reverseGeocode(lat, lng) rồi searchPlaces(name).
+   */
+  resolveWaypointLocationId: async (wp: {
+    locationId?: string;
+    place_id?: string;
+    id?: string;
+    name?: string;
+    lat?: number;
+    lng?: number;
+  }): Promise<{ locationId: string; placeId: string } | null> => {
+    const directLocationId = String(wp.locationId || '').trim();
+    if (UUID_REGEX.test(directLocationId)) {
+      const existingPid = String(wp.place_id || '').trim();
+      return {
+        locationId: directLocationId,
+        placeId: isInvalidGoongPlaceId(existingPid) ? '' : existingPid,
+      };
+    }
+
+    let candidate = String(wp.place_id || wp.id || '').trim();
+    if (isInvalidGoongPlaceId(candidate)) {
+      candidate = '';
+      const lat = Number(wp.lat);
+      const lng = Number(wp.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+        const rev = await goongMapService.reverseGeocode(lat, lng);
+        if (rev?.place_id && !isInvalidGoongPlaceId(rev.place_id)) {
+          candidate = rev.place_id;
+        }
+      }
+      if (!candidate && wp.name) {
+        const preds = await goongMapService.searchPlaces(String(wp.name));
+        const firstValid = preds.find((p) => !isInvalidGoongPlaceId(p?.place_id));
+        if (firstValid?.place_id) {
+          candidate = firstValid.place_id;
+        }
+      }
+    }
+
+    if (!candidate) return null;
+    const loc = await planningService.ensureLocation(candidate);
+    if (!loc?.locationId) return null;
+    return { locationId: loc.locationId, placeId: candidate };
+  },
+
+  /**
    * Hàm tiện ích cấp cao: Nhận danh sách điểm (xuất phát, các trạm, điểm đến),
-   * tự động resolve locationId qua ensureLocation rồi gọi previewLocations.
+   * tự động resolve locationId qua resolveWaypointLocationId (không rò UUID/pin_/rev_) rồi gọi previewLocations.
    */
   previewRouteFromWaypoints: async (
-    waypoints: Array<{ place_id?: string; name: string; lat: number; lng: number }>
+    waypoints: Array<{ locationId?: string; place_id?: string; id?: string; name: string; lat: number; lng: number }>
   ): Promise<RoutePreviewSummary> => {
     if (waypoints.length < 2) {
       throw new Error('Cần ít nhất 2 điểm để xem trước đường đi.');
@@ -211,11 +247,11 @@ const planningService = {
 
     const locationIds: string[] = [];
     for (const wp of waypoints) {
-      if (!wp.place_id) {
+      const resolved = await planningService.resolveWaypointLocationId(wp);
+      if (!resolved?.locationId) {
         throw new Error(`Điểm "${wp.name}" chưa có mã địa điểm hợp lệ.`);
       }
-      const loc = await planningService.ensureLocation(wp.place_id);
-      locationIds.push(loc.locationId);
+      locationIds.push(resolved.locationId);
     }
 
     const previewData = await planningService.previewLocations(locationIds);

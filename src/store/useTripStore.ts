@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import tripService from '../services/api/tripService';
 import { registerOnForceLogout } from '../services/api';
+import { getTripErrorMessage } from '../utils/tripError';
 import type { CreateTripPayload, Trip } from '../types';
 
 export interface TripState {
@@ -122,11 +123,11 @@ export const useTripStore = create<TripState>()((set, get) => ({
         loading: false,
         hasFetched: true,
       });
-    } catch (e: any) {
+    } catch (e: unknown) {
       set({
         loading: false,
         hasFetched: true,
-        error: e?.response?.data?.message ?? 'Không tải được danh sách trip.',
+        error: getTripErrorMessage(e, 'Không thể tải danh sách chuyến đi.'),
       });
     }
   },

@@ -1,9 +1,11 @@
 import React, { Component, ReactNode } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
 import { Typography } from '../ui/Typography';
 import { Button } from '../ui/Button';
 import { colors } from '../../theme/colors';
+import { copyOrShareErrorReport } from '../../utils/apiError';
 
 interface Props {
   children?: ReactNode;
@@ -24,7 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return { hasError: true, error };
   }
 
-  public componentDidCatch(_error: Error, _errorInfo: any) {
+  public componentDidCatch(_error: Error, _errorInfo: unknown) {
     // Error captured in state for fallback rendering
   }
 
@@ -32,24 +34,44 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ hasError: false, error: null });
   };
 
-  public render(): any {
+  public render(): ReactNode {
     if (this.state.hasError) {
+      const errName = this.state.error?.name || 'Error';
+      const errMsg = (this.state.error?.message || 'unknown').replace(/\s+/g, ' ').slice(0, 220);
+      const diagMessage = `Ứng dụng gặp lỗi hiển thị không mong muốn.\n\n[Chẩn đoán: UI_CRASH | ${errName}: "${errMsg}"]`;
+
       return (
         <SafeAreaView style={styles.container}>
           <View style={styles.content}>
             <Typography variant="h1" color="error" align="center" style={styles.title}>
-              Oops!
+              Đã xảy ra sự cố
             </Typography>
             <Typography variant="body" color="primary" align="center" style={styles.message}>
-              Đã có lỗi xảy ra. Đừng lo, dữ liệu hành trình của bạn vẫn an toàn.
+              Đã có lỗi hiển thị xảy ra. Đừng lo, dữ liệu hành trình của bạn vẫn an toàn.
             </Typography>
-            
-            {/* Developer Only Error Stack */}
-            {__DEV__ && this.state.error && (
+
+            {this.state.error && (
               <View style={styles.errorBox}>
-                <Typography variant="caption" color="error">
-                  {this.state.error.toString()}
+                <Typography variant="caption" color="secondary" selectable style={styles.errorText}>
+                  {`[Chẩn đoán: UI_CRASH | ${errName}: "${errMsg}"]`}
                 </Typography>
+                <TouchableOpacity
+                  style={styles.copyBtn}
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    void copyOrShareErrorReport('Sự cố giao diện Road2D', diagMessage);
+                  }}
+                >
+                  <Feather name="copy" size={13} color={colors.primary} />
+                  <Typography
+                    variant="caption"
+                    color={colors.primary}
+                    weight="700"
+                    style={styles.copyBtnText}
+                  >
+                    Sao chép chi tiết lỗi
+                  </Typography>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -80,17 +102,39 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   title: {
-    marginBottom: 16,
+    marginBottom: 12,
   },
   message: {
-    marginBottom: 32,
+    marginBottom: 20,
   },
   errorBox: {
-    backgroundColor: '#FFEBEE',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
     padding: 12,
-    borderRadius: 8,
+    borderRadius: 10,
     width: '100%',
     marginBottom: 24,
+    overflow: 'hidden',
+  },
+  errorText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  copyBtn: {
+    marginTop: 10,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: '#EFE4D6',
+    overflow: 'hidden',
+  },
+  copyBtnText: {
+    marginLeft: 6,
+    fontSize: 12,
   },
   button: {
     width: '100%',

@@ -8,8 +8,6 @@
  */
 
 import apiClient from './index';
-import { USE_MOCK } from '../../config/env';
-import { delay } from '../../mocks/mockStore';
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
@@ -51,15 +49,6 @@ export interface FriendRequestListResponse {
   requests: FriendRequestItem[];
 }
 
-// ─── Mock Fallback Data ──────────────────────────────────────────────────────
-
-const MOCK_FRIENDS_DATA: FriendItem[] = [
-  { userId: 'f1000000-0000-0000-0000-000000000001', username: 'tuan.dat' },
-  { userId: 'f1000000-0000-0000-0000-000000000002', username: 'thu.ha' },
-  { userId: 'f1000000-0000-0000-0000-000000000003', username: 'minh.trang' },
-  { userId: 'f1000000-0000-0000-0000-000000000004', username: 'hoai.nam' },
-];
-
 function buildAvatarFallback(username?: string): string {
   return `https://ui-avatars.com/api/?name=${encodeURIComponent(username || 'User')}&background=CD8554&color=fff`;
 }
@@ -72,16 +61,6 @@ const friendService = {
    * GET /v1/friends?q=...
    */
   getFriends: async (query?: string): Promise<FriendListResponse> => {
-    if (USE_MOCK) {
-      await delay(400);
-      const filtered = query
-        ? MOCK_FRIENDS_DATA.filter((f) => f.username.toLowerCase().includes(query.toLowerCase()))
-        : MOCK_FRIENDS_DATA;
-      return {
-        count: filtered.length,
-        friends: filtered.map((f) => ({ ...f, avatar: f.avatar || buildAvatarFallback(f.username) })),
-      };
-    }
     const params = query && query.trim() ? { q: query.trim() } : {};
     const res = await apiClient.get<any>('/friends', { params });
     const rawFriends: FriendItem[] = Array.isArray(res.data?.friends)
@@ -107,19 +86,6 @@ const friendService = {
     if (!query || !query.trim()) {
       return { users: [] };
     }
-    if (USE_MOCK) {
-      await delay(400);
-      return {
-        users: [
-          {
-            userId: 'u1',
-            username: query.trim(),
-            relation: 'none',
-            avatar: buildAvatarFallback(query.trim()),
-          },
-        ],
-      };
-    }
     const res = await apiClient.get<any>('/friends/search', {
       params: { q: query.trim() },
     });
@@ -141,10 +107,6 @@ const friendService = {
    * GET /v1/friends/requests?box=...
    */
   getFriendRequests: async (box: 'in' | 'out' = 'in'): Promise<FriendRequestListResponse> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return { count: 0, requests: [] };
-    }
     const res = await apiClient.get<any>('/friends/requests', {
       params: { box },
     });
@@ -168,10 +130,6 @@ const friendService = {
    * POST /v1/friends/requests/:userId
    */
   sendFriendRequest: async (targetUserId: string): Promise<FriendRequestItem> => {
-    if (USE_MOCK) {
-      await delay(500);
-      return { userId: targetUserId, username: 'mock.user', status: 'pending' };
-    }
     const res = await apiClient.post<FriendRequestItem>(`/friends/requests/${targetUserId}`);
     return res.data;
   },
@@ -184,10 +142,6 @@ const friendService = {
     requesterUserId: string,
     action: 'accept' | 'reject'
   ): Promise<FriendRequestItem> => {
-    if (USE_MOCK) {
-      await delay(500);
-      return { userId: requesterUserId, username: 'mock.user', status: action === 'accept' ? 'accepted' : 'rejected' };
-    }
     const res = await apiClient.post<FriendRequestItem>(
       `/friends/requests/${requesterUserId}/respond`,
       null,
@@ -201,10 +155,6 @@ const friendService = {
    * DELETE /v1/friends/requests/:userId
    */
   cancelFriendRequest: async (targetUserId: string): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return;
-    }
     await apiClient.delete(`/friends/requests/${targetUserId}`);
   },
 
@@ -213,10 +163,6 @@ const friendService = {
    * DELETE /v1/friends/:userId
    */
   unfriend: async (targetUserId: string): Promise<void> => {
-    if (USE_MOCK) {
-      await delay(300);
-      return;
-    }
     await apiClient.delete(`/friends/${targetUserId}`);
   },
 };

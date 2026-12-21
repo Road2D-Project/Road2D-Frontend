@@ -10,6 +10,8 @@ import {
   Alert,
   StatusBar,
   Image,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons, Feather } from '@expo/vector-icons';
@@ -20,6 +22,7 @@ import tripService, {
   BackendStopResponse,
 } from '../../services/api/tripService';
 import planningService from '../../services/api/planningService';
+import { isInvalidGoongPlaceId, isLeaderRole } from '../../utils/idUtils';
 import { goongMapService, PlacePrediction, decodePolyline } from '../../services/api/goongMapService';
 import {
   runtimeTripBranchesCache,
@@ -28,7 +31,8 @@ import {
 } from '../../services/storage/runtimeCache';
 import { SharedGoongMap, MapWaypoint, MapBranchRoute } from '../../components/map/SharedGoongMap';
 import type { Trip } from '../../types';
-import { getTripErrorMessage } from '../../utils/tripError';
+import { showTripErrorAlert } from '../../utils/tripError';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { colors } from '../../theme/colors';
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
@@ -117,6 +121,7 @@ export default function CreateBranchScreen() {
 
   // Trạng thái submit
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isKeyboardVisible } = useKeyboardHeight();
 
   // Fetch dữ liệu Trip Graph & Members từ Backend
   useEffect(() => {
@@ -154,14 +159,9 @@ export default function CreateBranchScreen() {
             try {
               const destIds: string[] = [];
               for (const pt of seedPoints) {
-                let placeId = pt.place_id || '';
-                if (!placeId && pt.name) {
-                  const preds = await goongMapService.searchPlaces(pt.name);
-                  if (preds.length > 0) placeId = preds[0].place_id;
-                }
-                if (placeId) {
-                  const loc = await planningService.ensureLocation(placeId);
-                  const forked = await planningService.forkLocation(loc.locationId, { name: pt.name || 'Điểm dừng' });
+                const resolved = await planningService.resolveWaypointLocationId(pt);
+                if (resolved?.locationId) {
+                  const forked = await planningService.forkLocation(resolved.locationId, { name: pt.name || 'Điểm dừng' });
                   destIds.push(forked.destinationId);
                 }
               }
@@ -238,9 +238,10 @@ export default function CreateBranchScreen() {
           setSelectedColor(BRANCH_PALETTES[0].hex);
         }
       } catch (err: unknown) {
-        Alert.alert(
+        showTripErrorAlert(
           'Lỗi tải dữ liệu',
-          getTripErrorMessage(err, 'Không thể tải lộ trình từ máy chủ. Vui lòng thử lại.')
+          err,
+          'Không thể tải lộ trình. Vui lòng thử lại.'
         );
       } finally {
         if (isMounted) setLoading(false);
@@ -261,9 +262,11 @@ export default function CreateBranchScreen() {
 
   // Lọc danh sách điểm dừng theo từ khoá tìm kiếm ở Bước 1
   const filteredSplitStops = useMemo<BackendStopResponse[]>(() => {
-    if (!splitStopSearch.trim()) return mainStops;
+    // Loại bỏ điểm cuối để tránh nhánh rẽ tự quay vòng (splitStop === mergeStop)
+    const eligible = mainStops.length > 1 ? mainStops.slice(0, -1) : mainStops;
+    if (!splitStopSearch.trim()) return eligible;
     const query = splitStopSearch.trim().toLowerCase();
-    return mainStops.filter((s) => s.name.toLowerCase().includes(query));
+    return eligible.filter((s) => s.name.toLowerCase().includes(query));
   }, [mainStops, splitStopSearch]);
 
   // Bảng tra cứu thành viên đã được phân công vào các nhánh đã lưu
@@ -323,7 +326,7 @@ export default function CreateBranchScreen() {
 
       try {
         const placeId = String(selectedPlace.place_id || '').trim();
-        const isSyntheticPin = !placeId || placeId.startsWith('pin_') || placeId.startsWith('loc_');
+        const isSyntheticPin = isInvalidGoongPlaceId(placeId);
 
         if (tripId && !isSyntheticPin && splitStop.destinationId) {
           try {
@@ -411,7 +414,7 @@ export default function CreateBranchScreen() {
         ]);
         setBranchPreviewMetrics(null);
         if (interactive) {
-          Alert.alert('Không thể tính lộ trình', getTripErrorMessage(err, 'Vui lòng thử lại sau.'));
+          showTripErrorAlert('Không thể tính lộ trình', err, 'Vui lòng thử lại sau.');
         }
       } finally {
         if (reqId === previewSeqRef.current) {
@@ -473,9 +476,10 @@ export default function CreateBranchScreen() {
         );
         return;
       }
-    } catch {
-      Alert.alert(
+    } catch (err: unknown) {
+      showTripErrorAlert(
         'Lỗi lấy tọa độ',
+        err,
         'Không thể tải chi tiết địa điểm. Vui lòng thử lại hoặc giữ trực tiếp trên bản đồ.'
       );
       return;
@@ -612,9 +616,10 @@ export default function CreateBranchScreen() {
               try {
                 await tripService.deleteBranchStop(tripId, branchId, target.destination.destinationId);
               } catch (err: unknown) {
-                Alert.alert(
+                showTripErrorAlert(
                   'Không thể xoá trạm trên nhánh',
-                  getTripErrorMessage(err, 'Không thể xoá điểm dừng khỏi nhánh trên máy chủ.')
+                  err,
+                  'Không thể xoá điểm dừng khỏi nhánh.'
                 );
                 return;
               }
@@ -668,18 +673,11 @@ export default function CreateBranchScreen() {
       for (const b of allBranches) {
         let destId = b.destination.destinationId || '';
         if (!destId) {
-          let resolvedPlaceId = b.destination.place_id;
-          if (!resolvedPlaceId && b.destination.name) {
-            const preds = await goongMapService.searchPlaces(b.destination.name);
-            if (preds.length > 0) {
-              resolvedPlaceId = preds[0].place_id;
-            }
-          }
-          if (!resolvedPlaceId) {
+          const resolved = await planningService.resolveWaypointLocationId(b.destination);
+          if (!resolved?.locationId) {
             throw new Error(`Không tìm thấy mã địa điểm hợp lệ cho "${b.destination.name}". Vui lòng chọn lại địa điểm từ gợi ý tìm kiếm.`);
           }
-          const loc = await planningService.ensureLocation(resolvedPlaceId);
-          const forkRes = await planningService.forkLocation(loc.locationId, {
+          const forkRes = await planningService.forkLocation(resolved.locationId, {
             name: b.destination.name,
             stayOverTime: 0,
           });
@@ -805,9 +803,10 @@ export default function CreateBranchScreen() {
         [{ text: 'Đồng ý', onPress: () => navigation.goBack() }]
       );
     } catch (err: unknown) {
-      Alert.alert(
+      showTripErrorAlert(
         'Không thể lưu nhánh',
-        getTripErrorMessage(err, 'Có lỗi xảy ra khi lưu lộ trình đa nhánh.')
+        err,
+        'Có lỗi xảy ra khi lưu lộ trình đa nhánh.'
       );
     } finally {
       setIsSubmitting(false);
@@ -1038,7 +1037,7 @@ export default function CreateBranchScreen() {
       <StatusBar barStyle="dark-content" />
 
       {/* ── HEADER ── */}
-      <View style={styles.header}>
+      <View style={[styles.header, isKeyboardVisible && { paddingVertical: 8 }]}>
         <TouchableOpacity
           style={styles.backBtn}
           onPress={() => navigation.goBack()}
@@ -1048,584 +1047,591 @@ export default function CreateBranchScreen() {
         </TouchableOpacity>
         <View style={styles.headerTitleWrap}>
           <Text style={styles.headerTitle}>Thiết Lập Đa Nhánh</Text>
-          <Text style={styles.headerSubtitle}>Tách đường đi & Phân công</Text>
+          {!isKeyboardVisible && (
+            <Text style={styles.headerSubtitle}>Tách đường đi & Phân công</Text>
+          )}
         </View>
         <View style={{ width: 40 }} />
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* ── THÔNG TIN CHUYẾN ĐI (TÊN, QUÃNG ĐƯỜNG, THÀNH VIÊN) ── */}
-        <View style={styles.tripInfoCard}>
-          <View style={styles.tripInfoHeader}>
-            <View style={styles.tripInfoTitleWrap}>
-              <Text style={styles.tripInfoName} numberOfLines={1}>
-                {trip?.name || tripGraph?.name || 'Chuyến đi Road2D'}
-              </Text>
-              <Text style={styles.tripInfoSub} numberOfLines={1}>
-                Tuyến chính: {trip?.waypoints?.[0]?.name || mainStops[0]?.name || 'Xuất phát'} → {trip?.waypoints?.[(trip.waypoints?.length || 1) - 1]?.name || mainStops[mainStops.length - 1]?.name || 'Đích đến'}
-              </Text>
-            </View>
-            <View style={styles.tripBadgePill}>
-              <Text style={styles.tripBadgeText}>Chuyến đi</Text>
-            </View>
-          </View>
-
-          <View style={styles.tripStatsRow}>
-            <View style={styles.tripStatItem}>
-              <Ionicons name="navigate-outline" size={13} color={colors.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.tripStatVal}>
-                {trip?.distanceKm ? `${trip.distanceKm} km` : `${mainStops.length} trạm dừng`}
-              </Text>
-            </View>
-            <View style={styles.tripStatDivider} />
-            <View style={styles.tripStatItem}>
-              <Feather name="users" size={13} color={colors.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.tripStatVal}>
-                {trip?.members?.length ?? tripMembers.length} thành viên
-              </Text>
-            </View>
-            <View style={styles.tripStatDivider} />
-            <View style={styles.tripStatItem}>
-              <MaterialCommunityIcons name="routes" size={13} color={colors.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.tripStatVal}>
-                {allPreviewBranches.length} nhánh rẽ
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* ── BẢN ĐỒ XEM TRƯỚC TỔNG THỂ CÁC NHÁNH (GOONG MAP) ── */}
-        <View style={styles.mapPreviewCard}>
-          <SharedGoongMap
-            key={`branch_map_${tripId}_${mainStops.length}_${mainTripRouteCoords.length}_${allPreviewBranches.length}_${previewWaypoints.length}`}
-            style={styles.mapPreviewView}
-            initialCenter={mapCenter}
-            waypoints={previewWaypoints}
-            routeCoords={mainTripRouteCoords}
-            branchRoutes={allPreviewBranches}
-            variant="default"
-            interactive={true}
-            onMapLongPress={handleMapLongPress}
-          />
-        </View>
-
-        {/* ── SƠ ĐỒ TRỰC QUAN (KHÔNG TRÀN BOX, MŨI TÊN MÀU NÂU) ── */}
-        <View style={styles.flowSummaryCard}>
-          <View style={styles.flowHeaderRow}>
-            <MaterialCommunityIcons name="transit-connection-variant" size={16} color={colors.primary} />
-            <Text style={styles.flowHeaderTitle}>Sơ đồ phân nhánh trực quan</Text>
-          </View>
-
-          <View style={styles.flowNodesRow}>
-            {/* Điểm tách */}
-            <View style={styles.flowNodeItem}>
-              <View style={[styles.flowNodeDot, { backgroundColor: colors.primary }]}>
-                <Ionicons name="git-pull-request-outline" size={13} color="#FFF" />
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* ── THÔNG TIN CHUYẾN ĐI (TÊN, QUÃNG ĐƯỜNG, THÀNH VIÊN) ── */}
+          <View style={styles.tripInfoCard}>
+            <View style={styles.tripInfoHeader}>
+              <View style={styles.tripInfoTitleWrap}>
+                <Text style={styles.tripInfoName} numberOfLines={1}>
+                  {trip?.name || tripGraph?.name || 'Chuyến đi Road2D'}
+                </Text>
+                <Text style={styles.tripInfoSub} numberOfLines={1}>
+                  Tuyến chính: {trip?.waypoints?.[0]?.name || mainStops[0]?.name || 'Xuất phát'} → {trip?.waypoints?.[(trip.waypoints?.length || 1) - 1]?.name || mainStops[mainStops.length - 1]?.name || 'Đích đến'}
+                </Text>
               </View>
-              <Text style={styles.flowNodeLabel}>Điểm tách</Text>
-              <Text style={styles.flowNodeVal} numberOfLines={1}>
-                {splitStopName}
-              </Text>
-            </View>
-
-            {/* Mũi tên màu nâu */}
-            <View style={styles.flowLineWrap}>
-              <View style={styles.flowLineDash} />
-              <Ionicons name="chevron-forward" size={15} color={colors.primary} />
-            </View>
-
-            {/* Điểm nhánh */}
-            <View style={styles.flowNodeItem}>
-              <View style={[styles.flowNodeDot, { backgroundColor: selectedColor }]}>
-                <Ionicons name="location" size={13} color="#FFF" />
+              <View style={styles.tripBadgePill}>
+                <Text style={styles.tripBadgeText}>Chuyến đi</Text>
               </View>
-              <Text style={styles.flowNodeLabel}>Điểm nhánh</Text>
-              <Text style={styles.flowNodeVal} numberOfLines={1}>
-                {selectedPlace?.name || 'Chưa chọn'}
-              </Text>
             </View>
 
-            {/* Mũi tên màu nâu */}
-            <View style={styles.flowLineWrap}>
-              <View style={styles.flowLineDash} />
-              <Ionicons name="chevron-forward" size={15} color={colors.primary} />
-            </View>
-
-            {/* Điểm nhập */}
-            <View style={styles.flowNodeItem}>
-              <View style={[styles.flowNodeDot, { backgroundColor: colors.primary }]}>
-                <Ionicons name="git-merge-outline" size={13} color="#FFF" />
+            <View style={styles.tripStatsRow}>
+              <View style={styles.tripStatItem}>
+                <Ionicons name="navigate-outline" size={13} color={colors.primary} style={{ marginRight: 4 }} />
+                <Text style={styles.tripStatVal}>
+                  {trip?.distanceKm ? `${trip.distanceKm} km` : `${mainStops.length} trạm dừng`}
+                </Text>
               </View>
-              <Text style={styles.flowNodeLabel}>Điểm nhập</Text>
-              <Text style={styles.flowNodeVal} numberOfLines={1}>
-                {mergeStopName}
-              </Text>
+              <View style={styles.tripStatDivider} />
+              <View style={styles.tripStatItem}>
+                <Feather name="users" size={13} color={colors.primary} style={{ marginRight: 4 }} />
+                <Text style={styles.tripStatVal}>
+                  {trip?.members?.length ?? tripMembers.length} thành viên
+                </Text>
+              </View>
+              <View style={styles.tripStatDivider} />
+              <View style={styles.tripStatItem}>
+                <MaterialCommunityIcons name="routes" size={13} color={colors.primary} style={{ marginRight: 4 }} />
+                <Text style={styles.tripStatVal}>
+                  {allPreviewBranches.length} nhánh rẽ
+                </Text>
+              </View>
             </View>
           </View>
-        </View>
 
-        {/* ── DANH SÁCH CÁC NHÁNH ĐÃ LƯU TRONG PHIÊN ── */}
-        {savedBranches.length > 0 && (
-          <View style={styles.savedBranchesBox}>
-            <Text style={styles.savedBranchesTitle}>Các nhánh đã cấu hình ({savedBranches.length})</Text>
-            {savedBranches.map((b, idx) => (
-              <View key={b.id} style={styles.savedBranchItem}>
-                <View style={[styles.savedBranchColorBar, { backgroundColor: b.color }]} />
-                <View style={{ flex: 1, paddingVertical: 4 }}>
-                  <Text style={styles.savedBranchName} numberOfLines={1}>
-                    {idx + 1}. {b.name}
-                  </Text>
-                  <Text style={styles.savedBranchSub} numberOfLines={1}>
-                    Tới: {b.destination.name} • {b.memberIds.length} thành viên
-                  </Text>
+          {/* ── BẢN ĐỒ XEM TRƯỚC TỔNG THỂ CÁC NHÁNH (GOONG MAP) ── */}
+          <View style={styles.mapPreviewCard}>
+            <SharedGoongMap
+              key={`branch_map_${tripId}_${mainStops.length}_${mainTripRouteCoords.length}_${allPreviewBranches.length}_${previewWaypoints.length}`}
+              style={styles.mapPreviewView}
+              initialCenter={mapCenter}
+              waypoints={previewWaypoints}
+              routeCoords={mainTripRouteCoords}
+              branchRoutes={allPreviewBranches}
+              variant="default"
+              interactive={true}
+              onMapLongPress={handleMapLongPress}
+            />
+          </View>
+
+          {/* ── SƠ ĐỒ TRỰC QUAN (KHÔNG TRÀN BOX, MŨI TÊN MÀU NÂU) ── */}
+          <View style={styles.flowSummaryCard}>
+            <View style={styles.flowHeaderRow}>
+              <MaterialCommunityIcons name="transit-connection-variant" size={16} color={colors.primary} />
+              <Text style={styles.flowHeaderTitle}>Sơ đồ phân nhánh trực quan</Text>
+            </View>
+
+            <View style={styles.flowNodesRow}>
+              {/* Điểm tách */}
+              <View style={styles.flowNodeItem}>
+                <View style={[styles.flowNodeDot, { backgroundColor: colors.primary }]}>
+                  <Ionicons name="git-pull-request-outline" size={13} color="#FFF" />
                 </View>
-                <TouchableOpacity
-                  style={styles.savedBranchDeleteBtn}
-                  onPress={() => handleRemoveSavedBranch(b.id)}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Ionicons name="trash-outline" size={18} color="#D32F2F" />
-                </TouchableOpacity>
+                <Text style={styles.flowNodeLabel}>Điểm tách</Text>
+                <Text style={styles.flowNodeVal} numberOfLines={1}>
+                  {splitStopName}
+                </Text>
               </View>
-            ))}
-          </View>
-        )}
 
-        {/* ── BƯỚC 1: CHỌN TRẠM TÁCH NHÁNH ── */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.stepBadge}>
-              <Text style={styles.stepBadgeText}>1</Text>
+              {/* Mũi tên màu nâu */}
+              <View style={styles.flowLineWrap}>
+                <View style={styles.flowLineDash} />
+                <Ionicons name="chevron-forward" size={15} color={colors.primary} />
+              </View>
+
+              {/* Điểm nhánh */}
+              <View style={styles.flowNodeItem}>
+                <View style={[styles.flowNodeDot, { backgroundColor: selectedColor }]}>
+                  <Ionicons name="location" size={13} color="#FFF" />
+                </View>
+                <Text style={styles.flowNodeLabel}>Điểm nhánh</Text>
+                <Text style={styles.flowNodeVal} numberOfLines={1}>
+                  {selectedPlace?.name || 'Chưa chọn'}
+                </Text>
+              </View>
+
+              {/* Mũi tên màu nâu */}
+              <View style={styles.flowLineWrap}>
+                <View style={styles.flowLineDash} />
+                <Ionicons name="chevron-forward" size={15} color={colors.primary} />
+              </View>
+
+              {/* Điểm nhập */}
+              <View style={styles.flowNodeItem}>
+                <View style={[styles.flowNodeDot, { backgroundColor: colors.primary }]}>
+                  <Ionicons name="git-merge-outline" size={13} color="#FFF" />
+                </View>
+                <Text style={styles.flowNodeLabel}>Điểm nhập</Text>
+                <Text style={styles.flowNodeVal} numberOfLines={1}>
+                  {mergeStopName}
+                </Text>
+              </View>
             </View>
-            <Text style={styles.sectionTitle}>Chọn trạm tách nhánh từ lộ trình chính</Text>
-          </View>
-          <Text style={styles.sectionHint}>
-            Địa điểm trên tuyến đường chính nơi một nhóm thành viên sẽ bắt đầu rẽ đi riêng.
-          </Text>
-
-          {/* Thanh tìm kiếm trạm tách */}
-          <View style={styles.stopSearchBox}>
-            <Ionicons name="search" size={16} color={colors.primary} style={{ marginRight: 8 }} />
-            <TextInput
-              style={styles.stopSearchInput}
-              placeholder="Tìm kiếm trạm tách theo tên..."
-              placeholderTextColor="#A0938C"
-              value={splitStopSearch}
-              onChangeText={setSplitStopSearch}
-            />
-            {splitStopSearch.length > 0 && (
-              <TouchableOpacity onPress={() => setSplitStopSearch('')}>
-                <Ionicons name="close-circle" size={16} color="#A0938C" />
-              </TouchableOpacity>
-            )}
           </View>
 
-          <View style={styles.chipsRow}>
-            {filteredSplitStops.length > 0 ? (
-              filteredSplitStops.map((stop, idx) => {
-                const isSelected = stop.destinationId === splitStopId;
-                const originalIdx = mainStops.findIndex((s) => s.destinationId === stop.destinationId);
-                return (
-                  <TouchableOpacity
-                    key={stop.destinationId}
-                    style={[styles.stopChip, isSelected && styles.stopChipActive]}
-                    onPress={() => setSplitStopId(stop.destinationId)}
-                    activeOpacity={0.8}
-                  >
-                    <View style={[styles.stopChipOrder, isSelected && styles.stopChipOrderActive]}>
-                      <Text style={[styles.stopChipOrderText, isSelected && styles.stopChipOrderTextActive]}>
-                        {originalIdx >= 0 ? originalIdx + 1 : idx + 1}
-                      </Text>
-                    </View>
-                    <Text style={[styles.stopChipText, isSelected && styles.stopChipTextActive]} numberOfLines={1}>
-                      {stop.name}
+          {/* ── DANH SÁCH CÁC NHÁNH ĐÃ LƯU TRONG PHIÊN ── */}
+          {savedBranches.length > 0 && (
+            <View style={styles.savedBranchesBox}>
+              <Text style={styles.savedBranchesTitle}>Các nhánh đã cấu hình ({savedBranches.length})</Text>
+              {savedBranches.map((b, idx) => (
+                <View key={b.id} style={styles.savedBranchItem}>
+                  <View style={[styles.savedBranchColorBar, { backgroundColor: b.color }]} />
+                  <View style={{ flex: 1, paddingVertical: 4 }}>
+                    <Text style={styles.savedBranchName} numberOfLines={1}>
+                      {idx + 1}. {b.name}
                     </Text>
-                  </TouchableOpacity>
-                );
-              })
-            ) : (
-              <Text style={styles.emptyStopsSearchText}>
-                Không tìm thấy trạm dừng nào khớp với "{splitStopSearch}".
-              </Text>
-            )}
-          </View>
-        </View>
-
-        {/* ── BƯỚC 2: TÌM KIẾM ĐỊA ĐIỂM ĐẾN CỦA NHÁNH ── */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.stepBadge}>
-              <Text style={styles.stepBadgeText}>2</Text>
-            </View>
-            <Text style={styles.sectionTitle}>Địa điểm đến của nhánh rẽ</Text>
-          </View>
-          <Text style={styles.sectionHint}>
-            Nhập tên địa điểm của nhánh rẽ để chọn điểm nhánh.
-          </Text>
-
-          {/* Ô tìm kiếm Goong */}
-          <View style={styles.searchBox}>
-            <Ionicons name="search" size={18} color={colors.primary} style={{ marginRight: 8 }} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Nhập tên địa điểm"
-              placeholderTextColor="#A0938C"
-              value={searchQuery}
-              onChangeText={handleSearchTextChange}
-            />
-            {isSearching ? (
-              <ActivityIndicator size="small" color={colors.primary} />
-            ) : searchQuery.length > 0 ? (
-              <TouchableOpacity
-                onPress={() => {
-                  setSearchQuery('');
-                  setPredictions([]);
-                  setSelectedPlace(null);
-                }}
-              >
-                <Ionicons name="close-circle" size={18} color="#A0938C" />
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {/* Danh sách kết quả gợi ý */}
-          {predictions.length > 0 && (
-            <View style={styles.predictionsList}>
-              {predictions.map((p) => (
-                <TouchableOpacity
-                  key={p.place_id}
-                  style={styles.predictionItem}
-                  onPress={() => handleSelectPrediction(p)}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons name="location-outline" size={16} color={colors.primary} style={{ marginRight: 8, marginTop: 2 }} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.predictionMainText}>
-                      {p.structured_formatting?.main_text || p.description}
+                    <Text style={styles.savedBranchSub} numberOfLines={1}>
+                      Tới: {b.destination.name} — {b.memberIds.length} thành viên
                     </Text>
-                    {!!p.structured_formatting?.secondary_text && (
-                      <Text style={styles.predictionSubText} numberOfLines={1}>
-                        {p.structured_formatting.secondary_text}
-                      </Text>
-                    )}
                   </View>
-                </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.savedBranchDeleteBtn}
+                    onPress={() => handleRemoveSavedBranch(b.id)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#D32F2F" />
+                  </TouchableOpacity>
+                </View>
               ))}
             </View>
           )}
 
-          {/* Đã chọn địa điểm */}
-          {selectedPlace && (
-            <View style={styles.selectedPlaceCard}>
-              <View style={styles.selectedPlaceIconWrap}>
-                <Ionicons name="checkmark-circle" size={22} color="#2E7D32" />
+          {/* ── BƯỚC 1: CHỌN TRẠM TÁCH NHÁNH ── */}
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.stepBadge}>
+                <Text style={styles.stepBadgeText}>1</Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.selectedPlaceName}>{selectedPlace.name}</Text>
-                {!!selectedPlace.address && (
-                  <Text style={styles.selectedPlaceAddr} numberOfLines={1}>
-                    {selectedPlace.address}
-                  </Text>
-                )}
-              </View>
-              <View style={styles.selectedPlaceBadge}>
-                <Text style={styles.selectedPlaceBadgeText}>Điểm Nhánh</Text>
-              </View>
+              <Text style={styles.sectionTitle}>Chọn trạm tách nhánh từ lộ trình chính</Text>
             </View>
-          )}
-        </View>
+            <Text style={styles.sectionHint}>
+              Địa điểm trên tuyến đường chính nơi một nhóm thành viên sẽ bắt đầu rẽ đi riêng.
+            </Text>
 
-        {/* ── BƯỚC 3: THÔNG TIN NHÁNH, MÀU SẮC & PHÂN CÔNG THÀNH VIÊN ── */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.stepBadge}>
-              <Text style={styles.stepBadgeText}>3</Text>
-            </View>
-            <Text style={styles.sectionTitle}>Thông tin nhánh, Màu sắc & Thành viên</Text>
-          </View>
-          <Text style={styles.sectionHint}>
-            Cấu hình tên nhánh, màu sắc nhận diện trên bản đồ và phân công các thành viên tham gia nhánh này.
-          </Text>
-
-          {/* Tên nhánh */}
-          <Text style={styles.inputLabel}>Tên nhánh hành trình *</Text>
-          <TextInput
-            style={styles.textInput}
-            placeholder="VD: Nhánh 1 - Săn mây Đỉnh Gió"
-            placeholderTextColor="#A0938C"
-            value={branchName}
-            onChangeText={setBranchName}
-          />
-
-          {/* Mục đích nhánh */}
-          <Text style={styles.inputLabel}>Mục đích phân nhánh *</Text>
-          <TextInput
-            style={[styles.textInput, { minHeight: 64, textAlignVertical: 'top' }]}
-            placeholder="VD: Nhóm đi sớm chuẩn bị đồ cắm trại & pha cà phê..."
-            placeholderTextColor="#A0938C"
-            value={branchPurpose}
-            onChangeText={setBranchPurpose}
-            multiline
-            numberOfLines={2}
-          />
-
-          {/* Bảng màu nhận diện dạng Dropdown */}
-          <Text style={styles.inputLabel}>Màu sắc hiển thị trên bản đồ mô phỏng</Text>
-          <TouchableOpacity
-            style={styles.colorDropdownTrigger}
-            onPress={() => setColorDropdownOpen((prev) => !prev)}
-            activeOpacity={0.8}
-          >
-            <View style={styles.colorDropdownLeft}>
-              <View style={[styles.colorDropdownPill, { backgroundColor: selectedColor }]} />
-              <Text style={styles.colorDropdownSelectedLabel}>
-                {BRANCH_PALETTES.find((p) => p.hex.toLowerCase() === selectedColor.toLowerCase())?.label || selectedColor}
-              </Text>
-            </View>
-            <Ionicons name={colorDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary} />
-          </TouchableOpacity>
-
-          {colorDropdownOpen && (
-            <View style={styles.colorDropdownMenu}>
-              {BRANCH_PALETTES.map((pal) => {
-                const isSelected = selectedColor.toLowerCase() === pal.hex.toLowerCase();
-                return (
-                  <TouchableOpacity
-                    key={pal.id}
-                    style={[styles.colorDropdownItem, isSelected && styles.colorDropdownItemActive]}
-                    onPress={() => {
-                      setSelectedColor(pal.hex);
-                      setColorDropdownOpen(false);
-                    }}
-                    activeOpacity={0.7}
-                  >
-                    <View style={styles.colorDropdownItemLeft}>
-                      <View style={[styles.colorPaletteCircle, { backgroundColor: pal.hex }]} />
-                      <Text style={[styles.colorPaletteLabel, isSelected && styles.colorPaletteLabelActive]}>
-                        {pal.label}
-                      </Text>
-                      <Text style={styles.colorPaletteHex}>{pal.hex.toUpperCase()}</Text>
-                    </View>
-                    {isSelected && <Ionicons name="checkmark-circle" size={18} color={colors.primary} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
-
-          {/* Phân công thành viên tham gia nhánh này (Tích hợp trong Bước 3) */}
-          <Text style={[styles.inputLabel, { marginTop: 14 }]}>
-            Phân công thành viên ({selectedMemberIds.length}/{tripMembers.length})
-          </Text>
-
-          {/* Nút bấm mở Dropdown danh sách thành viên */}
-          <TouchableOpacity
-            style={styles.memberDropdownTrigger}
-            onPress={() => setMemberDropdownOpen((prev) => !prev)}
-            activeOpacity={0.8}
-          >
-            <View style={styles.memberDropdownLeft}>
-              <Feather name="users" size={17} color={colors.primary} style={{ marginRight: 8 }} />
-              <Text style={styles.memberDropdownLabel}>
-                {selectedMemberIds.length > 0
-                  ? `Đã chọn ${selectedMemberIds.length} thành viên cho nhánh này`
-                  : 'Chọn thành viên tham gia nhánh này'}
-              </Text>
-            </View>
-            <Ionicons name={memberDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary} />
-          </TouchableOpacity>
-
-          {/* Khung Dropdown mở rộng */}
-          {memberDropdownOpen && (
-            <View style={styles.memberDropdownContainer}>
-              {/* Toolbar trong dropdown: Đếm số lượng & nút Chọn tất cả khả dụng */}
-              <View style={styles.memberDropdownToolbar}>
-                <Text style={styles.memberDropdownCountText}>
-                  Khả dụng: {availableMembers.length}/{tripMembers.length} thành viên
-                </Text>
-                <TouchableOpacity
-                  style={styles.toggleAllBtnInside}
-                  onPress={handleToggleAllMembers}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons
-                    name={
-                      availableMembers.length > 0 &&
-                        availableMembers.every((m) => selectedMemberIds.includes(m.userId || m.id))
-                        ? 'close-circle-outline'
-                        : 'checkbox-outline'
-                    }
-                    size={16}
-                    color={colors.primary}
-                    style={{ marginRight: 4 }}
-                  />
-                  <Text style={styles.toggleAllBtnInsideText}>
-                    {availableMembers.length > 0 &&
-                      availableMembers.every((m) => selectedMemberIds.includes(m.userId || m.id))
-                      ? 'Bỏ chọn'
-                      : 'Chọn tất cả khả dụng'}
-                  </Text>
+            {/* Thanh tìm kiếm trạm tách */}
+            <View style={styles.stopSearchBox}>
+              <Ionicons name="search" size={16} color={colors.primary} style={{ marginRight: 8 }} />
+              <TextInput
+                style={styles.stopSearchInput}
+                placeholder="Tìm kiếm trạm tách theo tên..."
+                placeholderTextColor="#A0938C"
+                value={splitStopSearch}
+                onChangeText={setSplitStopSearch}
+              />
+              {splitStopSearch.length > 0 && (
+                <TouchableOpacity onPress={() => setSplitStopSearch('')}>
+                  <Ionicons name="close-circle" size={16} color="#A0938C" />
                 </TouchableOpacity>
-              </View>
+              )}
+            </View>
 
-              {/* Danh sách thành viên */}
-              <ScrollView
-                style={styles.memberDropdownScrollView}
-                nestedScrollEnabled={true}
-                showsVerticalScrollIndicator={true}
-              >
-                {tripMembers.map((m) => {
-                  const uId = m.userId || m.id;
-                  const isSelected = selectedMemberIds.includes(uId);
-                  const assignedInfo = assignedMembersMap[uId];
-                  const isAssignedToOther = !!assignedInfo;
-
+            <View style={styles.chipsRow}>
+              {filteredSplitStops.length > 0 ? (
+                filteredSplitStops.map((stop, idx) => {
+                  const isSelected = stop.destinationId === splitStopId;
+                  const originalIdx = mainStops.findIndex((s) => s.destinationId === stop.destinationId);
                   return (
                     <TouchableOpacity
-                      key={uId}
-                      style={[
-                        styles.memberRowItem,
-                        isSelected && styles.memberRowItemActive,
-                        isAssignedToOther && styles.memberRowItemDisabled,
-                      ]}
-                      onPress={() => handleToggleMember(uId, m.nickname || m.username)}
-                      activeOpacity={isAssignedToOther ? 0.9 : 0.75}
+                      key={stop.destinationId}
+                      style={[styles.stopChip, isSelected && styles.stopChipActive]}
+                      onPress={() => setSplitStopId(stop.destinationId)}
+                      activeOpacity={0.8}
                     >
-                      <Image
-                        source={{
-                          uri:
-                            m.avatar ||
-                            `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                              m.nickname || m.username || 'User'
-                            )}&background=5C3A21&color=fff`,
-                        }}
-                        style={[styles.memberItemAvatar, isAssignedToOther && { opacity: 0.5 }]}
-                      />
-                      <View style={{ flex: 1, marginHorizontal: 8 }}>
-                        <Text
-                          style={[styles.memberItemName, isAssignedToOther && styles.memberItemNameDisabled]}
-                          numberOfLines={1}
-                        >
-                          {m.nickname || m.username || 'Thành viên'}
+                      <View style={[styles.stopChipOrder, isSelected && styles.stopChipOrderActive]}>
+                        <Text style={[styles.stopChipOrderText, isSelected && styles.stopChipOrderTextActive]}>
+                          {originalIdx >= 0 ? originalIdx + 1 : idx + 1}
                         </Text>
-                        {isAssignedToOther ? (
-                          <View style={styles.memberAssignedBadge}>
-                            <Ionicons name="lock-closed" size={11} color="#C0392B" style={{ marginRight: 3 }} />
-                            <Text style={styles.memberAssignedBadgeText} numberOfLines={1}>
-                              Đã ở: {assignedInfo.branchName}
-                            </Text>
-                          </View>
-                        ) : (
-                          <Text style={styles.memberItemRole}>
-                            {m.role === 'LEADER' ? 'Trưởng đoàn' : 'Thành viên'}
-                          </Text>
-                        )}
                       </View>
-                      <Ionicons
-                        name={
-                          isAssignedToOther
-                            ? 'lock-closed-outline'
-                            : isSelected
-                              ? 'checkbox'
-                              : 'square-outline'
-                        }
-                        size={22}
-                        color={
-                          isAssignedToOther
-                            ? '#C0392B'
-                            : isSelected
-                              ? selectedColor
-                              : '#A0938C'
-                        }
-                      />
+                      <Text style={[styles.stopChipText, isSelected && styles.stopChipTextActive]} numberOfLines={1}>
+                        {stop.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
+              ) : (
+                <Text style={styles.emptyStopsSearchText}>
+                  Không tìm thấy trạm dừng nào khớp với "{splitStopSearch}".
+                </Text>
+              )}
+            </View>
+          </View>
+
+          {/* ── BƯỚC 2: TÌM KIẾM ĐỊA ĐIỂM ĐẾN CỦA NHÁNH ── */}
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.stepBadge}>
+                <Text style={styles.stepBadgeText}>2</Text>
+              </View>
+              <Text style={styles.sectionTitle}>Địa điểm đến của nhánh rẽ</Text>
+            </View>
+            <Text style={styles.sectionHint}>
+              Nhập tên địa điểm của nhánh rẽ để chọn điểm nhánh.
+            </Text>
+
+            {/* Ô tìm kiếm Goong */}
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={18} color={colors.primary} style={{ marginRight: 8 }} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Nhập tên địa điểm"
+                placeholderTextColor="#A0938C"
+                value={searchQuery}
+                onChangeText={handleSearchTextChange}
+              />
+              {isSearching ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : searchQuery.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearchQuery('');
+                    setPredictions([]);
+                    setSelectedPlace(null);
+                  }}
+                >
+                  <Ionicons name="close-circle" size={18} color="#A0938C" />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
+            {/* Danh sách kết quả gợi ý */}
+            {predictions.length > 0 && (
+              <View style={styles.predictionsList}>
+                {predictions.map((p) => (
+                  <TouchableOpacity
+                    key={p.place_id}
+                    style={styles.predictionItem}
+                    onPress={() => handleSelectPrediction(p)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="location-outline" size={16} color={colors.primary} style={{ marginRight: 8, marginTop: 2 }} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.predictionMainText}>
+                        {p.structured_formatting?.main_text || p.description}
+                      </Text>
+                      {!!p.structured_formatting?.secondary_text && (
+                        <Text style={styles.predictionSubText} numberOfLines={1}>
+                          {p.structured_formatting.secondary_text}
+                        </Text>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {/* Đã chọn địa điểm */}
+            {selectedPlace && (
+              <View style={styles.selectedPlaceCard}>
+                <View style={styles.selectedPlaceIconWrap}>
+                  <Ionicons name="checkmark-circle" size={22} color="#2E7D32" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.selectedPlaceName}>{selectedPlace.name}</Text>
+                  {!!selectedPlace.address && (
+                    <Text style={styles.selectedPlaceAddr} numberOfLines={1}>
+                      {selectedPlace.address}
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.selectedPlaceBadge}>
+                  <Text style={styles.selectedPlaceBadgeText}>Điểm Nhánh</Text>
+                </View>
+              </View>
+            )}
+          </View>
+
+          {/* ── BƯỚC 3: THÔNG TIN NHÁNH, MÀU SẮC & PHÂN CÔNG THÀNH VIÊN ── */}
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.stepBadge}>
+                <Text style={styles.stepBadgeText}>3</Text>
+              </View>
+              <Text style={styles.sectionTitle}>Thông tin nhánh, Màu sắc & Thành viên</Text>
+            </View>
+            <Text style={styles.sectionHint}>
+              Cấu hình tên nhánh, màu sắc nhận diện trên bản đồ và phân công các thành viên tham gia nhánh này.
+            </Text>
+
+            {/* Tên nhánh */}
+            <Text style={styles.inputLabel}>Tên nhánh hành trình</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="VD: Nhánh 1 - Săn mây Đỉnh Gió"
+              placeholderTextColor="#A0938C"
+              value={branchName}
+              onChangeText={setBranchName}
+            />
+
+            {/* Mục đích nhánh */}
+            <Text style={styles.inputLabel}>Mục đích phân nhánh</Text>
+            <TextInput
+              style={[styles.textInput, { minHeight: 64, textAlignVertical: 'top' }]}
+              placeholder="VD: Nhóm đi sớm chuẩn bị đồ cắm trại & pha cà phê..."
+              placeholderTextColor="#A0938C"
+              value={branchPurpose}
+              onChangeText={setBranchPurpose}
+              multiline
+              numberOfLines={2}
+            />
+
+            {/* Bảng màu nhận diện dạng Dropdown */}
+            <Text style={styles.inputLabel}>Màu sắc hiển thị trên bản đồ mô phỏng</Text>
+            <TouchableOpacity
+              style={styles.colorDropdownTrigger}
+              onPress={() => setColorDropdownOpen((prev) => !prev)}
+              activeOpacity={0.8}
+            >
+              <View style={styles.colorDropdownLeft}>
+                <View style={[styles.colorDropdownPill, { backgroundColor: selectedColor }]} />
+                <Text style={styles.colorDropdownSelectedLabel}>
+                  {BRANCH_PALETTES.find((p) => p.hex.toLowerCase() === selectedColor.toLowerCase())?.label || selectedColor}
+                </Text>
+              </View>
+              <Ionicons name={colorDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary} />
+            </TouchableOpacity>
+
+            {colorDropdownOpen && (
+              <View style={styles.colorDropdownMenu}>
+                {BRANCH_PALETTES.map((pal) => {
+                  const isSelected = selectedColor.toLowerCase() === pal.hex.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={pal.id}
+                      style={[styles.colorDropdownItem, isSelected && styles.colorDropdownItemActive]}
+                      onPress={() => {
+                        setSelectedColor(pal.hex);
+                        setColorDropdownOpen(false);
+                      }}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.colorDropdownItemLeft}>
+                        <View style={[styles.colorPaletteCircle, { backgroundColor: pal.hex }]} />
+                        <Text style={[styles.colorPaletteLabel, isSelected && styles.colorPaletteLabelActive]}>
+                          {pal.label}
+                        </Text>
+                      </View>
+                      {isSelected && <Ionicons name="checkmark-circle" size={18} color={colors.primary} />}
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
-            </View>
-          )}
-        </View>
+              </View>
+            )}
 
-        {/* ── XEM TRƯỚC LỘ TRÌNH NHÁNH LẺ (POST /v1/trips/:tripId/compute) ── */}
-        <View style={styles.previewBranchCard}>
-          <View style={styles.previewBranchInfoRow}>
-            <MaterialCommunityIcons name="routes" size={18} color={colors.primary} style={{ marginRight: 8 }} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.previewBranchTitle}>Xem trước đường đi nhánh lẻ</Text>
-              <Text style={styles.previewBranchSub} numberOfLines={2}>
-                {isPreviewingBranch
-                  ? 'Đang tính toán lộ trình từ máy chủ...'
-                  : branchPreviewMetrics
-                    ? `Quãng đường: ~${(branchPreviewMetrics.distanceM / 1000).toFixed(1)} km · Dự kiến: ${Math.max(1, Math.round(branchPreviewMetrics.durationS / 60))} phút`
-                    : 'Chọn điểm tách đoàn và địa điểm rẽ nhánh để tính trước cự ly'}
-              </Text>
-            </View>
+            {/* Phân công thành viên tham gia nhánh này (Tích hợp trong Bước 3) */}
+            <Text style={[styles.inputLabel, { marginTop: 14 }]}>
+              Phân công thành viên ({selectedMemberIds.length}/{tripMembers.length})
+            </Text>
+
+            {/* Nút bấm mở Dropdown danh sách thành viên */}
             <TouchableOpacity
-              style={[
-                styles.previewBranchBtn,
-                (!splitStopId || !selectedPlace || isPreviewingBranch) && styles.previewBranchBtnDisabled,
-              ]}
-              onPress={() => previewSingleBranchRoute(true)}
-              disabled={isPreviewingBranch}
+              style={styles.memberDropdownTrigger}
+              onPress={() => setMemberDropdownOpen((prev) => !prev)}
               activeOpacity={0.8}
             >
-              {isPreviewingBranch ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <Text style={styles.previewBranchBtnText}>Xem trước</Text>
-              )}
+              <View style={styles.memberDropdownLeft}>
+                <Feather name="users" size={17} color={colors.primary} style={{ marginRight: 8 }} />
+                <Text style={styles.memberDropdownLabel}>
+                  {selectedMemberIds.length > 0
+                    ? `Đã chọn ${selectedMemberIds.length} thành viên cho nhánh này`
+                    : 'Chọn thành viên tham gia nhánh này'}
+                </Text>
+              </View>
+              <Ionicons name={memberDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary} />
             </TouchableOpacity>
+
+            {/* Khung Dropdown mở rộng */}
+            {memberDropdownOpen && (
+              <View style={styles.memberDropdownContainer}>
+                {/* Toolbar trong dropdown: Đếm số lượng & nút Chọn tất cả khả dụng */}
+                <View style={styles.memberDropdownToolbar}>
+                  <Text style={styles.memberDropdownCountText}>
+                    Khả dụng: {availableMembers.length}/{tripMembers.length} thành viên
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.toggleAllBtnInside}
+                    onPress={handleToggleAllMembers}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons
+                      name={
+                        availableMembers.length > 0 &&
+                          availableMembers.every((m) => selectedMemberIds.includes(m.userId || m.id))
+                          ? 'close-circle-outline'
+                          : 'checkbox-outline'
+                      }
+                      size={16}
+                      color={colors.primary}
+                      style={{ marginRight: 4 }}
+                    />
+                    <Text style={styles.toggleAllBtnInsideText}>
+                      {availableMembers.length > 0 &&
+                        availableMembers.every((m) => selectedMemberIds.includes(m.userId || m.id))
+                        ? 'Bỏ chọn'
+                        : 'Chọn tất cả khả dụng'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* Danh sách thành viên */}
+                <ScrollView
+                  style={styles.memberDropdownScrollView}
+                  nestedScrollEnabled={true}
+                  showsVerticalScrollIndicator={true}
+                >
+                  {tripMembers.map((m) => {
+                    const uId = m.userId || m.id;
+                    const isSelected = selectedMemberIds.includes(uId);
+                    const assignedInfo = assignedMembersMap[uId];
+                    const isAssignedToOther = !!assignedInfo;
+
+                    return (
+                      <TouchableOpacity
+                        key={uId}
+                        style={[
+                          styles.memberRowItem,
+                          isSelected && styles.memberRowItemActive,
+                          isAssignedToOther && styles.memberRowItemDisabled,
+                        ]}
+                        onPress={() => handleToggleMember(uId, m.nickname || m.username)}
+                        activeOpacity={isAssignedToOther ? 0.9 : 0.75}
+                      >
+                        <Image
+                          source={{
+                            uri:
+                              m.avatar ||
+                              `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                                m.nickname || m.username || 'User'
+                              )}&background=5C3A21&color=fff`,
+                          }}
+                          style={[styles.memberItemAvatar, isAssignedToOther && { opacity: 0.5 }]}
+                        />
+                        <View style={{ flex: 1, marginHorizontal: 8 }}>
+                          <Text
+                            style={[styles.memberItemName, isAssignedToOther && styles.memberItemNameDisabled]}
+                            numberOfLines={1}
+                          >
+                            {m.nickname || m.username || 'Thành viên'}
+                          </Text>
+                          {isAssignedToOther ? (
+                            <View style={styles.memberAssignedBadge}>
+                              <Ionicons name="lock-closed" size={11} color="#C0392B" style={{ marginRight: 3 }} />
+                              <Text style={styles.memberAssignedBadgeText} numberOfLines={1}>
+                                Đã ở: {assignedInfo.branchName}
+                              </Text>
+                            </View>
+                          ) : (
+                            <Text style={styles.memberItemRole}>
+                              {isLeaderRole(m.role) ? 'Trưởng đoàn' : 'Thành viên'}
+                            </Text>
+                          )}
+                        </View>
+                        <Ionicons
+                          name={
+                            isAssignedToOther
+                              ? 'lock-closed-outline'
+                              : isSelected
+                                ? 'checkbox'
+                                : 'square-outline'
+                          }
+                          size={22}
+                          color={
+                            isAssignedToOther
+                              ? '#C0392B'
+                              : isSelected
+                                ? selectedColor
+                                : '#A0938C'
+                          }
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
           </View>
-        </View>
 
-        {/* ── NÚT TẠO THÊM NHÁNH KHÁC ── */}
-        <TouchableOpacity
-          style={styles.addAnotherBranchBtn}
-          onPress={handleAddNewBranchDraft}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="add-circle-outline" size={19} color={colors.primary} style={{ marginRight: 6 }} />
-          <Text
-            style={styles.addAnotherBranchBtnText}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            allowFontScaling={false}
-          >
-            Thêm nhánh khác
-          </Text>
-        </TouchableOpacity>
-
-        {/* ── NÚT LƯU LỘ TRÌNH ĐA NHÁNH ── */}
-        <TouchableOpacity
-          style={[styles.submitButton, isSubmitting && styles.submitButtonDisabled]}
-          onPress={handleSaveAllBranches}
-          disabled={isSubmitting}
-          activeOpacity={0.85}
-        >
-          {isSubmitting ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <>
-              <MaterialCommunityIcons name="source-branch" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-              <Text
-                style={styles.submitButtonText}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                allowFontScaling={false}
+          {/* ── XEM TRƯỚC LỘ TRÌNH NHÁNH LẺ (POST /v1/trips/:tripId/compute) ── */}
+          <View style={styles.previewBranchCard}>
+            <View style={styles.previewBranchInfoRow}>
+              <MaterialCommunityIcons name="routes" size={18} color={colors.primary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.previewBranchTitle}>Xem trước đường đi nhánh lẻ</Text>
+                <Text style={styles.previewBranchSub} numberOfLines={2}>
+                  {isPreviewingBranch
+                    ? 'Đang tính toán lộ trình...'
+                    : branchPreviewMetrics
+                      ? `Quãng đường: ~${(branchPreviewMetrics.distanceM / 1000).toFixed(1)} km — Dự kiến: ${Math.max(1, Math.round(branchPreviewMetrics.durationS / 60))} phút`
+                      : 'Chọn điểm tách đoàn và địa điểm rẽ nhánh để tính trước cự ly'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[
+                  styles.previewBranchBtn,
+                  (!splitStopId || !selectedPlace || isPreviewingBranch) && styles.previewBranchBtnDisabled,
+                ]}
+                onPress={() => previewSingleBranchRoute(true)}
+                disabled={!splitStopId || !selectedPlace || isPreviewingBranch}
+                activeOpacity={0.8}
               >
-                Lưu lộ trình đa nhánh
-              </Text>
-            </>
-          )}
-        </TouchableOpacity>
+                {isPreviewingBranch ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Text style={styles.previewBranchBtnText}>Xem trước</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
 
-        <View style={{ height: 40 }} />
-      </ScrollView>
+          {/* ── NÚT TẠO THÊM NHÁNH KHÁC ── */}
+          <TouchableOpacity
+            style={styles.addAnotherBranchBtn}
+            onPress={handleAddNewBranchDraft}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="add-circle-outline" size={19} color={colors.primary} style={{ marginRight: 6 }} />
+            <Text
+              style={styles.addAnotherBranchBtnText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+            >
+              Thêm nhánh khác
+            </Text>
+          </TouchableOpacity>
+
+          {/* ── NÚT LƯU LỘ TRÌNH ĐA NHÁNH ── */}
+          <TouchableOpacity
+            style={[styles.submitButton, isSubmitting && styles.submitButtonDisabled]}
+            onPress={handleSaveAllBranches}
+            disabled={isSubmitting}
+            activeOpacity={0.85}
+          >
+            {isSubmitting ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <>
+                <MaterialCommunityIcons name="source-branch" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text
+                  style={styles.submitButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                >
+                  Lưu lộ trình đa nhánh
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+
+          <View style={{ height: isKeyboardVisible ? 20 : 40 }} />
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -1698,6 +1704,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 6,
+    overflow: 'hidden',
   },
   tripInfoHeader: {
     flexDirection: 'row',
@@ -1743,6 +1750,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderWidth: 1,
     borderColor: '#EFEBE6',
+    overflow: 'hidden',
   },
   tripStatItem: {
     flexDirection: 'row',
@@ -1796,6 +1804,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 6,
+    overflow: 'hidden',
   },
   flowHeaderRow: {
     flexDirection: 'row',
@@ -1863,6 +1872,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderWidth: 1,
     borderColor: '#EFEBE6',
+    overflow: 'hidden',
   },
   savedBranchesTitle: {
     fontSize: 11,
@@ -1881,6 +1891,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     borderWidth: 1,
     borderColor: '#EFEBE6',
+    overflow: 'hidden',
   },
   savedBranchColorBar: {
     width: 4,
@@ -1915,6 +1926,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 6,
+    overflow: 'hidden',
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -2034,6 +2046,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderWidth: 1,
     borderColor: '#EFEBE6',
+    overflow: 'hidden',
   },
   searchInput: {
     flex: 1,
@@ -2074,6 +2087,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     borderWidth: 1,
     borderColor: '#C8E6C9',
+    overflow: 'hidden',
   },
   selectedPlaceIconWrap: {
     marginRight: 10,
@@ -2250,6 +2264,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#EFEBE6',
+    overflow: 'hidden',
   },
   toggleAllBtnInsideText: {
     fontSize: 11,
@@ -2338,6 +2353,7 @@ const styles = StyleSheet.create({
     borderColor: '#EFEBE6',
     padding: 12,
     marginBottom: 14,
+    overflow: 'hidden',
   },
   previewBranchInfoRow: {
     flexDirection: 'row',

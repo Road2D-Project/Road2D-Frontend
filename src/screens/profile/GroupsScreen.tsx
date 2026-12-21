@@ -14,9 +14,11 @@ import {
   Modal,
   Alert,
   Share,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { GroupsScreenNavigationProp, GroupsRouteProp } from '../../types/navigation';
 import groupService, {
@@ -27,8 +29,13 @@ import groupService, {
 } from '../../services/api/groupService';
 import friendService, { FriendItem } from '../../services/api/friendService';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { colors } from '../../theme/colors';
-import { getApiErrorMessage } from '../../utils/apiError';
+import {
+  copyOrShareErrorReport,
+  getApiErrorMessage,
+  showErrorAlert,
+} from '../../utils/apiError';
 
 const C = {
   primary: colors.primary,
@@ -63,6 +70,7 @@ const GroupsScreen = () => {
   const initialGroupId = route.params?.initialGroupId;
   const currentUserId = useAuthStore((s) => s.user?.id);
   const handledInitialGroupRef = useRef<string | null>(null);
+  const { isKeyboardVisible } = useKeyboardHeight();
 
   const [activeTab, setActiveTab] = useState<GroupTab>('mine');
   const [myGroups, setMyGroups] = useState<GroupItem[]>([]);
@@ -102,6 +110,7 @@ const GroupsScreen = () => {
   const [nicknameInput, setNicknameInput] = useState('');
   const [savingNickname, setSavingNickname] = useState(false);
   const [joinByIdInput, setJoinByIdInput] = useState('');
+  const [joinMessageInput, setJoinMessageInput] = useState('');
   const [joiningById, setJoiningById] = useState(false);
 
   const resolveMyRole = useCallback(
@@ -293,7 +302,7 @@ const GroupsScreen = () => {
       }
       await fetchAllGroupsData();
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể lưu thông tin nhóm.'));
+      showErrorAlert('Không thể lưu thông tin nhóm', err, 'Không thể lưu thông tin nhóm.');
     } finally {
       setSubmittingForm(false);
     }
@@ -312,7 +321,7 @@ const GroupsScreen = () => {
             closeAllDetailModals();
             await fetchAllGroupsData();
           } catch (err: unknown) {
-            Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá nhóm.'));
+            showErrorAlert('Không thể xoá nhóm', err, 'Không thể xoá nhóm.');
           } finally {
             setActionLoadingKey(null);
           }
@@ -346,7 +355,7 @@ const GroupsScreen = () => {
             closeAllDetailModals();
             await fetchAllGroupsData();
           } catch (err: unknown) {
-            Alert.alert('Không thể rời nhóm', getApiErrorMessage(err, 'Không thể rời nhóm.'));
+            showErrorAlert('Không thể rời nhóm', err, 'Không thể rời nhóm.');
           } finally {
             setActionLoadingKey(null);
           }
@@ -363,14 +372,16 @@ const GroupsScreen = () => {
     }
     setJoiningById(true);
     try {
-      await groupService.requestJoinGroup(cleanId);
+      await groupService.requestJoinGroup(cleanId, joinMessageInput);
       setJoinByIdInput('');
+      setJoinMessageInput('');
       Alert.alert('Đã gửi yêu cầu', 'Yêu cầu tham gia hội nhóm đã được gửi tới Trưởng nhóm / Quản trị viên.');
       await fetchAllGroupsData();
     } catch (err: unknown) {
-      Alert.alert(
+      showErrorAlert(
         'Không thể tham gia',
-        getApiErrorMessage(err, 'Mã nhóm không hợp lệ hoặc bạn đã gửi yêu cầu trước đó.')
+        err,
+        'Mã nhóm không hợp lệ hoặc bạn đã gửi yêu cầu trước đó.'
       );
     } finally {
       setJoiningById(false);
@@ -385,7 +396,7 @@ const GroupsScreen = () => {
       setInvitations((prev) => prev.filter((i) => i.groupId !== groupId));
       await fetchAllGroupsData();
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể phản hồi lời mời.'));
+      showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời.');
     } finally {
       setActionLoadingKey(null);
     }
@@ -406,7 +417,7 @@ const GroupsScreen = () => {
         setMembersError(getApiErrorMessage(memberErr, 'Không thể cập nhật danh sách thành viên.'));
       }
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể duyệt yêu cầu.'));
+      showErrorAlert('Không thể duyệt yêu cầu', err, 'Không thể duyệt yêu cầu.');
     } finally {
       setActionLoadingKey(null);
     }
@@ -426,7 +437,7 @@ const GroupsScreen = () => {
             await groupService.kickGroupMember(selectedGroup.id, member.userId);
             setGroupMembers((prev) => prev.filter((m) => m.userId !== member.userId));
           } catch (err: unknown) {
-            Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá thành viên.'));
+            showErrorAlert('Không thể xoá thành viên', err, 'Không thể xoá thành viên.');
           } finally {
             setActionLoadingKey(null);
           }
@@ -449,7 +460,7 @@ const GroupsScreen = () => {
         setMembersError(getApiErrorMessage(memberErr, 'Không thể tải lại danh sách thành viên.'));
       }
     } catch (err: unknown) {
-      Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể cập nhật biệt danh.'));
+      showErrorAlert('Không thể cập nhật biệt danh', err, 'Không thể cập nhật biệt danh.');
     } finally {
       setSavingNickname(false);
     }
@@ -493,7 +504,7 @@ const GroupsScreen = () => {
       setInvitedUserIds((prev) => (prev.includes(friendId) ? prev : [...prev, friendId]));
       Alert.alert('Đã mời', `Đã gửi lời mời tham gia nhóm tới @${friendName}.`);
     } catch (err: unknown) {
-      Alert.alert('Thông báo', getApiErrorMessage(err, 'Không thể mời thành viên này.'));
+      showErrorAlert('Không thể mời thành viên', err, 'Không thể mời thành viên này.');
     } finally {
       setInvitingUserId(null);
     }
@@ -511,7 +522,7 @@ const GroupsScreen = () => {
       <StatusBar barStyle="dark-content" />
 
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, isKeyboardVisible && { paddingVertical: 8 }]}>
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
           <Feather name="arrow-left" size={22} color={C.heading} />
         </TouchableOpacity>
@@ -522,12 +533,17 @@ const GroupsScreen = () => {
       </View>
 
       {/* Tabs */}
-      <View style={styles.tabsRow}>
+      <View style={[styles.tabsRow, isKeyboardVisible && { marginTop: 6, marginBottom: 4 }]}>
         <TouchableOpacity
           style={[styles.tabBtn, activeTab === 'mine' && styles.tabBtnActive]}
           onPress={() => setActiveTab('mine')}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'mine' && styles.tabBtnTextActive]}>
+          <Text
+            style={[styles.tabBtnText, activeTab === 'mine' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
             Nhóm của tôi ({myGroups.length})
           </Text>
         </TouchableOpacity>
@@ -535,7 +551,12 @@ const GroupsScreen = () => {
           style={[styles.tabBtn, activeTab === 'join' && styles.tabBtnActive]}
           onPress={() => setActiveTab('join')}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'join' && styles.tabBtnTextActive]}>
+          <Text
+            style={[styles.tabBtnText, activeTab === 'join' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
             Xin vào nhóm
           </Text>
         </TouchableOpacity>
@@ -543,21 +564,29 @@ const GroupsScreen = () => {
           style={[styles.tabBtn, activeTab === 'invitations' && styles.tabBtnActive]}
           onPress={() => setActiveTab('invitations')}
         >
-          <Text style={[styles.tabBtnText, activeTab === 'invitations' && styles.tabBtnTextActive]}>
+          <Text
+            style={[styles.tabBtnText, activeTab === 'invitations' && styles.tabBtnTextActive]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
             Lời mời ({invitations.length})
           </Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.listContent}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
+        <ScrollView
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+        >
         {loading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={C.primary} />
-            <Text style={styles.loadingText}>Đang tải danh sách nhóm...</Text>
-          </View>
+          <ListLoadingState message="Đang tải danh sách nhóm..." count={3} />
         ) : activeTab === 'invitations' ? (
           invitationsError ? (
             <View style={styles.emptyBox}>
@@ -639,21 +668,40 @@ const GroupsScreen = () => {
                 )}
               </TouchableOpacity>
             </View>
+            <TextInput
+              style={[styles.input, { marginTop: 10, minHeight: 68, textAlignVertical: 'top' }]}
+              placeholder="Lời giới thiệu ngắn gửi Trưởng nhóm (không bắt buộc, tối đa 500 ký tự)..."
+              placeholderTextColor="#A0938C"
+              multiline
+              maxLength={500}
+              value={joinMessageInput}
+              onChangeText={setJoinMessageInput}
+            />
           </View>
         ) : groupsError ? (
           <View style={styles.emptyBox}>
             <Ionicons name="alert-circle-outline" size={36} color={C.danger} />
             <Text style={styles.emptyTitle}>Không thể tải hội nhóm</Text>
-            <Text style={styles.emptySub}>{groupsError}</Text>
-            <TouchableOpacity
-              style={styles.createCtaBtn}
-              onPress={() => {
-                setLoading(true);
-                fetchAllGroupsData();
-              }}
-            >
-              <Text style={styles.createCtaText}>Thử lại</Text>
-            </TouchableOpacity>
+            <Text selectable style={styles.emptySub}>{groupsError}</Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <TouchableOpacity
+                style={styles.createCtaBtn}
+                onPress={() => {
+                  setLoading(true);
+                  fetchAllGroupsData();
+                }}
+              >
+                <Text style={styles.createCtaText}>Thử lại</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.secondarySmallBtn, { justifyContent: 'center', paddingHorizontal: 14 }]}
+                onPress={() => {
+                  void copyOrShareErrorReport('Không thể tải hội nhóm', groupsError);
+                }}
+              >
+                <Text style={styles.secondarySmallBtnText}>Sao chép lỗi</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         ) : myGroups.length === 0 ? (
           <View style={styles.emptyBox}>
@@ -696,7 +744,8 @@ const GroupsScreen = () => {
             </TouchableOpacity>
           ))
         )}
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Single Modal container — ensures at most one <Modal> is mounted on iOS */}
       <Modal
@@ -707,60 +756,89 @@ const GroupsScreen = () => {
       >
         <View style={styles.modalOverlay}>
           {activeModal === 'form' && (
-            <View style={styles.sheetBox}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.sheetTitle}>
-                  {editingGroup ? 'Chỉnh sửa hội nhóm' : 'Tạo hội nhóm mới'}
-                </Text>
-                <TouchableOpacity onPress={closeFormModal}>
-                  <Ionicons name="close" size={24} color={C.sub} />
-                </TouchableOpacity>
-              </View>
-
-              <Text style={styles.fieldLabel}>Tên hội nhóm</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Ví dụ: CLB Phượt Tây Bắc"
-                placeholderTextColor="#A0938C"
-                value={groupName}
-                onChangeText={setGroupName}
-              />
-
-              <Text style={styles.fieldLabel}>Mô tả nhóm</Text>
-              <TextInput
-                style={[styles.input, { height: 76, textAlignVertical: 'top' }]}
-                placeholder="Giới thiệu mục đích hoạt động của nhóm..."
-                placeholderTextColor="#A0938C"
-                multiline
-                value={groupDesc}
-                onChangeText={setGroupDesc}
-              />
-
-              <Text style={styles.fieldLabel}>Quy tắc nhóm (không bắt buộc)</Text>
-              <TextInput
-                style={[styles.input, { height: 84, textAlignVertical: 'top' }]}
-                placeholder="Ví dụ: Tuân thủ luật giao thông, luôn đi theo đội hình..."
-                placeholderTextColor="#A0938C"
-                multiline
-                maxLength={MAX_GROUP_POLICY_LENGTH}
-                value={groupPolicy}
-                onChangeText={setGroupPolicy}
-              />
-
-              <TouchableOpacity
-                style={[styles.submitBtn, submittingForm && { opacity: 0.7 }]}
-                disabled={submittingForm}
-                onPress={handleSaveGroup}
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              style={{ width: '100%' }}
+            >
+              <View
+                style={[
+                  styles.sheetBox,
+                  { maxHeight: isKeyboardVisible ? '94%' : '88%' },
+                  isKeyboardVisible && { paddingBottom: 12 },
+                ]}
               >
-                {submittingForm ? (
-                  <ActivityIndicator size="small" color="#FFF" />
-                ) : (
-                  <Text style={styles.submitBtnText}>
-                    {editingGroup ? 'Lưu thay đổi' : 'Tạo nhóm'}
+                <View style={styles.rowBetween}>
+                  <Text style={styles.sheetTitle} numberOfLines={1}>
+                    {editingGroup ? 'Chỉnh sửa hội nhóm' : 'Tạo hội nhóm mới'}
                   </Text>
-                )}
-              </TouchableOpacity>
-            </View>
+                  <TouchableOpacity onPress={closeFormModal}>
+                    <Ionicons name="close" size={24} color={C.sub} />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="on-drag"
+                >
+                  <Text style={[styles.fieldLabel, isKeyboardVisible && { marginTop: 8 }]}>
+                    Tên hội nhóm
+                  </Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Ví dụ: CLB Phượt Tây Bắc"
+                    placeholderTextColor="#A0938C"
+                    value={groupName}
+                    onChangeText={setGroupName}
+                  />
+
+                  <Text style={[styles.fieldLabel, isKeyboardVisible && { marginTop: 8 }]}>
+                    Mô tả nhóm
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { height: isKeyboardVisible ? 60 : 76, textAlignVertical: 'top' },
+                    ]}
+                    placeholder="Giới thiệu mục đích hoạt động của nhóm..."
+                    placeholderTextColor="#A0938C"
+                    multiline
+                    value={groupDesc}
+                    onChangeText={setGroupDesc}
+                  />
+
+                  <Text style={[styles.fieldLabel, isKeyboardVisible && { marginTop: 8 }]}>
+                    Quy tắc nhóm (không bắt buộc)
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { height: isKeyboardVisible ? 64 : 84, textAlignVertical: 'top' },
+                    ]}
+                    placeholder="Ví dụ: Tuân thủ luật giao thông, luôn đi theo đội hình..."
+                    placeholderTextColor="#A0938C"
+                    multiline
+                    maxLength={MAX_GROUP_POLICY_LENGTH}
+                    value={groupPolicy}
+                    onChangeText={setGroupPolicy}
+                  />
+
+                  <TouchableOpacity
+                    style={[styles.submitBtn, submittingForm && { opacity: 0.7 }]}
+                    disabled={submittingForm}
+                    onPress={handleSaveGroup}
+                  >
+                    {submittingForm ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Text style={styles.submitBtnText}>
+                        {editingGroup ? 'Lưu thay đổi' : 'Tạo nhóm'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </ScrollView>
+              </View>
+            </KeyboardAvoidingView>
           )}
 
           {activeModal === 'detail' && selectedGroup && (
@@ -834,20 +912,36 @@ const GroupsScreen = () => {
                 )}
                 {isSelectedOwner && (
                   <TouchableOpacity
-                    style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
+                    style={[
+                      styles.secondarySmallBtn,
+                      { borderColor: C.danger },
+                      actionLoadingKey === 'delete' && { opacity: 0.6 },
+                    ]}
                     disabled={actionLoadingKey === 'delete'}
                     onPress={() => handleDeleteGroup(selectedGroup)}
                   >
-                    <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Xoá nhóm</Text>
+                    {actionLoadingKey === 'delete' ? (
+                      <ActivityIndicator size="small" color={C.danger} />
+                    ) : (
+                      <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Xoá nhóm</Text>
+                    )}
                   </TouchableOpacity>
                 )}
                 {selectedMyRole && (
                   <TouchableOpacity
-                    style={[styles.secondarySmallBtn, { borderColor: C.danger }]}
+                    style={[
+                      styles.secondarySmallBtn,
+                      { borderColor: C.danger },
+                      actionLoadingKey === 'leave' && { opacity: 0.6 },
+                    ]}
                     disabled={actionLoadingKey === 'leave'}
                     onPress={() => handleLeaveGroup(selectedGroup, isSelectedOwner)}
                   >
-                    <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Rời nhóm</Text>
+                    {actionLoadingKey === 'leave' ? (
+                      <ActivityIndicator size="small" color={C.danger} />
+                    ) : (
+                      <Text style={[styles.secondarySmallBtnText, { color: C.danger }]}>Rời nhóm</Text>
+                    )}
                   </TouchableOpacity>
                 )}
               </View>
@@ -859,10 +953,19 @@ const GroupsScreen = () => {
                   {/* Yêu cầu chờ duyệt */}
                   {isSelectedAdminOrOwner && joinReqsError ? (
                     <View style={styles.inlineErrorBox}>
-                      <Text style={styles.inlineErrorText}>{joinReqsError}</Text>
-                      <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
-                        <Text style={styles.inlineRetryText}>Thử lại</Text>
-                      </TouchableOpacity>
+                      <Text selectable style={styles.inlineErrorText}>{joinReqsError}</Text>
+                      <View style={{ flexDirection: 'row', gap: 14 }}>
+                        <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
+                          <Text style={styles.inlineRetryText}>Thử lại</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => {
+                            void copyOrShareErrorReport('Lỗi tải yêu cầu tham gia nhóm', joinReqsError);
+                          }}
+                        >
+                          <Text style={styles.inlineRetryText}>Sao chép lỗi</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   ) : groupJoinReqs.length > 0 ? (
                     <View style={{ marginBottom: 14 }}>
@@ -873,7 +976,16 @@ const GroupsScreen = () => {
                         const busy = actionLoadingKey === `req-${req.userId}`;
                         return (
                           <View key={req.userId} style={styles.memberRow}>
-                            <Text style={styles.memberName}>@{req.userName}</Text>
+                            <View style={{ flex: 1, marginRight: 8 }}>
+                              <Text style={styles.memberName} numberOfLines={1}>
+                                @{req.userName}
+                              </Text>
+                              {req.message?.trim() ? (
+                                <Text style={styles.joinIntroText}>
+                                  {`Lời nhắn: "${req.message.trim()}"`}
+                                </Text>
+                              ) : null}
+                            </View>
                             <View style={styles.rowGap}>
                               <TouchableOpacity
                                 style={[styles.primarySmallBtn, busy && { opacity: 0.6 }]}
@@ -902,10 +1014,19 @@ const GroupsScreen = () => {
                   </Text>
                   {membersError ? (
                     <View style={styles.inlineErrorBox}>
-                      <Text style={styles.inlineErrorText}>{membersError}</Text>
-                      <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
-                        <Text style={styles.inlineRetryText}>Thử lại</Text>
-                      </TouchableOpacity>
+                      <Text selectable style={styles.inlineErrorText}>{membersError}</Text>
+                      <View style={{ flexDirection: 'row', gap: 14 }}>
+                        <TouchableOpacity onPress={() => openGroupDetail(selectedGroup)}>
+                          <Text style={styles.inlineRetryText}>Thử lại</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => {
+                            void copyOrShareErrorReport('Lỗi tải thành viên nhóm', membersError);
+                          }}
+                        >
+                          <Text style={styles.inlineRetryText}>Sao chép lỗi</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   ) : (
                     groupMembers.map((m) => {
@@ -939,35 +1060,40 @@ const GroupsScreen = () => {
           )}
 
           {activeModal === 'nickname' && (
-            <View style={styles.sheetBox}>
-              <Text style={styles.sheetTitle}>Đổi biệt danh trong nhóm</Text>
-              <TextInput
-                style={[styles.input, { marginTop: 12 }]}
-                placeholder="Nhập biệt danh mới..."
-                placeholderTextColor="#A0938C"
-                value={nicknameInput}
-                onChangeText={setNicknameInput}
-              />
-              <View style={[styles.rowGap, { marginTop: 14 }]}>
-                <TouchableOpacity
-                  style={[styles.secondarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }]}
-                  onPress={() => setActiveModal('detail')}
-                >
-                  <Text style={styles.secondarySmallBtnText}>Huỷ</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.primarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }, savingNickname && { opacity: 0.7 }]}
-                  disabled={savingNickname}
-                  onPress={handleUpdateMyNickname}
-                >
-                  {savingNickname ? (
-                    <ActivityIndicator size="small" color="#FFF" />
-                  ) : (
-                    <Text style={styles.primarySmallBtnText}>Lưu biệt danh</Text>
-                  )}
-                </TouchableOpacity>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              style={{ width: '100%' }}
+            >
+              <View style={[styles.sheetBox, isKeyboardVisible && { paddingBottom: 12 }]}>
+                <Text style={styles.sheetTitle}>Đổi biệt danh trong nhóm</Text>
+                <TextInput
+                  style={[styles.input, { marginTop: 12 }]}
+                  placeholder="Nhập biệt danh mới..."
+                  placeholderTextColor="#A0938C"
+                  value={nicknameInput}
+                  onChangeText={setNicknameInput}
+                />
+                <View style={[styles.rowGap, { marginTop: 14 }]}>
+                  <TouchableOpacity
+                    style={[styles.secondarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }]}
+                    onPress={() => setActiveModal('detail')}
+                  >
+                    <Text style={styles.secondarySmallBtnText}>Huỷ</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.primarySmallBtn, { flex: 1, alignItems: 'center', paddingVertical: 12 }, savingNickname && { opacity: 0.7 }]}
+                    disabled={savingNickname}
+                    onPress={handleUpdateMyNickname}
+                  >
+                    {savingNickname ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Text style={styles.primarySmallBtnText}>Lưu biệt danh</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
+            </KeyboardAvoidingView>
           )}
 
           {activeModal === 'invite' && (
@@ -986,10 +1112,19 @@ const GroupsScreen = () => {
                   </View>
                 ) : inviteFriendsError ? (
                   <View style={styles.inlineErrorBox}>
-                    <Text style={styles.inlineErrorText}>{inviteFriendsError}</Text>
-                    <TouchableOpacity onPress={loadInviteFriends}>
-                      <Text style={styles.inlineRetryText}>Thử lại</Text>
-                    </TouchableOpacity>
+                    <Text selectable style={styles.inlineErrorText}>{inviteFriendsError}</Text>
+                    <View style={{ flexDirection: 'row', gap: 14 }}>
+                      <TouchableOpacity onPress={loadInviteFriends}>
+                        <Text style={styles.inlineRetryText}>Thử lại</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => {
+                          void copyOrShareErrorReport('Lỗi tải bạn bè mời vào nhóm', inviteFriendsError);
+                        }}
+                      >
+                        <Text style={styles.inlineRetryText}>Sao chép lỗi</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 ) : friends.length === 0 ? (
                   <Text style={styles.groupDesc}>Bạn chưa có bạn bè nào trong danh sách.</Text>
@@ -1088,11 +1223,13 @@ const styles = StyleSheet.create({
   tabBtn: {
     flex: 1,
     paddingVertical: 10,
+    paddingHorizontal: 6,
     borderRadius: 12,
     backgroundColor: C.card,
     borderWidth: 1,
     borderColor: C.borderLight,
     alignItems: 'center',
+    overflow: 'hidden',
   },
   tabBtnActive: {
     backgroundColor: C.primary,
@@ -1129,6 +1266,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     borderWidth: 1,
     borderColor: C.borderLight,
+    overflow: 'hidden',
   },
   emptyTitle: {
     fontSize: 16,
@@ -1164,6 +1302,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderWidth: 1,
     borderColor: C.borderLight,
+    overflow: 'hidden',
   },
   groupIconWrap: {
     width: 46,
@@ -1322,12 +1461,14 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 20,
     paddingBottom: Platform.OS === 'ios' ? 34 : 22,
+    overflow: 'hidden',
   },
   sheetTitle: {
     fontSize: 18,
     fontWeight: '800',
     color: C.heading,
     flex: 1,
+    marginRight: 8,
   },
   fieldLabel: {
     fontSize: 13,
@@ -1383,5 +1524,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: C.sub,
     marginTop: 2,
+  },
+  joinIntroText: {
+    fontSize: 12,
+    color: C.sub,
+    fontStyle: 'italic',
+    marginTop: 3,
+    lineHeight: 17,
   },
 });

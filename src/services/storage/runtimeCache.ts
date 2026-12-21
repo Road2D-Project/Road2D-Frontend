@@ -85,8 +85,8 @@ export const runtimeCreatedReturnTripIds = new Set<string>();
 export const runtimeHiddenTripIds = new Set<string>();
 export const runtimeArchivedTripIds = new Set<string>();
 
-// Danh sách thành viên bị chặn chat theo từng tripId trong phiên chạy
-export const runtimeBlockedChatUsersByTrip = new Map<string, Set<string>>();
+// Bộ nhớ đệm token mời theo phiên làm việc
+export const runtimeInviteLinkCache = new Map<string, string>();
 
 /** Xoá sạch toàn bộ bộ nhớ đệm phiên chạy khi người dùng đăng xuất hoặc hết phiên. */
 export function clearRuntimeCache(): void {
@@ -95,5 +95,5 @@ export function clearRuntimeCache(): void {
   runtimeCreatedReturnTripIds.clear();
   runtimeHiddenTripIds.clear();
   runtimeArchivedTripIds.clear();
-  runtimeBlockedChatUsersByTrip.clear();
+  runtimeInviteLinkCache.clear();
 }

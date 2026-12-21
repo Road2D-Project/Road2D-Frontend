@@ -155,10 +155,29 @@ export function decodePolyline(encoded: string): [number, number][] {
   return coords;
 }
 
-// ─── Caches in-memory để tối ưu quota Goong API và trải nghiệm người dùng ───
+// ─── Caches in-memory có giới hạn kích thước để tối ưu quota Goong API ───
+const MAX_GOONG_CACHE_SIZE = 120;
 const autocompleteCache = new Map<string, PlacePrediction[]>();
 const placeDetailCache = new Map<string, PlaceDetail>();
 const directionsCache = new Map<string, RouteLegResult>();
+
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_GOONG_CACHE_SIZE) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+export function clearGoongCaches(): void {
+  autocompleteCache.clear();
+  placeDetailCache.clear();
+  directionsCache.clear();
+}
 
 export const goongMapService = {
   /**
@@ -192,7 +211,7 @@ export const goongMapService = {
       const res = await goongHttp.get(reqUrl, { params });
 
       const predictions = (res.data?.predictions ?? []) as PlacePrediction[];
-      autocompleteCache.set(cacheKey, predictions);
+      setBoundedCache(autocompleteCache, cacheKey, predictions);
       return predictions;
     } catch {
       return [];
@@ -231,7 +250,7 @@ export const goongMapService = {
         name: r.name ?? r.formatted_address ?? '',
         address: r.formatted_address ?? '',
       };
-      placeDetailCache.set(placeId, detail);
+      setBoundedCache(placeDetailCache, placeId, detail);
       return detail;
     } catch {
       return null;
@@ -280,7 +299,7 @@ export const goongMapService = {
         distanceM: leg?.distanceM ?? 0,
         durationS: leg?.durationS ?? 0,
       };
-      directionsCache.set(cacheKey, result);
+      setBoundedCache(directionsCache, cacheKey, result);
       return result;
     } catch {
       return null;

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Image, StyleSheet, ViewStyle, StyleProp } from 'react-native';
 import { Typography } from './Typography';
 import { colors } from '../../theme/colors';
@@ -32,6 +32,11 @@ export const Avatar = ({
 }: AvatarProps) => {
   const sizeValue = sizeMap[size];
   const radius = sizeValue / 2;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [uri]);
 
   const containerStyle = [
     styles.container,
@@ -48,11 +53,12 @@ export const Avatar = ({
 
   return (
     <View style={containerStyle}>
-      {uri ? (
+      {uri && !imgFailed ? (
         <Image
           source={{ uri }}
           style={[styles.image, { borderRadius: radius }]}
           resizeMode="cover"
+          onError={() => setImgFailed(true)}
         />
       ) : (
         <View style={[styles.placeholder, { borderRadius: radius }]}>

@@ -1,6 +1,6 @@
 /**
- * useSimulationStore.ts — State của phiên giả lập chuyến đi.
- * Mới là khung dữ liệu; engine tick vị trí sẽ viết ở task Simulation (ghi vào store này).
+ * useSimulationStore.ts — State điều khiển mô phỏng nội bộ (giữ rỗng mặc định, không chứa dữ liệu giả).
+ * Các luồng reset phiên đăng nhập gọi stop() để dọn sạch trạng thái.
  */
 import { create } from 'zustand';
 import type { LatLng, SimSpeed, SimulationState, TripEvent } from '../types';

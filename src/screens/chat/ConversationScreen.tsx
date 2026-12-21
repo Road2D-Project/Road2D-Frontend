@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,206 +8,802 @@ import {
   TouchableOpacity,
   TextInput,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Modal,
   Alert,
+  ActivityIndicator,
+  StatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
-import type { RootStackParamList, ConversationScreenNavigationProp } from '../../types/navigation';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
+import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
+import { ResilientImage } from '../../components/common/ResilientImage';
+import { useAuthStore } from '../../store/useAuthStore';
+import { isSameId, isLeaderRole } from '../../utils/idUtils';
+import chatService, {
+  ChatMessage,
+  ChatMessageAsset,
+  ConversationSummary,
+  PollItem,
+  buildChatWsUrl,
+} from '../../services/api/chatService';
+import tripService from '../../services/api/tripService';
+import assetService, {
+  inferMimeTypeFromFileName,
+  validateAssetAgainstBackendPolicy,
+  MAX_CHAT_MEDIA_FILES,
+  MAX_CHAT_TOTAL_BYTES,
+} from '../../services/api/assetService';
+import tokenStorage from '../../services/storage/tokenStorage';
+import { getApiErrorMessage, showErrorAlert } from '../../utils/apiError';
+import type { TripMember } from '../../types';
+import type {
+  ConversationRouteProp,
+  ConversationScreenNavigationProp,
+} from '../../types/navigation';
 
-type ConversationRouteProp = RouteProp<RootStackParamList, 'Conversation'>;
-
-interface Message {
-  id: string;
-  text?: string;
-  sender: 'me' | 'them';
-  senderName?: string;
-  time: string;
-  type?: 'text' | 'location' | 'image';
-  imageUrl?: string;
+interface DraftChatMedia {
+  key: string;
+  uri: string;
+  name: string;
+  contentType: string;
+  sizeBytes?: number;
+  uploadedAssetId?: string;
+  uploadedSizeBytes?: number;
 }
 
-// ─── Mock conversation data ────────────────────────────────────────────────────
+const generateUuidV4 = (): string =>
+  'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 
-const MOCK_CONVERSATIONS: Record<string, Message[]> = {
-  '1': [
-    { id: 'm1', sender: 'them', senderName: 'Tuấn Đạt', text: 'Mọi người chuẩn bị áo ấm nhé! Sáng mai tập kết lúc 5h tại ngã tư Kim Mã.', time: '10:30', type: 'text' },
-    { id: 'm2', sender: 'me', text: 'OK anh! Em mang thêm bạt dã ngoại được không?', time: '10:32', type: 'text' },
-    { id: 'm3', sender: 'them', senderName: 'Tuấn Đạt', text: 'Được chứ, đỉnh núi gió lạnh lắm, có thêm bạt tốt hơn!', time: '10:33', type: 'text' },
-    { id: 'm4', sender: 'them', senderName: 'Tuấn Đạt', text: 'Điểm tập kết: Ngã tư Kim Mã - Liễu Giai', time: '10:34', type: 'location' },
-    { id: 'm5', sender: 'me', text: 'Dạ, em đã đánh dấu rồi. Ai còn thiếu đồ camping thì ib em, em có thể cho mượn thêm 1 túi ngủ.', time: '10:38', type: 'text' },
-    {
-      id: 'm-img1',
-      sender: 'them',
-      senderName: 'Tuấn Đạt',
-      text: 'Đoàn tiền trạm vừa gửi hình đèo Tà Xùa sớm nay nè anh em! Biển mây cuồn cuộn dâng tới đỉnh rồi, cực đẹp luôn!',
-      time: '10:41',
-      type: 'image',
-      imageUrl: 'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=800',
-    },
-    { id: 'm6', sender: 'them', senderName: 'Linh Hà', text: 'Mọi người check lốp xe trước nhé! Cung Tà Xùa nhiều đoạn đường xấu và dốc gắt.', time: '10:42', type: 'text' },
-    {
-      id: 'm-img2',
-      sender: 'them',
-      senderName: 'Linh Hà',
-      text: 'Bãi cắm trại Đỉnh Gió đã dựng lều xong xuôi rồi nhé mọi người, view thẳng xuống thung lũng mây!',
-      time: '10:44',
-      type: 'image',
-      imageUrl: 'https://images.unsplash.com/photo-1510312305653-8ed496efae75?q=80&w=800',
-    },
-    { id: 'm7', sender: 'me', text: 'Vâng anh! Em hỏi thêm 1 chút: mình có dự phòng trạm sửa xe dọc đường không ạ?', time: '10:45', type: 'text' },
-    { id: 'm8', sender: 'them', senderName: 'Tuấn Đạt', text: 'Có 1 chỗ ở Nghĩa Lộ, sau đó đến Mù Cang Chải thì có thêm 1 chỗ nữa. Nhưng đoạn cuối lên Tà Xùa thì không có, nên mang theo bơm tay và vá xe dự phòng nha!', time: '10:46', type: 'text' },
-    {
-      id: 'm-img3',
-      sender: 'me',
-      text: 'Dạ anh yên tâm, xe em đã thay nhớt, căng xích và chằng đồ đạc gọn gàng sẵn sàng xuất phát rồi!',
-      time: '10:48',
-      type: 'image',
-      imageUrl: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?q=80&w=800',
-    },
-  ],
-  '2': [
-    { id: 'm1', sender: 'them', text: 'Chào mọi người! Ai muốn ghép cung Hà Giang tháng 11 không?', time: 'Hôm qua', type: 'text' },
-    { id: 'm2', sender: 'me', text: 'Mình quan tâm! Đi mấy ngày vậy bạn?', time: 'Hôm qua', type: 'text' },
-    { id: 'm3', sender: 'them', text: 'Dự tính 4 ngày 3 đêm, đi loop đầy đủ: Quản Bạ → Yên Minh → Đồng Văn → Mèo Vạc → Mã Pí Lèng rồi về.', time: 'Hôm qua', type: 'text' },
-    { id: 'm4', sender: 'me', text: 'Xin 1 slot ôm! Mình có thể đóng quỹ bao nhiêu?', time: 'Hôm qua', type: 'text' },
-    { id: 'm5', sender: 'them', text: 'Minh Trang: Mình xin 1 slot ôm.', time: 'Hôm qua', type: 'text' },
-  ],
-  '3': [
-    { id: 'm1', sender: 'them', senderName: 'Tuấn Đạt', text: 'Oke bro, mình sẽ ghé qua điểm tập kết lúc 5 giờ sáng nhé.', time: '08:15', type: 'text' },
-    { id: 'm2', sender: 'me', text: 'Nhớ mang theo bộ đàm và áo phản quang nha!', time: '08:17', type: 'text' },
-  ],
-  '4': [
-    { id: 'm1', sender: 'them', senderName: 'Thu Hà', text: 'Chị tìm được chỗ camp rồi nhé, sẽ share link vị trí cho đoàn!', time: 'T2', type: 'text' },
-    { id: 'm2', sender: 'me', text: 'Tuyệt vời chị ơi!', time: 'T2', type: 'text' },
-  ],
+const formatMsgTime = (iso?: string): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
-
-const AVATAR_THEM_1 = 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?q=80&w=80';
-const AVATAR_THEM_2 = 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?q=80&w=80';
-
-const THEM_AVATARS: Record<string, string> = {
-  '1': AVATAR_THEM_1,
-  '2': AVATAR_THEM_2,
-};
-
-// ─── Screen ────────────────────────────────────────────────────────────────────
 
 const ConversationScreen = () => {
   const navigation = useNavigation<ConversationScreenNavigationProp>();
   const route = useRoute<ConversationRouteProp>();
-  const { chatId, chatName, isDirect, memberCount } = route.params;
+  const { chatId, chatName, tripId: initialTripId, memberCount: initialMemberCount } = route.params;
+
+  const currentUserId = useAuthStore((s) => s.user?.id || '');
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const lastTypingEmitRef = useRef(0);
 
-  const [messages, setMessages] = useState<Message[]>(
-    MOCK_CONVERSATIONS[chatId] ?? []
-  );
+  const [conversation, setConversation] = useState<ConversationSummary | null>(null);
+  const [membersByUserId, setMembersByUserId] = useState<Record<string, TripMember>>({});
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [nextBeforeSeq, setNextBeforeSeq] = useState<number | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [inputText, setInputText] = useState('');
-  const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const themAvatar = THEM_AVATARS[chatId] ?? AVATAR_THEM_1;
+  const [sending, setSending] = useState(false);
+  const [sendingStatus, setSendingStatus] = useState<string | null>(null);
+  const [pendingMedia, setPendingMedia] = useState<DraftChatMedia[]>([]);
+  const [previewAsset, setPreviewAsset] = useState<LightboxMediaAsset | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [typingUsers, setTypingUsers] = useState<Record<string, boolean>>({});
+  const [actionMsg, setActionMsg] = useState<ChatMessage | null>(null);
+  const [busyPollId, setBusyPollId] = useState<string | null>(null);
+  const draftOpRef = useRef<{ signature: string; clientMessageId: string }>({
+    signature: '',
+    clientMessageId: generateUuidV4(),
+  });
 
-  const isDirectChat = isDirect ?? (chatId === '3' || chatId === '4');
-  const headerSubtitle = isDirectChat
-    ? 'Trực tuyến · Đang hoạt động'
-    : `${memberCount || 3} thành viên · Đang hoạt động`;
+  // Create Poll Modal state
+  const [pollModalVisible, setPollModalVisible] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+  const [pollDurationHours, setPollDurationHours] = useState<number>(24);
+  const [creatingPoll, setCreatingPoll] = useState(false);
 
-  const handleQuickShareLocation = () => {
-    const msg: Message = {
-      id: Date.now().toString(),
-      sender: 'me',
-      text: 'Đã chia sẻ vị trí trực tiếp: Điểm tập kết đoàn trên bản đồ Road2D',
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      type: 'location',
-    };
-    setMessages((prev) => [...prev, msg]);
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-  };
+  const resolvedTripId = conversation?.tripId || initialTripId || '';
+  const displayTitle = conversation?.name || chatName || 'Nhóm chuyến đi';
+  const displayMemberCount = conversation?.activeMemberCount ?? initialMemberCount ?? Object.keys(membersByUserId).length;
+  const isMuted = Boolean(
+    conversation?.mutedUntil && new Date(conversation.mutedUntil).getTime() > Date.now()
+  );
 
-  const handleQuickCreatePoll = () => {
-    const msg: Message = {
-      id: Date.now().toString(),
-      sender: 'me',
-      text: 'Bình chọn nhanh: Đoàn mình dừng nghỉ ăn trưa ở trạm tiếp theo lúc 11:30 nhé? (Bấm trả lời để biểu quyết)',
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      type: 'text',
-    };
-    setMessages((prev) => [...prev, msg]);
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-  };
+  const typingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const didInitialScrollRef = useRef(false);
 
-  const sendMessage = () => {
-    if (!inputText.trim()) return;
-    const msg: Message = {
-      id: Date.now().toString(),
-      sender: 'me',
-      text: inputText.trim(),
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      type: 'text',
-    };
-    setMessages((prev) => [...prev, msg]);
-    setInputText('');
-    // Auto scroll
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
-  };
-
-  const handleQuickSendImage = async () => {
-    try {
-      const pickedResult = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        quality: 0.85,
-      });
-      if (!pickedResult.canceled && pickedResult.assets?.[0]?.uri) {
-        const msg: Message = {
-          id: Date.now().toString(),
-          sender: 'me',
-          text: inputText.trim() || undefined,
-          time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-          type: 'image',
-          imageUrl: pickedResult.assets[0].uri,
-        };
-        setMessages((prev) => [...prev, msg]);
-        if (inputText.trim()) setInputText('');
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-        return;
-      }
-    } catch {
-      // Fallback sample image below if picker unavailable
+  const loadConversationData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
     }
-    const sampleImages = [
-      {
-        url: 'https://images.unsplash.com/photo-1568853118939-f9f257ceeeeb?q=80&w=800',
-        caption: 'Gửi anh em tấm hình sương mù trên đèo lúc nãy nè!',
-      },
-      {
-        url: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800',
-        caption: 'Đoàn mình vừa ghé trạm dừng chân, cảnh đẹp mê ly!',
-      },
-      {
-        url: 'https://images.unsplash.com/photo-1599423423926-17b5db30303a?q=80&w=800',
-        caption: 'Check-in khúc cua tay áo, đường êm ru!',
-      },
-    ];
-    const picked = sampleImages[Math.floor(Math.random() * sampleImages.length)];
-    const msg: Message = {
-      id: Date.now().toString(),
-      sender: 'me',
-      text: picked.caption,
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      type: 'image',
-      imageUrl: picked.url,
+    setLoadError(null);
+
+    try {
+      const [conv, msgPage] = await Promise.all([
+        chatService.getConversation(chatId),
+        chatService.getMessages(chatId, { limit: 40 }),
+      ]);
+      setConversation(conv);
+      if (silent) {
+        // Merge theo id để không xoá các trang lịch sử cũ người dùng đã tải
+        setMessages((prev) => {
+          if (prev.length === 0) return msgPage.messages;
+          const byId = new Map<string, ChatMessage>();
+          prev.forEach((m) => byId.set(m.id, m));
+          msgPage.messages.forEach((m) => byId.set(m.id, m));
+          return Array.from(byId.values()).sort((a, b) => a.seq - b.seq);
+        });
+      } else {
+        setMessages(msgPage.messages);
+        setHasMoreHistory(msgPage.hasMore);
+        setNextBeforeSeq(msgPage.nextBeforeSeq);
+        if (!didInitialScrollRef.current && msgPage.messages.length > 0) {
+          didInitialScrollRef.current = true;
+          setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 120);
+        }
+      }
+
+      const tid = conv?.tripId || initialTripId;
+      if (tid) {
+        tripService
+          .getTripMembers(tid)
+          .then((list) => {
+            const map: Record<string, TripMember> = {};
+            list.forEach((m) => {
+              if (m.userId) map[m.userId] = m;
+            });
+            setMembersByUserId(map);
+          })
+          .catch(() => { });
+      }
+
+      const maxSeq =
+        msgPage.messages.length > 0
+          ? msgPage.messages[msgPage.messages.length - 1].seq
+          : conv?.lastMessageSeq ?? 0;
+      if (conv && maxSeq > (conv.lastReadSeq || 0)) {
+        void chatService.markRead(chatId, maxSeq).catch(() => { });
+      }
+    } catch (err: unknown) {
+      if (!silent) {
+        setLoadError(getApiErrorMessage(err, 'Không thể tải nội dung cuộc trò chuyện.'));
+      }
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [chatId, initialTripId]);
+
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void loadConversationData(false);
+
+      tokenStorage.getAccessToken().then((token) => {
+        if (!active || !token) return;
+        try {
+          const ws = new WebSocket(buildChatWsUrl(`/realtime/conversations/${chatId}`, token));
+          wsRef.current = ws;
+          ws.onmessage = (evt) => {
+            try {
+              const frame = JSON.parse(evt.data);
+              const t = frame?.type;
+              if (t === 'chat.typing' && frame?.payload?.userId && !isSameId(frame.payload.userId, currentUserId)) {
+                const uid = String(frame.payload.userId);
+                const isTyping = !!frame.payload.typing;
+                if (typingTimersRef.current[uid]) {
+                  clearTimeout(typingTimersRef.current[uid]);
+                  delete typingTimersRef.current[uid];
+                }
+                setTypingUsers((prev) => ({ ...prev, [uid]: isTyping }));
+                if (isTyping) {
+                  const rawExp = frame?.payload?.expiresAt
+                    ? new Date(frame.payload.expiresAt).getTime() - Date.now()
+                    : 5000;
+                  const delayMs = Math.max(1500, Math.min(10000, Number.isFinite(rawExp) ? rawExp : 5000));
+                  typingTimersRef.current[uid] = setTimeout(() => {
+                    setTypingUsers((prev) => ({ ...prev, [uid]: false }));
+                    delete typingTimersRef.current[uid];
+                  }, delayMs);
+                }
+              } else if (
+                t === 'chat.messageCreated' ||
+                t === 'chat.messageUpdated' ||
+                t === 'chat.messageDeleted' ||
+                t === 'chat.conversationInfoUpdated' ||
+                t === 'poll.updated' ||
+                t === 'poll.closed' ||
+                t === 'poll.cancelled'
+              ) {
+                void loadConversationData(true);
+              }
+            } catch {
+              // ignore malformed frame
+            }
+          };
+        } catch {
+          // ignore ws error
+        }
+      });
+
+      return () => {
+        active = false;
+        Object.values(typingTimersRef.current).forEach((timer) => clearTimeout(timer));
+        typingTimersRef.current = {};
+        if (wsRef.current) {
+          wsRef.current.close();
+          wsRef.current = null;
+        }
+      };
+    }, [chatId, currentUserId, loadConversationData])
+  );
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const sub = Keyboard.addListener(showEvent, () => {
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    });
+    return () => {
+      sub.remove();
     };
-    setMessages((prev) => [...prev, msg]);
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+  }, []);
+
+  const loadOlderMessages = async () => {
+    if (!hasMoreHistory || !nextBeforeSeq || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const older = await chatService.getMessages(chatId, {
+        beforeSeq: nextBeforeSeq,
+        limit: 30,
+      });
+      setMessages((prev) => [...older.messages, ...prev]);
+      setHasMoreHistory(older.hasMore);
+      setNextBeforeSeq(older.nextBeforeSeq);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tải thêm tin nhắn', err, 'Vui lòng thử lại.');
+    } finally {
+      setLoadingOlder(false);
+    }
   };
 
-  const renderMessage = (msg: Message) => {
-    const isMe = msg.sender === 'me';
-    const isLocation = msg.type === 'location';
-    const isImage = msg.type === 'image';
+  const handleTypingChange = (text: string) => {
+    setInputText(text);
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (text.trim().length > 0 && now - lastTypingEmitRef.current > 950) {
+      lastTypingEmitRef.current = now;
+      ws.send(JSON.stringify({ type: 'chat.typing', payload: { typing: true } }));
+    } else if (text.trim().length === 0) {
+      ws.send(JSON.stringify({ type: 'chat.typing', payload: { typing: false } }));
+    }
+  };
+
+  const handleSendText = async () => {
+    const trimmed = inputText.trim();
+    if (sending) return;
+    if (editingMsg && !trimmed) {
+      Alert.alert('Nội dung trống', 'Vui lòng nhập nội dung tin nhắn cần chỉnh sửa.');
+      return;
+    }
+    if (!editingMsg && !trimmed && pendingMedia.length === 0) return;
+
+    setSending(true);
+    try {
+      if (editingMsg) {
+        const updated = await chatService.editMessage(chatId, editingMsg.id, {
+          text: trimmed,
+          expectedRevision: editingMsg.revision,
+        });
+        setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        setEditingMsg(null);
+        setInputText('');
+      } else {
+        const signature = JSON.stringify({
+          text: trimmed,
+          replyTo: replyingTo?.id || '',
+          mediaKeys: pendingMedia.map((m) => m.key),
+        });
+        if (draftOpRef.current.signature !== signature) {
+          draftOpRef.current = {
+            signature,
+            clientMessageId: generateUuidV4(),
+          };
+        }
+
+        const uploadedIds: string[] = [];
+        let totalBytes = 0;
+
+        for (let i = 0; i < pendingMedia.length; i += 1) {
+          const item = pendingMedia[i];
+          if (item.uploadedAssetId) {
+            uploadedIds.push(item.uploadedAssetId);
+            totalBytes += item.uploadedSizeBytes || item.sizeBytes || 0;
+            continue;
+          }
+          setSendingStatus(
+            pendingMedia.length > 1
+              ? `Đang tải và kiểm duyệt tệp phương tiện (${i + 1}/${pendingMedia.length})...`
+              : 'Đang tải và kiểm duyệt ảnh/video...'
+          );
+          const uploaded = await assetService.uploadAsset(
+            {
+              uri: item.uri,
+              name: item.name,
+              contentType: item.contentType,
+              sizeBytes: item.sizeBytes,
+            },
+            'MESSAGE',
+            { conversationId: chatId }
+          );
+          totalBytes += uploaded.sizeBytes || 0;
+          if (totalBytes > MAX_CHAT_TOTAL_BYTES) {
+            throw new Error('Tổng dung lượng ảnh và video trong một tin nhắn vượt quá 100 MB.');
+          }
+          uploadedIds.push(uploaded.assetId);
+          setPendingMedia((prev) =>
+            prev.map((m) =>
+              m.key === item.key
+                ? {
+                  ...m,
+                  uploadedAssetId: uploaded.assetId,
+                  uploadedSizeBytes: uploaded.sizeBytes,
+                }
+                : m
+            )
+          );
+        }
+
+        setSendingStatus(null);
+        const created = await chatService.sendMessage(chatId, {
+          clientMessageId: draftOpRef.current.clientMessageId,
+          text: trimmed,
+          assetIds: uploadedIds.length > 0 ? uploadedIds : undefined,
+          replyToMessageId: replyingTo?.id,
+        });
+        draftOpRef.current = { signature: '', clientMessageId: generateUuidV4() };
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === created.id);
+          return exists ? prev : [...prev, created];
+        });
+        setPendingMedia([]);
+        setReplyingTo(null);
+        setInputText('');
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+      }
+
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'chat.typing', payload: { typing: false } }));
+      }
+    } catch (err: unknown) {
+      showErrorAlert('Không thể gửi tin nhắn', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setSendingStatus(null);
+      setSending(false);
+    }
+  };
+
+  const handleDeleteMessage = (msg: ChatMessage) => {
+    setActionMsg(null);
+    Alert.alert('Thu hồi tin nhắn', 'Bạn có chắc chắn muốn thu hồi tin nhắn này không?', [
+      { text: 'Huỷ', style: 'cancel' },
+      {
+        text: 'Thu hồi',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await chatService.deleteMessage(chatId, msg.id);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === msg.id ? { ...m, text: undefined, assets: [], deletedAt: new Date().toISOString() } : m
+              )
+            );
+          } catch (err: unknown) {
+            showErrorAlert('Không thể thu hồi', err, 'Vui lòng thử lại.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleVoteOption = async (poll: PollItem, optionId: string) => {
+    if (!poll.canVote || poll.status !== 'open' || busyPollId) return;
+    setBusyPollId(poll.id);
+    try {
+      const updated =
+        poll.viewerOptionId === optionId
+          ? await chatService.unvotePoll(poll.id)
+          : await chatService.votePoll(poll.id, optionId);
+      setMessages((prev) =>
+        prev.map((m) => (m.poll?.id === updated.id ? { ...m, poll: updated } : m))
+      );
+    } catch (err: unknown) {
+      showErrorAlert('Không thể bình chọn', err, 'Vui lòng thử lại.');
+    } finally {
+      setBusyPollId(null);
+    }
+  };
+
+  const handleCloseOrCancelPoll = (poll: PollItem, mode: 'close' | 'cancel') => {
+    Alert.alert(
+      mode === 'close' ? 'Đóng bình chọn' : 'Huỷ bình chọn',
+      mode === 'close'
+        ? 'Chốt kết quả bình chọn ngay bây giờ? Thành viên sẽ không thể bỏ phiếu thêm.'
+        : 'Bạn có chắc chắn muốn huỷ cuộc bình chọn này?',
+      [
+        { text: 'Không', style: 'cancel' },
+        {
+          text: 'Xác nhận',
+          style: mode === 'cancel' ? 'destructive' : 'default',
+          onPress: async () => {
+            setBusyPollId(poll.id);
+            try {
+              const updated =
+                mode === 'close'
+                  ? await chatService.closePoll(poll.id)
+                  : await chatService.cancelPoll(poll.id);
+              setMessages((prev) =>
+                prev.map((m) => (m.poll?.id === updated.id ? { ...m, poll: updated } : m))
+              );
+            } catch (err: unknown) {
+              showErrorAlert('Lỗi cập nhật bình chọn', err, 'Vui lòng thử lại.');
+            } finally {
+              setBusyPollId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleCreatePoll = async () => {
+    const q = pollQuestion.trim();
+    const cleanedOptions = Array.from(new Set(pollOptions.map((o) => o.trim()).filter(Boolean)));
+    if (!q) {
+      Alert.alert('Thiếu câu hỏi', 'Vui lòng nhập câu hỏi bình chọn.');
+      return;
+    }
+    if (cleanedOptions.length < 2) {
+      Alert.alert('Thiếu lựa chọn', 'Vui lòng nhập ít nhất 2 lựa chọn khác nhau.');
+      return;
+    }
+
+    setCreatingPoll(true);
+    try {
+      const endsAt = new Date(Date.now() + pollDurationHours * 3600 * 1000).toISOString();
+      await chatService.createPoll(chatId, {
+        clientMessageId: generateUuidV4(),
+        question: q,
+        endsAt,
+        options: cleanedOptions.map((label) => ({ kind: 'text', label })),
+      });
+      setPollModalVisible(false);
+      setPollQuestion('');
+      setPollOptions(['', '']);
+      await loadConversationData(true);
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tạo bình chọn', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setCreatingPoll(false);
+    }
+  };
+
+  const handlePickPhotoOrVideo = async () => {
+    if (sending) return;
+    if (editingMsg) {
+      Alert.alert(
+        'Đang sửa chú thích',
+        'Khi chỉnh sửa tin nhắn đã gửi chỉ thay đổi được nội dung chữ. Vui lòng hoàn tất hoặc huỷ sửa trước khi đính kèm ảnh/video mới.'
+      );
+      return;
+    }
+    const remaining = MAX_CHAT_MEDIA_FILES - pendingMedia.length;
+    if (remaining <= 0) {
+      Alert.alert('Giới hạn phương tiện', `Mỗi tin nhắn chỉ được gửi tối đa ${MAX_CHAT_MEDIA_FILES} ảnh hoặc video.`);
+      return;
+    }
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsMultipleSelection: true,
+        selectionLimit: remaining,
+        quality: 0.72,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+
+      const selectedSlice = picked.assets.slice(0, remaining);
+      const accepted: DraftChatMedia[] = [];
+      let knownTotalBytes = pendingMedia.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+
+      for (let i = 0; i < selectedSlice.length; i += 1) {
+        const asset = selectedSlice[i];
+        const fileName =
+          asset.fileName || `chat_${Date.now()}_${i}.${asset.type === 'video' ? 'mp4' : 'jpg'}`;
+        const contentType =
+          asset.mimeType ||
+          inferMimeTypeFromFileName(fileName, asset.type === 'video' ? 'video/mp4' : 'image/jpeg');
+        const normalizedMime = contentType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : contentType.toLowerCase();
+
+        if (asset.fileSize && asset.fileSize > 0) {
+          validateAssetAgainstBackendPolicy(normalizedMime, asset.fileSize, 'MESSAGE');
+          knownTotalBytes += asset.fileSize;
+          if (knownTotalBytes > MAX_CHAT_TOTAL_BYTES) {
+            Alert.alert('Vượt dung lượng', 'Tổng dung lượng ảnh và video tối đa 100 MB mỗi tin nhắn.');
+            break;
+          }
+        }
+
+        accepted.push({
+          key: `${Date.now()}_${i}_${fileName}`,
+          uri: asset.uri,
+          name: fileName,
+          contentType: normalizedMime,
+          sizeBytes: asset.fileSize,
+        });
+      }
+
+      if (accepted.length > 0) {
+        setPendingMedia((prev) => [...prev, ...accepted].slice(0, MAX_CHAT_MEDIA_FILES));
+      }
+    } catch (err: unknown) {
+      showErrorAlert(
+        'Không thể chọn ảnh hoặc video',
+        err,
+        'Vui lòng kiểm tra định dạng (PNG/JPG/WebP, MP4/WebM) và quyền thư viện.'
+      );
+    }
+  };
+
+  const openConversationDetails = () => {
+    navigation.navigate('ConversationDetails', {
+      conversationId: chatId,
+      tripId: resolvedTripId,
+      conversationName: displayTitle,
+      myRole: conversation?.myRole,
+    });
+  };
+
+  const activeTypingNames = useMemo(() => {
+    return Object.entries(typingUsers)
+      .filter(([, isTyping]) => isTyping)
+      .map(([uid]) => membersByUserId[uid]?.name || 'Thành viên');
+  }, [typingUsers, membersByUserId]);
+
+  const messagesById = useMemo(() => {
+    const map: Record<string, ChatMessage> = {};
+    messages.forEach((m) => {
+      map[m.id] = m;
+    });
+    return map;
+  }, [messages]);
+
+  const renderPollBubble = (poll: PollItem) => {
+    const isOpen = poll.status === 'open' && !poll.isExpired;
+    return (
+      <View style={styles.pollCard}>
+        <View style={styles.pollHeaderRow}>
+          <Ionicons name="stats-chart" size={15} color={colors.primary} style={{ marginRight: 6 }} />
+          <Text style={styles.pollStatusBadge}>
+            {poll.status === 'cancelled' ? 'Đã huỷ' : isOpen ? 'Đang mở' : 'Đã đóng'}
+          </Text>
+        </View>
+        <Text style={styles.pollQuestion}>{poll.question}</Text>
+
+        {poll.options.map((opt) => {
+          const total = Math.max(1, poll.totalVotes || 0);
+          const pct = poll.totalVotes > 0 ? Math.round((opt.voteCount / total) * 100) : 0;
+          const isPicked = poll.viewerOptionId === opt.id;
+          return (
+            <TouchableOpacity
+              key={opt.id}
+              style={[styles.pollOptionBtn, isPicked && styles.pollOptionBtnPicked]}
+              disabled={!isOpen || !poll.canVote || busyPollId === poll.id}
+              onPress={() => handleVoteOption(poll, opt.id)}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.pollProgressFill, { width: `${pct}%` }]} />
+              <Text style={[styles.pollOptionLabel, isPicked && { fontWeight: '700' }]} numberOfLines={2}>
+                {opt.label}
+              </Text>
+              <Text style={styles.pollOptionCount}>{opt.voteCount}</Text>
+            </TouchableOpacity>
+          );
+        })}
+
+        <View style={styles.pollFooterRow}>
+          <Text style={styles.pollTotalText}>{poll.totalVotes} lượt bình chọn</Text>
+          {isOpen && poll.canManage && (
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'close')}>
+                <Text style={styles.pollManageLink}>Chốt</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'cancel')}>
+                <Text style={[styles.pollManageLink, { color: colors.danger }]}>Huỷ</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const renderMessageMedia = (
+    assets: ChatMessageAsset[],
+    senderName: string,
+    createdTime: string,
+    isMe: boolean,
+    onLongPressMsg: () => void
+  ) => {
+    if (!assets || assets.length === 0) return null;
+    const isSingle = assets.length === 1;
+    const subtitle = `${senderName} - ${formatMsgTime(createdTime)}`;
+
+    return (
+      <View style={[styles.msgMediaGrid, !isSingle && styles.msgMediaGridMulti]}>
+        {assets.map((asset) => {
+          const isVideo = asset.contentType?.startsWith('video/');
+          const isAudio = asset.contentType?.startsWith('audio/');
+          if (isAudio) {
+            return (
+              <TouchableOpacity
+                key={asset.assetId}
+                style={[styles.msgAudioPill, isMe && styles.msgAudioPillMe]}
+                activeOpacity={0.85}
+                onLongPress={onLongPressMsg}
+                onPress={() =>
+                  setPreviewAsset({
+                    url: asset.url,
+                    assetName: asset.assetName,
+                    contentType: asset.contentType,
+                    subtitle,
+                  })
+                }
+              >
+                <Ionicons
+                  name="play-circle"
+                  size={24}
+                  color={isMe ? '#FFFFFF' : colors.primary}
+                  style={{ marginRight: 8 }}
+                />
+                <Text style={[styles.msgAudioLabel, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
+                  {asset.assetName || 'Đoạn âm thanh'}
+                </Text>
+              </TouchableOpacity>
+            );
+          }
+
+          return (
+            <TouchableOpacity
+              key={asset.assetId}
+              style={[
+                styles.msgMediaTile,
+                isSingle ? styles.msgMediaTileSingle : styles.msgMediaTileHalf,
+              ]}
+              activeOpacity={0.88}
+              onLongPress={onLongPressMsg}
+              onPress={() =>
+                setPreviewAsset({
+                  url: asset.url,
+                  assetId: asset.assetId,
+                  assetName: asset.assetName,
+                  contentType: asset.contentType,
+                  subtitle,
+                })
+              }
+            >
+              {isVideo ? (
+                <View style={styles.msgVideoTile}>
+                  <Ionicons name="play-circle" size={34} color="#FFFFFF" />
+                  <Text style={styles.msgVideoLabel} numberOfLines={1}>
+                    {asset.assetName || 'Video'}
+                  </Text>
+                </View>
+              ) : (
+                <ResilientImage
+                  uri={asset.url}
+                  assetId={asset.assetId}
+                  style={styles.msgMediaImage}
+                  resizeMode="cover"
+                  showRetry
+                  compact
+                />
+              )}
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const renderMessage = (msg: ChatMessage) => {
+    const isMe = Boolean(msg.senderId && isSameId(msg.senderId, currentUserId));
+    const isDeleted = !!msg.deletedAt;
+    const senderInfo = msg.senderId ? membersByUserId[msg.senderId] : undefined;
+    const senderName = senderInfo?.nickname || senderInfo?.name || 'Thành viên';
+    const senderInitial = (senderName.charAt(0) || 'R').toUpperCase();
+    const repliedMsg = msg.replyToMessageId ? messagesById[msg.replyToMessageId] : undefined;
+    const hasMedia = !isDeleted && Array.isArray(msg.assets) && msg.assets.length > 0;
+    const hasText = !isDeleted && Boolean(msg.text?.trim());
+    const openActionSheet = () => {
+      if (!isDeleted && (msg.kind === 'text' || msg.kind === 'media')) {
+        setActionMsg(msg);
+      }
+    };
+
+    if (hasMedia && msg.kind !== 'poll') {
+      return (
+        <View
+          key={msg.id}
+          style={[styles.msgRow, isMe ? styles.msgRowMe : styles.msgRowThem]}
+        >
+          {!isMe && (
+            senderInfo?.avatar ? (
+              <Image source={{ uri: senderInfo.avatar }} style={styles.msgAvatar} />
+            ) : (
+              <View style={[styles.msgAvatar, styles.msgAvatarFallback]}>
+                <Text style={styles.msgAvatarFallbackText}>{senderInitial}</Text>
+              </View>
+            )
+          )}
+
+          <View style={[styles.msgContentCol, isMe ? styles.msgContentColMe : styles.msgContentColThem]}>
+            {!isMe && (
+              <Text style={styles.senderNameOutside} numberOfLines={1}>
+                {senderName}
+              </Text>
+            )}
+
+            {repliedMsg ? (
+              <View style={styles.replyPreviewBoxOutside}>
+                <Text style={styles.replyPreviewText} numberOfLines={2}>
+                  {repliedMsg.deletedAt
+                    ? 'Tin nhắn đã thu hồi'
+                    : repliedMsg.text ||
+                    (repliedMsg.poll
+                      ? repliedMsg.poll.question
+                      : repliedMsg.kind === 'media'
+                        ? 'Ảnh / Video'
+                        : 'Tin nhắn')}
+                </Text>
+              </View>
+            ) : null}
+
+            {msg.assets
+              ? renderMessageMedia(msg.assets, senderName, msg.createdTime, isMe, openActionSheet)
+              : null}
+
+            {hasText ? (
+              <TouchableOpacity
+                activeOpacity={0.88}
+                onLongPress={openActionSheet}
+                style={[styles.bubble, isMe ? styles.bubbleMe : styles.bubbleThem, styles.detachedTextBubble]}
+              >
+                <Text style={[styles.msgText, isMe && styles.msgTextMe]}>
+                  {msg.text}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <Text style={[styles.msgTimeOutside, isMe && styles.msgTimeOutsideMe]}>
+              {formatMsgTime(msg.createdTime)}
+              {msg.editedAt ? ' (Đã sửa)' : ''}
+            </Text>
+          </View>
+        </View>
+      );
+    }
 
     return (
       <View
@@ -215,308 +811,1129 @@ const ConversationScreen = () => {
         style={[styles.msgRow, isMe ? styles.msgRowMe : styles.msgRowThem]}
       >
         {!isMe && (
-          <Image source={{ uri: themAvatar }} style={styles.msgAvatar} />
+          senderInfo?.avatar ? (
+            <Image source={{ uri: senderInfo.avatar }} style={styles.msgAvatar} />
+          ) : (
+            <View style={[styles.msgAvatar, styles.msgAvatarFallback]}>
+              <Text style={styles.msgAvatarFallbackText}>{senderInitial}</Text>
+            </View>
+          )
         )}
-        <View style={[styles.bubble, isMe ? styles.bubbleMe : styles.bubbleThem, isLocation && styles.bubbleLocation]}>
-          {!isMe && msg.senderName && (
-            <Text style={styles.senderNameLabel}>{msg.senderName}</Text>
+
+        <TouchableOpacity
+          activeOpacity={0.88}
+          onLongPress={openActionSheet}
+          style={[styles.bubble, isMe ? styles.bubbleMe : styles.bubbleThem]}
+        >
+          {!isMe && (
+            <Text style={styles.senderName} numberOfLines={1}>
+              {senderName}
+            </Text>
           )}
 
-          {isLocation ? (
-            <View style={styles.locationBubble}>
-              <Ionicons name="location" size={16} color={colors.primary} />
-              <Text style={styles.locationBubbleText}>{msg.text}</Text>
+          {repliedMsg ? (
+            <View style={[styles.replyPreviewBox, isMe && styles.replyPreviewBoxMe]}>
+              <Text style={[styles.replyPreviewText, isMe && { color: 'rgba(255,255,255,0.88)' }]} numberOfLines={2}>
+                {repliedMsg.deletedAt
+                  ? 'Tin nhắn đã thu hồi'
+                  : repliedMsg.text ||
+                  (repliedMsg.poll
+                    ? repliedMsg.poll.question
+                    : repliedMsg.kind === 'media'
+                      ? 'Ảnh / Video'
+                      : 'Tin nhắn')}
+              </Text>
             </View>
-          ) : isImage && msg.imageUrl ? (
-            <View style={styles.imageMessageWrap}>
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={() => setPreviewImage(msg.imageUrl || null)}
-              >
-                <Image
-                  source={{ uri: msg.imageUrl }}
-                  style={styles.chatImage}
-                  resizeMode="cover"
-                />
-              </TouchableOpacity>
-              {msg.text ? (
-                <Text style={[styles.bubbleText, isMe && styles.bubbleTextMe, { marginTop: 6 }]}>
-                  {msg.text}
-                </Text>
-              ) : null}
-            </View>
-          ) : (
-            <Text style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{msg.text}</Text>
-          )}
-          <Text style={[styles.msgTime, isMe && styles.msgTimeMe]}>{msg.time}</Text>
-        </View>
+          ) : null}
+
+          {isDeleted ? (
+            <Text style={[styles.deletedText, isMe && { color: 'rgba(255,255,255,0.78)' }]}>
+              Tin nhắn đã bị thu hồi
+            </Text>
+          ) : msg.kind === 'poll' && msg.poll ? (
+            renderPollBubble(msg.poll)
+          ) : hasText ? (
+            <Text style={[styles.msgText, isMe && styles.msgTextMe]}>
+              {msg.text}
+            </Text>
+          ) : null}
+
+          <Text style={[styles.msgTime, isMe && styles.msgTimeMe]}>
+            {formatMsgTime(msg.createdTime)}
+            {msg.editedAt ? ' (Đã sửa)' : ''}
+          </Text>
+        </TouchableOpacity>
       </View>
     );
   };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" />
+
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
+        <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
+          <Ionicons name="arrow-back" size={22} color={colors.heading} />
         </TouchableOpacity>
-        <View style={styles.headerInfo}>
-          <Text style={styles.headerTitle} numberOfLines={1}>{chatName}</Text>
-          <Text style={styles.headerSub}>{headerSubtitle}</Text>
-        </View>
+
         <TouchableOpacity
-          style={styles.headerAction}
-          onPress={() =>
-            Alert.alert('Tuỳ chọn cuộc trò chuyện', `Hội thoại: ${chatName}`, [
-              {
-                text: 'Xoá lịch sử tạm thời',
-                style: 'destructive',
-                onPress: () => setMessages([]),
-              },
-              { text: 'Đóng', style: 'cancel' },
-            ])
-          }
+          style={styles.headerCenterRow}
+          onPress={openConversationDetails}
+          activeOpacity={0.75}
         >
-          <Ionicons name="ellipsis-horizontal" size={22} color={colors.textPrimary} />
+          {conversation?.avt_url ? (
+            <Image source={{ uri: conversation.avt_url }} style={styles.headerAvatar} />
+          ) : (
+            <View style={[styles.headerAvatar, styles.headerAvatarFallback]}>
+              <Text style={styles.headerAvatarText}>
+                {(displayTitle.charAt(0) || 'R').toUpperCase()}
+              </Text>
+            </View>
+          )}
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
+              {displayTitle}
+            </Text>
+            <View style={styles.headerSubRow}>
+              <Text style={styles.headerSub} numberOfLines={1}>
+                {displayMemberCount > 0 ? `${displayMemberCount} thành viên` : 'Nhóm chuyến đi'}
+              </Text>
+              {isMuted && (
+                <Ionicons
+                  name="notifications-off-outline"
+                  size={12}
+                  color={colors.textMuted}
+                  style={{ marginLeft: 5 }}
+                />
+              )}
+            </View>
+          </View>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.headerIconBtn}
+          onPress={openConversationDetails}
+          activeOpacity={0.75}
+        >
+          <Ionicons name="information-circle-outline" size={22} color={colors.heading} />
         </TouchableOpacity>
       </View>
 
-      {/* Messages */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
-        <ScrollView
-          ref={scrollRef}
-          style={styles.messageList}
-          contentContainerStyle={styles.messageListContent}
-          showsVerticalScrollIndicator={false}
-          onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
-        >
-          {/* Date separator */}
-          <View style={styles.dateSeparator}>
-            <View style={styles.dateLine} />
-            <Text style={styles.dateText}>Hôm nay</Text>
-            <View style={styles.dateLine} />
+        {loading ? (
+          <ListLoadingState message="Đang tải tin nhắn..." count={4} />
+        ) : loadError ? (
+          <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20 }}>
+            <EmptyState
+              icon="alert-circle-outline"
+              title="Không thể mở đoạn chat"
+              subtitle={loadError}
+              actionLabel="Thử lại"
+              onAction={() => loadConversationData(false)}
+            />
           </View>
+        ) : (
+          <ScrollView
+            ref={scrollRef}
+            style={styles.messageList}
+            contentContainerStyle={styles.messageListContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {hasMoreHistory && (
+              <TouchableOpacity
+                style={styles.loadOlderBtn}
+                onPress={loadOlderMessages}
+                disabled={loadingOlder}
+              >
+                {loadingOlder ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Text style={styles.loadOlderText}>Tải tin nhắn cũ hơn</Text>
+                )}
+              </TouchableOpacity>
+            )}
 
-          {messages.map(renderMessage)}
-        </ScrollView>
+            {messages.length === 0 ? (
+              <EmptyState
+                icon="chatbubble-ellipses-outline"
+                title="Chưa có tin nhắn nào"
+                subtitle="Hãy gửi lời chào hoặc tạo bình chọn cho hành trình cùng mọi người."
+              />
+            ) : (
+              messages.map(renderMessage)
+            )}
+          </ScrollView>
+        )}
 
-        {/* Quick actions */}
-        <View style={styles.quickActions}>
-          <TouchableOpacity style={styles.quickBtn} onPress={handleQuickShareLocation}>
-            <Ionicons name="location-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickBtnText}>Chia sẻ vị trí</Text>
+        {activeTypingNames.length > 0 && (
+          <View style={styles.typingBanner}>
+            <Text style={styles.typingBannerText} numberOfLines={1}>
+              {activeTypingNames.join(', ')} đang soạn tin...
+            </Text>
+          </View>
+        )}
+
+        {(replyingTo || editingMsg) && (
+          <View style={styles.replyBanner}>
+            <View style={{ flex: 1, marginRight: 8 }}>
+              <Text style={styles.replyBannerLabel}>
+                {editingMsg ? 'Đang chỉnh sửa tin nhắn' : 'Đang trả lời tin nhắn'}
+              </Text>
+              <Text style={styles.replyBannerText} numberOfLines={1}>
+                {editingMsg?.text ||
+                  replyingTo?.text ||
+                  replyingTo?.poll?.question ||
+                  (replyingTo?.kind === 'media' ? 'Ảnh / Video' : '')}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                const wasEditing = Boolean(editingMsg);
+                setReplyingTo(null);
+                setEditingMsg(null);
+                if (wasEditing) {
+                  setInputText('');
+                }
+              }}
+            >
+              <Ionicons name="close-circle" size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {sendingStatus ? (
+          <View style={styles.sendingStatusBanner}>
+            <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 8 }} />
+            <Text style={styles.sendingStatusText} numberOfLines={1}>
+              {sendingStatus}
+            </Text>
+          </View>
+        ) : null}
+
+        {pendingMedia.length > 0 && !editingMsg ? (
+          <View style={styles.pendingMediaWrap}>
+            <View style={styles.pendingMediaHeader}>
+              <Text style={styles.pendingMediaCount}>
+                Đã chọn {pendingMedia.length}/{MAX_CHAT_MEDIA_FILES} ảnh hoặc video
+              </Text>
+              {!sending ? (
+                <TouchableOpacity onPress={() => setPendingMedia([])}>
+                  <Text style={styles.pendingMediaClear}>Xoá tất cả</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {pendingMedia.map((m) => (
+                <View key={m.key} style={styles.pendingThumbBox}>
+                  {m.contentType.startsWith('video/') ? (
+                    <View style={styles.pendingVideoThumb}>
+                      <Ionicons name="videocam" size={20} color="#FFFFFF" />
+                    </View>
+                  ) : (
+                    <Image source={{ uri: m.uri }} style={styles.pendingThumbImg} />
+                  )}
+                  {!sending ? (
+                    <TouchableOpacity
+                      style={styles.pendingThumbRemove}
+                      onPress={() => setPendingMedia((prev) => prev.filter((x) => x.key !== m.key))}
+                    >
+                      <Ionicons name="close" size={12} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {/* Quick Actions Bar */}
+        <View style={styles.quickBar}>
+          <TouchableOpacity
+            style={styles.quickBtn}
+            onPress={() => {
+              if (resolvedTripId) {
+                navigation.navigate('LiveTracking', { tripId: resolvedTripId });
+              }
+            }}
+            disabled={!resolvedTripId}
+          >
+            <Ionicons name="navigate-outline" size={14} color={colors.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
+              Bản đồ đoàn
+            </Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.quickBtn} onPress={handleQuickCreatePoll}>
-            <Ionicons name="stats-chart-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickBtnText}>Tạo bình chọn</Text>
+
+          <TouchableOpacity style={styles.quickBtn} onPress={() => setPollModalVisible(true)}>
+            <Ionicons name="stats-chart-outline" size={14} color={colors.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
+              Bình chọn
+            </Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.quickBtn} onPress={handleQuickSendImage}>
-            <Ionicons name="image-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickBtnText}>Gửi ảnh</Text>
+
+          <TouchableOpacity
+            style={styles.quickBtn}
+            onPress={() => {
+              Alert.alert(
+                'Gửi vị trí',
+                'Tính năng chia sẻ vị trí trực tiếp trong trò chuyện đang được phát triển.'
+              );
+            }}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="location-outline" size={15} color={colors.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
+              Vị trí
+            </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Input - Nâng padding lề dưới tránh bị sát cạnh điện thoại */}
+        {/* Input Row */}
         <View style={styles.inputRow}>
+          <TouchableOpacity
+            style={[styles.attachCircleBtn, (sending || !!editingMsg) && { opacity: 0.5 }]}
+            onPress={handlePickPhotoOrVideo}
+            disabled={sending || !!editingMsg}
+          >
+            <Ionicons name="image-outline" size={20} color={colors.primary} />
+          </TouchableOpacity>
+
           <TextInput
             style={styles.textInput}
-            placeholder="Nhắn tin..."
-            placeholderTextColor={colors.textSecondary}
+            placeholder={
+              editingMsg
+                ? 'Nhập chú thích / nội dung mới...'
+                : pendingMedia.length > 0
+                  ? 'Thêm chú thích (tuỳ chọn)...'
+                  : 'Nhắn tin với đoàn...'
+            }
+            placeholderTextColor={colors.textMuted}
             value={inputText}
-            onChangeText={setInputText}
+            onChangeText={handleTypingChange}
             multiline
-            maxLength={500}
+            maxLength={4000}
           />
+
           <TouchableOpacity
-            style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
-            onPress={sendMessage}
-            disabled={!inputText.trim()}
+            style={[
+              styles.sendBtn,
+              ((editingMsg ? !inputText.trim() : !inputText.trim() && pendingMedia.length === 0) || sending) &&
+              styles.sendBtnDisabled,
+            ]}
+            onPress={handleSendText}
+            disabled={(editingMsg ? !inputText.trim() : !inputText.trim() && pendingMedia.length === 0) || sending}
           >
-            <Ionicons name="send" size={20} color="#FFFFFF" />
+            {sending ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Ionicons name="send" size={18} color="#FFFFFF" />
+            )}
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
 
-      {/* Modal xem ảnh phóng to */}
-      <Modal visible={!!previewImage} transparent animationType="fade" onRequestClose={() => setPreviewImage(null)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setPreviewImage(null)}>
-            <Ionicons name="close" size={28} color="#FFFFFF" />
-          </TouchableOpacity>
-          {previewImage && (
-            <Image source={{ uri: previewImage }} style={styles.modalFullImage} resizeMode="contain" />
-          )}
-        </View>
+      {/* Long-press Message Actions */}
+      <Modal
+        visible={!!actionMsg}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionMsg(null)}
+      >
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={() => setActionMsg(null)}
+        >
+          <View style={styles.bottomSheet}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle}>Hành động tin nhắn</Text>
+            {actionMsg ? (
+              <>
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setReplyingTo(actionMsg);
+                    setEditingMsg(null);
+                    setActionMsg(null);
+                  }}
+                >
+                  <Ionicons name="arrow-undo-outline" size={20} color={colors.heading} style={{ marginRight: 12 }} />
+                  <Text style={styles.menuRowText}>Trả lời tin nhắn</Text>
+                </TouchableOpacity>
+
+                {isSameId(actionMsg.senderId, currentUserId) ? (
+                  <TouchableOpacity
+                    style={styles.menuRow}
+                    onPress={() => {
+                      setEditingMsg(actionMsg);
+                      setReplyingTo(null);
+                      setPendingMedia([]);
+                      setInputText(actionMsg.text || '');
+                      setActionMsg(null);
+                    }}
+                  >
+                    <Ionicons name="create-outline" size={20} color={colors.primary} style={{ marginRight: 12 }} />
+                    <Text style={styles.menuRowText}>
+                      {actionMsg.kind === 'media' ? 'Chỉnh sửa chú thích' : 'Chỉnh sửa tin nhắn'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {(isSameId(actionMsg.senderId, currentUserId) ||
+                  isLeaderRole(conversation?.myRole) ||
+                  conversation?.myRole === 'admin') ? (
+                  <TouchableOpacity
+                    style={styles.menuRow}
+                    onPress={() => handleDeleteMessage(actionMsg)}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={colors.danger} style={{ marginRight: 12 }} />
+                    <Text style={[styles.menuRowText, { color: colors.danger }]}>Thu hồi tin nhắn</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        </TouchableOpacity>
       </Modal>
+
+      {/* Create Poll Modal */}
+      <Modal
+        visible={pollModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!creatingPoll) setPollModalVisible(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.modalOverlay, { paddingTop: Platform.OS === 'ios' ? 40 : 28 }]}
+        >
+          <View style={styles.pollModalSheet}>
+            <View style={styles.pollModalHeader}>
+              <Text style={styles.sheetTitle}>Tạo bình chọn mới</Text>
+              <TouchableOpacity
+                onPress={() => !creatingPoll && setPollModalVisible(false)}
+                disabled={creatingPoll}
+              >
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              bounces={false}
+              overScrollMode="never"
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.fieldLabel}>Câu hỏi bình chọn</Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="Ví dụ: Đoàn mình nghỉ ăn trưa ở đâu?"
+                placeholderTextColor={colors.textMuted}
+                value={pollQuestion}
+                onChangeText={setPollQuestion}
+                maxLength={500}
+              />
+
+              <Text style={styles.fieldLabel}>Các lựa chọn</Text>
+              {pollOptions.map((opt, idx) => (
+                <View key={idx} style={styles.pollOptionInputRow}>
+                  <TextInput
+                    style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
+                    placeholder={`Lựa chọn ${idx + 1}`}
+                    placeholderTextColor={colors.textMuted}
+                    value={opt}
+                    onChangeText={(txt) =>
+                      setPollOptions((prev) => prev.map((v, i) => (i === idx ? txt : v)))
+                    }
+                    maxLength={200}
+                  />
+                  {pollOptions.length > 2 && (
+                    <TouchableOpacity
+                      style={{ padding: 6 }}
+                      onPress={() => setPollOptions((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Ionicons name="remove-circle-outline" size={22} color={colors.danger} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ))}
+
+              {pollOptions.length < 10 && (
+                <TouchableOpacity
+                  style={styles.addOptionBtn}
+                  onPress={() => setPollOptions((prev) => [...prev, ''])}
+                >
+                  <Ionicons name="add-circle-outline" size={17} color={colors.primary} style={{ marginRight: 6 }} />
+                  <Text style={styles.addOptionBtnText}>Thêm lựa chọn</Text>
+                </TouchableOpacity>
+              )}
+
+              <Text style={styles.fieldLabel}>Thời hạn đóng bình chọn</Text>
+              <View style={styles.durationRow}>
+                {[
+                  { hours: 1, label: '1 giờ' },
+                  { hours: 6, label: '6 giờ' },
+                  { hours: 24, label: '24 giờ' },
+                ].map((d) => {
+                  const active = pollDurationHours === d.hours;
+                  return (
+                    <TouchableOpacity
+                      key={d.hours}
+                      style={[styles.durationChip, active && styles.durationChipActive]}
+                      onPress={() => setPollDurationHours(d.hours)}
+                    >
+                      <Text style={[styles.durationChipText, active && styles.durationChipTextActive]}>
+                        {d.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <TouchableOpacity
+                style={[styles.submitBtn, creatingPoll && { opacity: 0.65 }]}
+                onPress={handleCreatePoll}
+                disabled={creatingPoll}
+              >
+                {creatingPoll ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.submitBtnText}>Đăng bình chọn</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <MediaLightboxModal
+        asset={previewAsset}
+        onClose={() => setPreviewAsset(null)}
+      />
     </SafeAreaView>
   );
 };
 
-// ─── Styles ────────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
+  safeArea: { flex: 1, backgroundColor: colors.background },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    backgroundColor: '#FFFFFF',
-  },
-  backBtn: { padding: 4, marginRight: 8 },
-  headerInfo: { flex: 1 },
-  headerTitle: { fontSize: 16, fontWeight: 'bold', color: colors.textPrimary },
-  headerSub: { fontSize: 12, color: colors.textSecondary, marginTop: 1 },
-  headerAction: { padding: 4 },
-
-  messageList: { flex: 1 },
-  messageListContent: { paddingHorizontal: 16, paddingVertical: 12 },
-
-  dateSeparator: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 16,
-    gap: 8,
-  },
-  dateLine: { flex: 1, height: 1, backgroundColor: colors.border },
-  dateText: { fontSize: 12, color: colors.textSecondary, fontWeight: '500' },
-
-  msgRow: { flexDirection: 'row', marginBottom: 10, alignItems: 'flex-end', maxWidth: '85%' },
-  msgRowMe: { alignSelf: 'flex-end', flexDirection: 'row-reverse' },
-  msgRowThem: { alignSelf: 'flex-start' },
-  msgAvatar: { width: 30, height: 30, borderRadius: 15, marginRight: 8 },
-
-  bubble: {
-    maxWidth: '100%',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 18,
+    backgroundColor: colors.card,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  backBtn: { padding: 6, marginRight: 6 },
+  headerCenterRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  headerAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    marginRight: 10,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  headerAvatarFallback: {
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  headerCenter: {
+    flex: 1,
+  },
+  headerTitle: { fontSize: 16, fontWeight: '800', color: colors.heading },
+  headerSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 1,
+  },
+  headerSub: { fontSize: 12, color: colors.textSecondary },
+  headerIconBtn: {
+    padding: 6,
+    marginLeft: 2,
+  },
+  messageList: { flex: 1 },
+  messageListContent: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    paddingBottom: 16,
+  },
+  loadOlderBtn: {
+    alignSelf: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    marginBottom: 14,
+  },
+  loadOlderText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  msgRow: {
+    flexDirection: 'row',
+    marginBottom: 10,
+    maxWidth: '88%',
+  },
+  msgRowMe: { alignSelf: 'flex-end', justifyContent: 'flex-end' },
+  msgRowThem: { alignSelf: 'flex-start' },
+  msgAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    marginRight: 8,
+    alignSelf: 'flex-end',
+    backgroundColor: colors.surface,
+  },
+  msgAvatarFallback: {
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  msgAvatarFallbackText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  bubble: {
+    borderRadius: 16,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    flexShrink: 1,
+    maxWidth: '100%',
+    overflow: 'hidden',
   },
   bubbleMe: {
     backgroundColor: colors.primary,
     borderBottomRightRadius: 4,
   },
   bubbleThem: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
     borderBottomLeftRadius: 4,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
-  bubbleLocation: {
-    backgroundColor: '#FFF8F0',
-    borderColor: colors.primary,
-    borderWidth: 1,
+  senderName: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.primary,
+    marginBottom: 3,
   },
-  senderNameLabel: {
-    fontSize: 11,
+  replyPreviewBox: {
+    backgroundColor: colors.surface,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.primary,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    marginBottom: 6,
+  },
+  replyPreviewBoxMe: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderLeftColor: '#FFFFFF',
+  },
+  replyPreviewText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  msgText: { fontSize: 14.5, color: colors.textPrimary, lineHeight: 20 },
+  msgTextMe: { color: '#FFFFFF' },
+  msgContentCol: {
+    flexShrink: 1,
+    maxWidth: '100%',
+  },
+  msgContentColMe: {
+    alignItems: 'flex-end',
+  },
+  msgContentColThem: {
+    alignItems: 'flex-start',
+  },
+  senderNameOutside: {
+    fontSize: 11.5,
     fontWeight: '700',
     color: colors.primary,
     marginBottom: 4,
+    marginLeft: 2,
   },
-  imageMessageWrap: {
-    borderRadius: 14,
+  replyPreviewBoxOutside: {
+    backgroundColor: colors.card,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.primary,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    marginBottom: 5,
     overflow: 'hidden',
   },
-  chatImage: {
-    width: 220,
-    height: 150,
-    borderRadius: 12,
+  detachedTextBubble: {
+    marginTop: 5,
   },
-  locationBubble: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  locationBubbleText: { fontSize: 13, fontWeight: '600', color: colors.primary },
-  bubbleText: { fontSize: 14, color: colors.textPrimary, lineHeight: 20 },
-  bubbleTextMe: { color: '#FFFFFF' },
-  msgTime: { fontSize: 10, color: colors.textSecondary, marginTop: 4, textAlign: 'right' },
-  msgTimeMe: { color: 'rgba(255,255,255,0.7)' },
-
-  quickActions: {
+  msgTimeOutside: {
+    fontSize: 10.5,
+    color: colors.textMuted,
+    marginTop: 4,
+    alignSelf: 'flex-start',
+  },
+  msgTimeOutsideMe: {
+    alignSelf: 'flex-end',
+  },
+  msgMediaGrid: {
+    marginTop: 0,
+  },
+  msgMediaGridMulti: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    maxWidth: 224,
+  },
+  msgMediaTile: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: '#2A1D15',
+  },
+  msgMediaTileSingle: {
+    width: 216,
+    height: 168,
+  },
+  msgMediaTileHalf: {
+    width: 106,
+    height: 102,
+  },
+  msgMediaImage: {
+    width: '100%',
+    height: '100%',
+  },
+  msgVideoTile: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 8,
+    backgroundColor: '#2A1D15',
+  },
+  msgVideoLabel: {
+    marginTop: 4,
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  msgAudioPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: 210,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  msgAudioPillMe: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  msgAudioLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  sendingStatusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    backgroundColor: colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+  },
+  sendingStatusText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.primaryDark,
+  },
+  pendingMediaWrap: {
+    backgroundColor: colors.card,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 6,
+  },
+  pendingMediaHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  pendingMediaCount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  pendingMediaClear: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+  pendingThumbBox: {
+    width: 56,
+    height: 56,
+    borderRadius: 10,
+    marginRight: 8,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: colors.surface,
+  },
+  pendingThumbImg: {
+    width: '100%',
+    height: '100%',
+  },
+  pendingVideoThumb: {
+    flex: 1,
+    backgroundColor: '#2A1D15',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingThumbRemove: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deletedText: {
+    fontSize: 13.5,
+    fontStyle: 'italic',
+    color: colors.textMuted,
+  },
+  msgTime: {
+    fontSize: 10.5,
+    color: colors.textMuted,
+    marginTop: 4,
+    alignSelf: 'flex-end',
+  },
+  msgTimeMe: { color: 'rgba(255,255,255,0.78)' },
+  pollCard: {
+    minWidth: 215,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  pollHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 5,
+  },
+  pollStatusBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  pollQuestion: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 8,
+  },
+  pollOptionBtn: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.card,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 6,
+    overflow: 'hidden',
+  },
+  pollOptionBtnPicked: {
+    borderColor: colors.primary,
+  },
+  pollProgressFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(205, 133, 84, 0.16)',
+  },
+  pollOptionLabel: {
+    fontSize: 13,
+    color: colors.textPrimary,
+    flex: 1,
+    marginRight: 8,
+  },
+  pollOptionCount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  pollFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  pollTotalText: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+  },
+  pollManageLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  typingBanner: {
     paddingHorizontal: 16,
+    paddingVertical: 4,
+    backgroundColor: colors.background,
+  },
+  typingBannerText: {
+    fontSize: 12,
+    fontStyle: 'italic',
+    color: colors.textSecondary,
+  },
+  replyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+  },
+  replyBannerLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  replyBannerText: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+  },
+  quickBar: {
+    flexDirection: 'row',
+    paddingHorizontal: 14,
     paddingVertical: 8,
     gap: 8,
+    backgroundColor: colors.card,
     borderTopWidth: 1,
-    borderTopColor: colors.border,
-    backgroundColor: '#FFFFFF',
+    borderTopColor: colors.borderLight,
   },
   quickBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    backgroundColor: colors.background,
+    backgroundColor: colors.surface,
     paddingVertical: 7,
-    borderRadius: 10,
+    paddingHorizontal: 6,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderLight,
+    overflow: 'hidden',
   },
-  quickBtnText: { fontSize: 11, fontWeight: '600', color: colors.primary },
-
-  // Nâng lề dưới (paddingBottom) lên để không bị sát lề dưới màn hình điện thoại
+  quickBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.heading,
+  },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: Platform.OS === 'ios' ? 32 : 22,
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 10,
+    backgroundColor: colors.card,
+    gap: 8,
+  },
+  attachCircleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   textInput: {
     flex: 1,
-    backgroundColor: colors.background,
-    borderRadius: 22,
-    paddingHorizontal: 16,
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    fontSize: 14.5,
+    color: colors.textPrimary,
+    maxHeight: 100,
+  },
+  sendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtnDisabled: { opacity: 0.45 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  bottomSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 32 : 20,
+    overflow: 'hidden',
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 10,
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  menuRowText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  pollModalSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+    maxHeight: '88%',
+    overflow: 'hidden',
+  },
+  pollModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.heading,
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  modalInput: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
     color: colors.textPrimary,
-    maxHeight: 100,
-    borderWidth: 1,
-    borderColor: colors.border,
+    marginBottom: 8,
   },
-  sendBtn: {
-    width: 42,
-    height: 42,
-    backgroundColor: colors.primary,
-    borderRadius: 21,
-    justifyContent: 'center',
+  pollOptionInputRow: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
   },
-  sendBtnDisabled: { opacity: 0.4 },
-
-  modalBackdrop: {
+  addOptionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    paddingVertical: 6,
+    marginBottom: 6,
+  },
+  addOptionBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  durationRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  durationChip: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.92)',
-    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
     alignItems: 'center',
   },
-  modalCloseBtn: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 50 : 25,
-    right: 20,
-    zIndex: 10,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-    justifyContent: 'center',
-    alignItems: 'center',
+  durationChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
   },
-  modalFullImage: {
-    width: '94%',
-    height: '80%',
+  durationChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  durationChipTextActive: {
+    color: '#FFFFFF',
+  },
+  submitBtn: {
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  submitBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
   },
 });
 

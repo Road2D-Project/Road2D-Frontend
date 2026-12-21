@@ -32,22 +32,25 @@ export const BottomSheet = ({
   const context = useSharedValue({ y: 0 });
   const backdropOpacity = useSharedValue(0);
 
-  const scrollTo = useCallback((destination: number) => {
+  const scrollTo = useCallback((destination: number, notifyClose = false) => {
     'worklet';
     translateY.value = withSpring(destination, { damping: 50, stiffness: 400 });
     if (destination === MIN_TRANSLATE_Y) {
-      backdropOpacity.value = withTiming(0, { duration: 300 });
-      runOnJS(onClose)();
+      backdropOpacity.value = withTiming(0, { duration: 240 }, (finished) => {
+        if (finished && notifyClose) {
+          runOnJS(onClose)();
+        }
+      });
     } else {
-      backdropOpacity.value = withTiming(0.5, { duration: 300 });
+      backdropOpacity.value = withTiming(0.5, { duration: 240 });
     }
   }, [translateY, backdropOpacity, onClose, MIN_TRANSLATE_Y]);
 
   useEffect(() => {
     if (isOpen) {
-      scrollTo(-snapPoints[0]);
+      scrollTo(-snapPoints[0], false);
     } else {
-      scrollTo(MIN_TRANSLATE_Y);
+      scrollTo(MIN_TRANSLATE_Y, false);
     }
   }, [isOpen, snapPoints, scrollTo, MIN_TRANSLATE_Y]);
 
@@ -65,9 +68,9 @@ export const BottomSheet = ({
 
       // If dragging down fast or past the threshold, close it
       if (event.velocityY > 500 || translateY.value > -snapPoints[0] * 0.5) {
-        scrollTo(MIN_TRANSLATE_Y);
+        scrollTo(MIN_TRANSLATE_Y, true);
       } else {
-        scrollTo(-closestSnapPoint);
+        scrollTo(-closestSnapPoint, false);
       }
     });
 
@@ -87,7 +90,7 @@ export const BottomSheet = ({
   return (
     <>
       <Animated.View style={[styles.backdrop, backdropStyle]}>
-        <TouchableWithoutFeedback onPress={() => scrollTo(MIN_TRANSLATE_Y)}>
+        <TouchableWithoutFeedback onPress={() => scrollTo(MIN_TRANSLATE_Y, true)}>
           <View style={StyleSheet.absoluteFill} />
         </TouchableWithoutFeedback>
       </Animated.View>
@@ -119,6 +122,7 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 10,
     zIndex: 100,
+    overflow: 'hidden',
   },
   line: {
     width: 40,

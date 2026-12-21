@@ -10,10 +10,13 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
+  Animated,
+  Easing,
   Image,
   ImageBackground,
+  Modal,
   StatusBar,
   StyleSheet,
   Text,
@@ -31,7 +34,14 @@ import { Input } from '../../components/ui/Input';
 import authService from '../../services/api/authService';
 import tokenStorage from '../../services/storage/tokenStorage';
 import { useAuthStore } from '../../store/useAuthStore';
-import { getApiErrorMessage, getApiFieldErrors, getApiStatus } from '../../utils/apiError';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import {
+  appendDiagnosticTag,
+  copyOrShareErrorReport,
+  getApiErrorMessage,
+  getApiFieldErrors,
+  getApiStatus,
+} from '../../utils/apiError';
 import type { LoginScreenNavigationProp } from '../../types/navigation';
 
 type ScreenMode =
@@ -41,7 +51,40 @@ type ScreenMode =
   | 'forgot-form'
   | 'reset-form';
 
-const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=200';
+const LOGIN_BG = require('../../assets/images/LoginBackground.png');
+const APP_LOGO = require('../../assets/images/logoapp.png');
+
+/**
+ * Các component tĩnh được tách ra ngoài LoginScreen (kèm React.memo)
+ * để tránh React unmount/remount ImageBackground & Logo gây nhấp nháy mỗi lần gõ phím.
+ */
+const AuthBackground = React.memo(() => (
+  <ImageBackground source={LOGIN_BG} style={styles.background}>
+    <View style={styles.overlay} />
+  </ImageBackground>
+));
+
+const AuthBackButton = React.memo(({ onPress, compact }: { onPress: () => void; compact?: boolean }) => (
+  <TouchableOpacity
+    style={[styles.backButton, compact && styles.backButtonCompact]}
+    onPress={onPress}
+    activeOpacity={0.75}
+  >
+    <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
+  </TouchableOpacity>
+));
+
+const AuthSmallLogo = React.memo(({ subtitle, compact }: { subtitle: string; compact?: boolean }) => (
+  <View style={[styles.formHeaderContainer, compact && styles.formHeaderContainerCompact]}>
+    {!compact && (
+      <View style={styles.logoContainerSmall}>
+        <Image source={APP_LOGO} style={styles.logoImage} />
+      </View>
+    )}
+    <Text style={[styles.titleCompact, compact && { marginTop: 0 }]}>Road2D</Text>
+    <Text style={styles.subtitle}>{subtitle}</Text>
+  </View>
+));
 
 const isStrongBackendPassword = (pw: string): boolean => {
   if (pw.length < 8 || pw.length > 32) return false;
@@ -56,7 +99,34 @@ const isStrongBackendPassword = (pw: string): boolean => {
 const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
   const [mode, setMode] = useState<ScreenMode>('landing');
   const [isLoading, setIsLoading] = useState(false);
+  const [legalModal, setLegalModal] = useState<'terms' | 'privacy' | null>(null);
+  const { isKeyboardVisible } = useKeyboardHeight();
   const regSourceRef = useRef<'landing' | 'login-form'>('landing');
+  const modeOpacity = useRef(new Animated.Value(1)).current;
+  const modeTranslateX = useRef(new Animated.Value(0)).current;
+
+  const switchMode = useCallback(
+    (nextMode: ScreenMode, direction: 'forward' | 'back' = 'forward') => {
+      setMode(nextMode);
+      modeOpacity.setValue(0);
+      modeTranslateX.setValue(direction === 'forward' ? 18 : -18);
+      Animated.parallel([
+        Animated.timing(modeOpacity, {
+          toValue: 1,
+          duration: 220,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(modeTranslateX, {
+          toValue: 0,
+          duration: 220,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [modeOpacity, modeTranslateX]
+  );
 
   // Login form state
   const [username, setUsername] = useState('');
@@ -91,13 +161,22 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       }
       useAuthStore.getState().login({
         id: me.id,
-        name: me.username || uname,
+        name: me.displayName || me.username || uname,
+        displayName: me.displayName,
+        nickname: me.displayName || me.username || uname,
         username: me.username || uname,
+        bio: me.bio,
+        vehicleName: me.vehicleName,
+        vehicle: me.vehicleName,
+        vehicleNote: me.vehicleNote ?? '',
+        vehicleId: me.vehicleNote ?? '',
         phone: me.numberPhone || '',
         numberPhone: me.numberPhone || '',
         email: me.email || '',
-        avatar: me.avatarUrl || DEFAULT_AVATAR,
+        avatar: me.avatarUrl || '',
         avatarUrl: me.avatarUrl,
+        followerCount: me.followerCount,
+        followingCount: me.followingCount,
         createdTime: me.created_at,
         updatedTime: me.updated_at,
       });
@@ -131,12 +210,14 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       const status = getApiStatus(err);
       const fieldErrors = getApiFieldErrors(err);
       if (status === 401) {
-        setFormError('Tên đăng nhập hoặc mật khẩu không chính xác.');
+        setFormError(appendDiagnosticTag('Tên đăng nhập hoặc mật khẩu không chính xác.', err));
       } else if (status === 400 && Object.keys(fieldErrors).length > 0) {
         setLoginFieldErrors(fieldErrors);
         const hasMapped = Boolean(fieldErrors.username || fieldErrors.password);
         if (!hasMapped) {
           setFormError(getApiErrorMessage(err, 'Thông tin đăng nhập không hợp lệ.'));
+        } else {
+          setFormError(appendDiagnosticTag('Vui lòng kiểm tra lại thông tin đăng nhập.', err));
         }
       } else {
         setFormError(getApiErrorMessage(err, 'Đăng nhập thất bại. Vui lòng thử lại.'));
@@ -191,12 +272,14 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         setRegFieldErrors(fieldErrors);
         const hasMapped = Boolean(
           fieldErrors.username ||
-            fieldErrors.email ||
-            fieldErrors.password ||
-            fieldErrors.confirmPassword
+          fieldErrors.email ||
+          fieldErrors.password ||
+          fieldErrors.confirmPassword
         );
         if (!hasMapped) {
           setRegError(getApiErrorMessage(err, 'Thông tin đăng ký không hợp lệ.'));
+        } else {
+          setRegError(appendDiagnosticTag('Vui lòng kiểm tra các trường báo lỗi bên trên.', err));
         }
       } else {
         setRegError(
@@ -216,6 +299,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       await saveAndNavigate(res.data.access_token, res.data.refresh_token, cleanUser);
     } catch (loginErr: unknown) {
       const msg = getApiErrorMessage(loginErr, 'Không thể đăng nhập tự động lúc này.');
+      const alertBody = `Tài khoản @${cleanUser} đã được tạo nhưng đăng nhập tự động chưa hoàn tất.\n\n${msg}`;
       setUsername(cleanUser);
       setPassword('');
       setFormError('');
@@ -223,7 +307,16 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       setMode('login-form');
       Alert.alert(
         'Đăng ký thành công',
-        `Tài khoản @${cleanUser} đã được tạo nhưng đăng nhập tự động chưa hoàn tất (${msg}). Vui lòng đăng nhập lại.`
+        alertBody,
+        [
+          {
+            text: 'Sao chép / Gửi lỗi',
+            onPress: () => {
+              void copyOrShareErrorReport('Lỗi đăng nhập tự động sau đăng ký', alertBody);
+            },
+          },
+          { text: 'Đóng', style: 'cancel' },
+        ]
       );
     } finally {
       setIsLoading(false);
@@ -259,10 +352,11 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       );
     } catch (err: unknown) {
       const fieldErrors = getApiFieldErrors(err);
+      const mappedMailErr = fieldErrors.mail || fieldErrors.email;
       setForgotError(
-        fieldErrors.mail ||
-          fieldErrors.email ||
-          getApiErrorMessage(err, 'Không thể gửi email khôi phục mật khẩu.')
+        mappedMailErr
+          ? appendDiagnosticTag(mappedMailErr, err)
+          : getApiErrorMessage(err, 'Không thể gửi email khôi phục mật khẩu.')
       );
     } finally {
       setIsLoading(false);
@@ -313,6 +407,8 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         const hasMapped = Boolean(fieldErrors.password || fieldErrors.confirm_password);
         if (!hasMapped) {
           setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
+        } else {
+          setResetError(appendDiagnosticTag('Vui lòng kiểm tra lại mật khẩu đặt lại.', err));
         }
       } else {
         setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
@@ -322,52 +418,16 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
     }
   };
 
-  // ─── Shared sub-components ─────────────────────────────────────────────────
-  const BackButton = ({ onPress }: { onPress: () => void }) => (
-    <TouchableOpacity style={styles.backButton} onPress={onPress}>
-      <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
-    </TouchableOpacity>
-  );
-
-  const SmallLogo = ({ subtitle }: { subtitle: string }) => (
-    <View style={styles.formHeaderContainer}>
-      <View style={styles.logoContainer}>
-        <Image
-          source={require('../../assets/images/logoapp.png')}
-          style={styles.logoImage}
-        />
-      </View>
-      <Text style={styles.title}>Road2D</Text>
-      <Text style={styles.subtitle}>{subtitle}</Text>
-    </View>
-  );
-
-  const Background = () => (
-    <ImageBackground
-      source={require('../../assets/images/LoginBackground.png')}
-      style={styles.background}
-    >
-      <View style={styles.overlay} />
-    </ImageBackground>
-  );
-
-  // ─── LANDING ───────────────────────────────────────────────────────────────
-  if (mode === 'landing') {
-    return (
-      <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" />
-        <Background />
-
+  const renderModeBody = () => {
+    if (mode === 'landing') {
+      return (
         <View style={styles.content}>
           <View style={styles.headerContainer}>
             <View style={styles.logoContainer}>
-              <Image
-                source={require('../../assets/images/logoapp.png')}
-                style={styles.logoImage}
-              />
+              <Image source={APP_LOGO} style={styles.logoImage} />
             </View>
             <Text style={styles.title}>Road2D</Text>
-            <Text style={styles.subtitle}>"Cùng nhau trên mọi chặng đường"</Text>
+            <Text style={styles.subtitle}>Cùng nhau trên mọi chặng đường</Text>
           </View>
 
           <View style={styles.bottomContainer}>
@@ -375,12 +435,12 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               title="Đăng nhập tài khoản"
               size="lg"
               style={{ backgroundColor: colors.authButtonBg }}
-              textStyle={{ fontSize: 17 }}
+              textStyle={styles.authBtnText}
               leftIcon={<Ionicons name="person-outline" size={22} color="#FFF" />}
               onPress={() => {
-                setMode('login-form');
                 setFormError('');
                 setLoginFieldErrors({});
+                switchMode('login-form', 'forward');
               }}
             />
 
@@ -388,337 +448,398 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               title="Tạo tài khoản mới"
               variant="outline"
               size="lg"
-              textStyle={{ fontSize: 17 }}
+              textStyle={styles.authBtnText}
               leftIcon={<Ionicons name="person-add-outline" size={20} color={colors.primary} />}
               onPress={() => {
                 regSourceRef.current = 'landing';
-                setMode('register-form');
                 setRegError('');
                 setRegFieldErrors({});
+                switchMode('register-form', 'forward');
               }}
             />
 
             <Text style={styles.termsText}>
               {'Bằng cách tiếp tục, bạn đồng ý với '}
-              <Text style={styles.linkText}>Điều khoản Sử dụng</Text>
+              <Text style={styles.linkText} onPress={() => setLegalModal('terms')}>
+                Điều khoản Sử dụng
+              </Text>
               {' và '}
-              <Text style={styles.linkText}>Chính sách Quyền riêng tư</Text>
+              <Text style={styles.linkText} onPress={() => setLegalModal('privacy')}>
+                Chính sách Quyền riêng tư
+              </Text>
               {' của chúng tôi'}
             </Text>
           </View>
         </View>
-      </SafeAreaView>
-    );
-  }
+      );
+    }
 
-  // ─── USERNAME / PASSWORD LOGIN FORM ────────────────────────────────────────
-  if (mode === 'login-form') {
-    return (
-      <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" />
-        <Background />
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <BackButton onPress={() => setMode('landing')} />
-            <SmallLogo subtitle="Đăng nhập tài khoản" />
-
-            <View style={styles.formContainer}>
-              <Input
-                label="Tên tài khoản"
-                placeholder="Nhập tên tài khoản (4-16 ký tự)"
-                value={username}
-                onChangeText={(t) => {
-                  setUsername(t);
-                  setFormError('');
-                  setLoginFieldErrors((prev) => ({ ...prev, username: '' }));
-                }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="next"
-                error={loginFieldErrors.username}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Input
-                label="Mật khẩu"
-                placeholder="Nhập mật khẩu"
-                value={password}
-                onChangeText={(t) => {
-                  setPassword(t);
-                  setFormError('');
-                  setLoginFieldErrors((prev) => ({ ...prev, password: '' }));
-                }}
-                secureTextEntry
-                returnKeyType="done"
-                onSubmitEditing={handleLogin}
-                error={loginFieldErrors.password || formError}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-
-              <TouchableOpacity
-                style={styles.forgotPasswordButton}
-                onPress={() => {
-                  setForgotError('');
-                  setMode('forgot-form');
-                }}
-              >
-                <Text style={styles.forgotPasswordText}>Quên mật khẩu?</Text>
-              </TouchableOpacity>
-
-              <Button
-                title="Đăng nhập"
-                size="lg"
-                style={{ backgroundColor: colors.authButtonBg }}
-                textStyle={{ fontSize: 17 }}
-                loading={isLoading}
-                disabled={isLoading}
-                onPress={handleLogin}
-              />
-
-              <TouchableOpacity
-                style={styles.registerLinkButton}
-                onPress={() => {
-                  regSourceRef.current = 'login-form';
-                  setRegUsername(username.trim());
-                  setRegPassword(password);
-                  setRegConfirm(password);
-                  setRegError('');
-                  setMode('register-form');
-                }}
-              >
-                <Text style={styles.registerLinkText}>Chưa có tài khoản? Bấm để tạo tài khoản mới</Text>
-              </TouchableOpacity>
-            </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
-    );
-  }
-
-  // ─── REGISTER FORM ─────────────────────────────────────────────────────────
-  if (mode === 'register-form') {
-    return (
-      <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" />
-        <Background />
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <BackButton onPress={() => setMode(regSourceRef.current)} />
-            <SmallLogo subtitle="Đăng ký tài khoản mới" />
-
-            <View style={styles.formContainer}>
-              <Input
-                label="Tên tài khoản"
-                placeholder="Từ 4-16 ký tự (VD: DatNT)"
-                value={regUsername}
-                onChangeText={(t) => {
-                  setRegUsername(t);
-                  setRegError('');
-                  setRegFieldErrors((prev) => ({ ...prev, username: '' }));
-                }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                error={regFieldErrors.username}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Input
-                label="Địa chỉ Email"
-                placeholder="VD: ban@gmail.com"
-                value={regEmail}
-                onChangeText={(t) => {
-                  setRegEmail(t);
-                  setRegError('');
-                  setRegFieldErrors((prev) => ({ ...prev, email: '' }));
-                }}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                error={regFieldErrors.email}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Input
-                label="Mật khẩu"
-                placeholder="Tối thiểu 8 ký tự (gồm Hoa, thường, số, ký tự ĐB)"
-                value={regPassword}
-                onChangeText={(t) => {
-                  setRegPassword(t);
-                  setRegError('');
-                  setRegFieldErrors((prev) => ({ ...prev, password: '' }));
-                }}
-                secureTextEntry
-                error={regFieldErrors.password}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Input
-                label="Xác nhận mật khẩu"
-                placeholder="Nhập lại mật khẩu"
-                value={regConfirm}
-                onChangeText={(t) => {
-                  setRegConfirm(t);
-                  setRegError('');
-                  setRegFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
-                }}
-                secureTextEntry
-                returnKeyType="done"
-                onSubmitEditing={handleRegisterAccount}
-                error={regFieldErrors.confirmPassword || regError}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Button
-                title="Đăng ký & Đăng nhập"
-                size="lg"
-                style={{ backgroundColor: colors.authButtonBg }}
-                textStyle={{ fontSize: 17 }}
-                loading={isLoading}
-                disabled={isLoading}
-                onPress={handleRegisterAccount}
-              />
-            </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
-    );
-  }
-
-  // ─── FORGOT PASSWORD FORM ──────────────────────────────────────────────────
-  if (mode === 'forgot-form') {
-    return (
-      <SafeAreaView style={styles.container} edges={['bottom']}>
-        <StatusBar barStyle="light-content" />
-        <Background />
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <BackButton onPress={() => setMode(regSourceRef.current)} />
-            <SmallLogo subtitle="Khôi phục mật khẩu qua Email" />
-
-            <View style={styles.formContainer}>
-              <Input
-                label="Email đã đăng ký"
-                placeholder="Nhập địa chỉ email của bạn"
-                value={forgotEmail}
-                onChangeText={(t) => { setForgotEmail(t); setForgotError(''); }}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="done"
-                onSubmitEditing={handleForgotPassword}
-                error={forgotError}
-                style={styles.inputDark}
-                labelStyle={styles.labelLight}
-                inputContainerStyle={styles.inputContainerDark}
-                placeholderTextColor="#9E9E9E"
-              />
-              <Button
-                title="Gửi yêu cầu khôi phục"
-                size="lg"
-                style={{ backgroundColor: colors.authButtonBg }}
-                textStyle={{ fontSize: 17 }}
-                loading={isLoading}
-                disabled={isLoading}
-                onPress={handleForgotPassword}
-              />
-              <TouchableOpacity
-                style={styles.registerLinkButton}
-                onPress={() => {
-                  setResetError('');
-                  setMode('reset-form');
-                }}
-              >
-                <Text style={styles.registerLinkText}>Đã nhận được mã Token? Bấm để đặt lại mật khẩu</Text>
-              </TouchableOpacity>
-            </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
-    );
-  }
-
-  // ─── RESET PASSWORD FORM ───────────────────────────────────────────────────
-  return (
-    <SafeAreaView style={styles.container} edges={['bottom']}>
-      <StatusBar barStyle="light-content" />
-      <Background />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <ScrollView contentContainerStyle={styles.formScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          <BackButton onPress={() => setMode('forgot-form')} />
-          <SmallLogo subtitle="Đặt lại mật khẩu mới" />
+    if (mode === 'login-form') {
+      return (
+        <ScrollView
+          contentContainerStyle={[
+            styles.formScrollContent,
+            isKeyboardVisible && styles.formScrollContentCompact,
+          ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+        >
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('landing', 'back')} />
+          <AuthSmallLogo compact={isKeyboardVisible} subtitle="Đăng nhập tài khoản" />
 
           <View style={styles.formContainer}>
             <Input
-              label="Mã Token khôi phục"
-              placeholder="Dán mã token nhận được từ email"
-              value={resetToken}
-              onChangeText={(t) => { setResetToken(t); setResetError(''); }}
+              label="Tên tài khoản"
+              placeholder="Nhập tên tài khoản (4 đến 16 ký tự)"
+              value={username}
+              onChangeText={(t) => {
+                setUsername(t);
+                setFormError('');
+                setLoginFieldErrors((prev) => ({ ...prev, username: '' }));
+              }}
               autoCapitalize="none"
               autoCorrect={false}
+              returnKeyType="next"
+              error={loginFieldErrors.username}
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
               placeholderTextColor="#9E9E9E"
             />
             <Input
-              label="Mật khẩu mới"
-              placeholder="Tối thiểu 8 ký tự"
-              value={resetNewPassword}
+              label="Mật khẩu"
+              placeholder="Nhập mật khẩu"
+              value={password}
               onChangeText={(t) => {
-                setResetNewPassword(t);
-                setResetError('');
-                setResetFieldErrors((prev) => ({ ...prev, password: '' }));
-              }}
-              secureTextEntry
-              error={resetFieldErrors.password}
-              style={styles.inputDark}
-              labelStyle={styles.labelLight}
-              inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
-            />
-            <Input
-              label="Nhập lại mật khẩu mới"
-              placeholder="Xác nhận mật khẩu mới"
-              value={resetConfirmPassword}
-              onChangeText={(t) => {
-                setResetConfirmPassword(t);
-                setResetError('');
-                setResetFieldErrors((prev) => ({ ...prev, confirm_password: '' }));
+                setPassword(t);
+                setFormError('');
+                setLoginFieldErrors((prev) => ({ ...prev, password: '' }));
               }}
               secureTextEntry
               returnKeyType="done"
-              onSubmitEditing={handleResetPassword}
-              error={resetFieldErrors.confirm_password || resetError}
+              onSubmitEditing={handleLogin}
+              error={loginFieldErrors.password || formError}
+              style={styles.inputDark}
+              labelStyle={styles.labelLight}
+              inputContainerStyle={styles.inputContainerDark}
+              placeholderTextColor="#9E9E9E"
+            />
+
+            <TouchableOpacity
+              style={styles.forgotPasswordButton}
+              onPress={() => {
+                setForgotError('');
+                switchMode('forgot-form', 'forward');
+              }}
+            >
+              <Text style={styles.forgotPasswordText}>Quên mật khẩu?</Text>
+            </TouchableOpacity>
+
+            <Button
+              title="Đăng nhập"
+              size="lg"
+              style={{ backgroundColor: colors.authButtonBg }}
+              textStyle={styles.authBtnText}
+              loading={isLoading}
+              disabled={isLoading}
+              onPress={handleLogin}
+            />
+
+            <TouchableOpacity
+              style={styles.registerLinkButton}
+              onPress={() => {
+                regSourceRef.current = 'login-form';
+                setRegUsername(username.trim());
+                setRegPassword(password);
+                setRegConfirm(password);
+                setRegError('');
+                setRegFieldErrors({});
+                switchMode('register-form', 'forward');
+              }}
+            >
+              <Text style={styles.registerLinkText}>Chưa có tài khoản? Bấm để tạo tài khoản mới</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      );
+    }
+
+    if (mode === 'register-form') {
+      return (
+        <ScrollView
+          contentContainerStyle={[
+            styles.formScrollContent,
+            isKeyboardVisible && styles.formScrollContentCompact,
+          ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+        >
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('login-form', 'back')} />
+          <AuthSmallLogo compact={isKeyboardVisible} subtitle="Đăng ký tài khoản mới" />
+
+          <View style={styles.formContainer}>
+            <Input
+              label="Tên tài khoản"
+              placeholder="Từ 4 đến 16 ký tự (ví dụ: MinhNguyen)"
+              value={regUsername}
+              onChangeText={(t) => {
+                setRegUsername(t);
+                setRegError('');
+                setRegFieldErrors((prev) => ({ ...prev, username: '' }));
+              }}
+              autoCapitalize="none"
+              autoCorrect={false}
+              error={regFieldErrors.username}
+              style={styles.inputDark}
+              labelStyle={styles.labelLight}
+              inputContainerStyle={styles.inputContainerDark}
+              placeholderTextColor="#9E9E9E"
+            />
+            <Input
+              label="Địa chỉ Email"
+              placeholder="Ví dụ: ban@gmail.com"
+              value={regEmail}
+              onChangeText={(t) => {
+                setRegEmail(t);
+                setRegError('');
+                setRegFieldErrors((prev) => ({ ...prev, email: '' }));
+              }}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              error={regFieldErrors.email}
+              style={styles.inputDark}
+              labelStyle={styles.labelLight}
+              inputContainerStyle={styles.inputContainerDark}
+              placeholderTextColor="#9E9E9E"
+            />
+            <Input
+              label="Mật khẩu"
+              placeholder="Tối thiểu 8 ký tự (chữ hoa, chữ thường, số, ký tự đặc biệt)"
+              value={regPassword}
+              onChangeText={(t) => {
+                setRegPassword(t);
+                setRegError('');
+                setRegFieldErrors((prev) => ({ ...prev, password: '' }));
+              }}
+              secureTextEntry
+              error={regFieldErrors.password}
+              style={styles.inputDark}
+              labelStyle={styles.labelLight}
+              inputContainerStyle={styles.inputContainerDark}
+              placeholderTextColor="#9E9E9E"
+            />
+            <Input
+              label="Xác nhận mật khẩu"
+              placeholder="Nhập lại mật khẩu"
+              value={regConfirm}
+              onChangeText={(t) => {
+                setRegConfirm(t);
+                setRegError('');
+                setRegFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
+              }}
+              secureTextEntry
+              returnKeyType="done"
+              onSubmitEditing={handleRegisterAccount}
+              error={regFieldErrors.confirmPassword || regError}
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
               placeholderTextColor="#9E9E9E"
             />
             <Button
-              title="Cập nhật mật khẩu"
+              title="Đăng ký & Đăng nhập"
               size="lg"
               style={{ backgroundColor: colors.authButtonBg }}
-              textStyle={{ fontSize: 17 }}
+              textStyle={styles.authBtnText}
               loading={isLoading}
               disabled={isLoading}
-              onPress={handleResetPassword}
+              onPress={handleRegisterAccount}
             />
           </View>
         </ScrollView>
+      );
+    }
+
+    if (mode === 'forgot-form') {
+      return (
+        <ScrollView
+          contentContainerStyle={[
+            styles.formScrollContent,
+            isKeyboardVisible && styles.formScrollContentCompact,
+          ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+        >
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('login-form', 'back')} />
+          <AuthSmallLogo compact={isKeyboardVisible} subtitle="Khôi phục mật khẩu qua Email" />
+
+          <View style={styles.formContainer}>
+            <Input
+              label="Email đã đăng ký"
+              placeholder="Nhập địa chỉ email của bạn"
+              value={forgotEmail}
+              onChangeText={(t) => {
+                setForgotEmail(t);
+                setForgotError('');
+              }}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="done"
+              onSubmitEditing={handleForgotPassword}
+              error={forgotError}
+              style={styles.inputDark}
+              labelStyle={styles.labelLight}
+              inputContainerStyle={styles.inputContainerDark}
+              placeholderTextColor="#9E9E9E"
+            />
+            <Button
+              title="Gửi yêu cầu khôi phục"
+              size="lg"
+              style={{ backgroundColor: colors.authButtonBg }}
+              textStyle={styles.authBtnText}
+              loading={isLoading}
+              disabled={isLoading}
+              onPress={handleForgotPassword}
+            />
+            <TouchableOpacity
+              style={styles.registerLinkButton}
+              onPress={() => {
+                setResetError('');
+                switchMode('reset-form', 'forward');
+              }}
+            >
+              <Text style={styles.registerLinkText}>Đã nhận được mã Token? Bấm để đặt lại mật khẩu</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      );
+    }
+
+    return (
+      <ScrollView
+        contentContainerStyle={[
+          styles.formScrollContent,
+          isKeyboardVisible && styles.formScrollContentCompact,
+        ]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+      >
+        <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('forgot-form', 'back')} />
+        <AuthSmallLogo compact={isKeyboardVisible} subtitle="Đặt lại mật khẩu mới" />
+
+        <View style={styles.formContainer}>
+          <Input
+            label="Mã Token khôi phục"
+            placeholder="Dán mã token nhận được từ email"
+            value={resetToken}
+            onChangeText={(t) => {
+              setResetToken(t);
+              setResetError('');
+            }}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.inputDark}
+            labelStyle={styles.labelLight}
+            inputContainerStyle={styles.inputContainerDark}
+            placeholderTextColor="#9E9E9E"
+          />
+          <Input
+            label="Mật khẩu mới"
+            placeholder="Tối thiểu 8 ký tự"
+            value={resetNewPassword}
+            onChangeText={(t) => {
+              setResetNewPassword(t);
+              setResetError('');
+              setResetFieldErrors((prev) => ({ ...prev, password: '' }));
+            }}
+            secureTextEntry
+            error={resetFieldErrors.password}
+            style={styles.inputDark}
+            labelStyle={styles.labelLight}
+            inputContainerStyle={styles.inputContainerDark}
+            placeholderTextColor="#9E9E9E"
+          />
+          <Input
+            label="Nhập lại mật khẩu mới"
+            placeholder="Xác nhận mật khẩu mới"
+            value={resetConfirmPassword}
+            onChangeText={(t) => {
+              setResetConfirmPassword(t);
+              setResetError('');
+              setResetFieldErrors((prev) => ({ ...prev, confirm_password: '' }));
+            }}
+            secureTextEntry
+            returnKeyType="done"
+            onSubmitEditing={handleResetPassword}
+            error={resetFieldErrors.confirm_password || resetError}
+            style={styles.inputDark}
+            labelStyle={styles.labelLight}
+            inputContainerStyle={styles.inputContainerDark}
+            placeholderTextColor="#9E9E9E"
+          />
+          <Button
+            title="Cập nhật mật khẩu"
+            size="lg"
+            style={{ backgroundColor: colors.authButtonBg }}
+            textStyle={styles.authBtnText}
+            loading={isLoading}
+            disabled={isLoading}
+            onPress={handleResetPassword}
+          />
+        </View>
+      </ScrollView>
+    );
+  };
+
+  // Shell giữ nguyên ổn định không bao giờ remount khi nhập liệu hoặc chuyển mode
+  return (
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <StatusBar barStyle="light-content" />
+      <AuthBackground />
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: modeOpacity,
+            transform: [{ translateX: modeTranslateX }],
+          }}
+        >
+          {renderModeBody()}
+        </Animated.View>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={!!legalModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLegalModal(null)}
+      >
+        <View style={styles.legalModalOverlay}>
+          <View style={styles.legalModalBox}>
+            <Text style={styles.legalModalTitle}>
+              {legalModal === 'terms' ? 'Điều khoản Sử dụng' : 'Chính sách Quyền riêng tư'}
+            </Text>
+            <ScrollView style={styles.legalModalScroll} showsVerticalScrollIndicator={false}>
+              <Text style={styles.legalModalBody}>
+                {legalModal === 'terms'
+                  ? 'Khi sử dụng ứng dụng Road2D, bạn cam kết tuân thủ quy định an toàn giao thông, cung cấp thông tin chính xác khi tham gia chuyến đi cùng đoàn và tôn trọng các thành viên khác trong cộng đồng.'
+                  : 'Road2D chỉ thu thập thông tin tài khoản và vị trí GPS trong thời gian bạn tham gia hành trình để phục vụ dẫn đường và đảm bảo an toàn đội hình. Dữ liệu vị trí không chia sẻ ra ngoài phạm vi chuyến đi.'}
+              </Text>
+            </ScrollView>
+            <Button title="Đóng" size="md" onPress={() => setLegalModal(null)} />
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -743,24 +864,29 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'space-between',
     paddingHorizontal: 24,
-    paddingTop: 80,
-    paddingBottom: 40,
+    paddingTop: 28,
+    paddingBottom: 32,
   },
   headerContainer: {
     alignItems: 'center',
-    marginTop: 40,
+    marginTop: 20,
   },
   logoContainer: {
-    width: 180,
-    height: 180,
+    width: 164,
+    height: 164,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 30,
     shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.8,
     shadowRadius: 25,
     elevation: 15,
+  },
+  logoContainerSmall: {
+    width: 112,
+    height: 112,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   logoImage: {
     width: '100%',
@@ -772,19 +898,26 @@ const styles = StyleSheet.create({
     fontFamily: 'UTM Facebook',
     color: '#FFFFFF',
     marginBottom: 8,
-    marginTop: -55,
+    marginTop: -24,
+    textAlign: 'center',
+  },
+  titleCompact: {
+    fontSize: 32,
+    fontFamily: 'UTM Facebook',
+    color: '#FFFFFF',
+    marginBottom: 4,
+    marginTop: -12,
     textAlign: 'center',
   },
   subtitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontStyle: 'italic',
-    color: 'rgba(255,255,255,0.85)',
-    marginTop: -4,
+    color: 'rgba(255,255,255,0.88)',
     textAlign: 'center',
   },
   bottomContainer: {
     width: '100%',
-    gap: 16,
+    gap: 14,
   },
   termsText: {
     marginTop: 8,
@@ -804,21 +937,32 @@ const styles = StyleSheet.create({
   formScrollContent: {
     flexGrow: 1,
     paddingHorizontal: 24,
-    paddingTop: 60,
-    paddingBottom: 40,
+    paddingTop: 12,
+    paddingBottom: 36,
+  },
+  formScrollContentCompact: {
+    paddingTop: 6,
+    paddingBottom: 20,
   },
   backButton: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  backButtonCompact: {
+    marginBottom: 4,
   },
   formHeaderContainer: {
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 18,
+  },
+  formHeaderContainerCompact: {
+    marginBottom: 8,
   },
   formContainer: {
     gap: 4,
@@ -830,6 +974,37 @@ const styles = StyleSheet.create({
   inputContainerDark: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
+    overflow: 'hidden',
+  },
+  legalModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  legalModalBox: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: colors.card,
+    borderRadius: 20,
+    padding: 20,
+    overflow: 'hidden',
+  },
+  legalModalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 10,
+  },
+  legalModalScroll: {
+    maxHeight: 240,
+    marginBottom: 16,
+  },
+  legalModalBody: {
+    fontSize: 14,
+    lineHeight: 21,
+    color: colors.textSecondary,
   },
   labelLight: {
     color: '#F0C88A',
@@ -851,6 +1026,9 @@ const styles = StyleSheet.create({
     marginTop: 12,
     alignItems: 'center',
     paddingVertical: 8,
+  },
+  authBtnText: {
+    fontSize: 17,
   },
   registerLinkText: {
     color: '#F0C88A',

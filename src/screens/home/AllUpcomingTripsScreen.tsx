@@ -16,6 +16,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { AllUpcomingTripsScreenNavigationProp } from '../../types/navigation';
 import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
+import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
+import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { useTripStore } from '../../store/useTripStore';
 import { colors } from '../../theme/colors';
 
@@ -42,6 +45,7 @@ const AllUpcomingTripsScreen = () => {
   const loading = useTripStore((s) => s.loading);
 
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
@@ -62,6 +66,13 @@ const AllUpcomingTripsScreen = () => {
     const matchesSearch = t.name?.toLowerCase().includes(search.trim().toLowerCase());
     return isUpcomingOrActive && matchesSearch;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filteredTrips.length / DEFAULT_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedTrips = filteredTrips.slice(
+    (safePage - 1) * DEFAULT_PAGE_SIZE,
+    safePage * DEFAULT_PAGE_SIZE
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -84,11 +95,19 @@ const AllUpcomingTripsScreen = () => {
           placeholder="Tìm chuyến đi..."
           placeholderTextColor="#A0938C"
           value={search}
-          onChangeText={setSearch}
+          onChangeText={(text) => {
+            setSearch(text);
+            setCurrentPage(1);
+          }}
           clearButtonMode="while-editing"
         />
         {search.length > 0 && (
-          <TouchableOpacity onPress={() => setSearch('')}>
+          <TouchableOpacity
+            onPress={() => {
+              setSearch('');
+              setCurrentPage(1);
+            }}
+          >
             <Ionicons name="close-circle" size={18} color="#A0938C" />
           </TouchableOpacity>
         )}
@@ -100,10 +119,7 @@ const AllUpcomingTripsScreen = () => {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />}
       >
         {loading && trips.length === 0 ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={colors.primary} />
-            <Text style={styles.loadingText}>Đang tải chuyến đi...</Text>
-          </View>
+          <ListLoadingState message="Đang tải chuyến đi..." count={3} />
         ) : filteredTrips.length === 0 ? (
           <View style={styles.emptyBox}>
             <View style={styles.emptyIconWrap}>
@@ -128,74 +144,86 @@ const AllUpcomingTripsScreen = () => {
             )}
           </View>
         ) : (
-          filteredTrips.map((trip) => {
-            const isActive = trip.status === 'ACTIVE' || (trip.status as string) === 'active';
-            const isLocked = trip.status === 'LOCKED' || (trip.status as string) === 'locked';
+          <>
+            {paginatedTrips.map((trip) => {
+              const statusUpper = String(trip.status || '').toUpperCase();
+              const isActive = statusUpper === 'ACTIVE' || statusUpper === 'STAY';
+              const isLocked = statusUpper === 'LOCKED';
 
-            return (
-              <TouchableOpacity
-                key={trip.id}
-                style={styles.upcomingCard}
-                activeOpacity={0.88}
-                onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
-              >
-                <Image
-                  source={{
-                    uri:
-                      trip.coverImage ||
-                      'https://images.unsplash.com/photo-1549880181-56a44cf4a9a5?q=80&w=600',
-                  }}
-                  style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
-                />
-                <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.48)', borderRadius: 14 }]} />
+              return (
+                <TouchableOpacity
+                  key={trip.id}
+                  style={styles.upcomingCard}
+                  activeOpacity={0.88}
+                  onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
+                >
+                  {trip.coverImage ? (
+                    <>
+                      <Image
+                        source={{ uri: trip.coverImage }}
+                        style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
+                      />
+                      <CardScrimGradient id={`upScrim_${trip.id}`} opacityTop={0.22} opacityMid={0.44} opacityBottom={0.82} />
+                    </>
+                  ) : (
+                    <TerracottaCoverGradient variant="hero" id={`upGrad_${trip.id}`} />
+                  )}
 
-                <View style={styles.upcomingTopRow}>
-                  <View style={styles.upcomingInfoLeft}>
-                    <Text style={styles.upcomingTitle} numberOfLines={1}>
-                      {trip.name}
-                    </Text>
-                    <View style={styles.dateRow}>
-                      <Feather name="calendar" size={14} color="#EAEAEA" />
-                      <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                  <View style={styles.upcomingTopRow}>
+                    <View style={styles.upcomingInfoLeft}>
+                      <Text style={styles.upcomingTitle} numberOfLines={1}>
+                        {trip.name}
+                      </Text>
+                      <View style={styles.dateRow}>
+                        <Feather name="calendar" size={14} color="#EAEAEA" />
+                        <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                      </View>
                     </View>
+                    {(isActive || isLocked) && (
+                      <View
+                        style={[
+                          styles.statusPill,
+                          isActive
+                            ? { backgroundColor: colors.success }
+                            : { backgroundColor: '#795548' },
+                        ]}
+                      >
+                        <Text style={styles.statusPillText} numberOfLines={1}>
+                          {isActive ? 'Đang diễn ra' : 'Đã chốt'}
+                        </Text>
+                      </View>
+                    )}
                   </View>
-                  {(isActive || isLocked) && (
-                    <View
-                      style={[
-                        styles.statusPill,
-                        isActive
-                          ? { backgroundColor: colors.success }
-                          : { backgroundColor: '#795548' },
-                      ]}
-                    >
-                      <Text style={styles.statusPillText}>
-                        {isActive ? 'ĐANG DIỄN RA' : 'ĐÃ CHỐT'}
+
+                  <View style={styles.upcomingBottomRow}>
+                    <View style={styles.bottomMetaRow}>
+                      <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
+                      <Text style={styles.bottomMetaText} numberOfLines={1}>
+                        {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers} thành viên
+                      </Text>
+                      <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
+                      <Text style={styles.bottomMetaText} numberOfLines={1}>
+                        {trip.vehicle || 'Xe máy'}
                       </Text>
                     </View>
-                  )}
-                </View>
 
-                <View style={styles.upcomingBottomRow}>
-                  <View style={styles.bottomMetaRow}>
-                    <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
-                    <Text style={styles.bottomMetaText}>
-                      {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers} thành viên
-                    </Text>
-                    <Text style={styles.bottomMetaDivider}>•</Text>
-                    <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
-                    <Text style={styles.bottomMetaText}>{trip.vehicle || 'Xe máy'}</Text>
+                    <View style={styles.distanceRow}>
+                      <MaterialCommunityIcons name="map-marker-path" size={16} color="#EAEAEA" />
+                      <Text style={styles.distanceText}>
+                        {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
+                      </Text>
+                    </View>
                   </View>
-
-                  <View style={styles.distanceRow}>
-                    <MaterialCommunityIcons name="map-marker-path" size={16} color="#EAEAEA" />
-                    <Text style={styles.distanceText}>
-                      {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
-                    </Text>
-                  </View>
-                </View>
-              </TouchableOpacity>
-            );
-          })
+                </TouchableOpacity>
+              );
+            })}
+            <PaginationBar
+              currentPage={safePage}
+              totalItems={filteredTrips.length}
+              pageSize={DEFAULT_PAGE_SIZE}
+              onPageChange={setCurrentPage}
+            />
+          </>
         )}
 
         <View style={{ height: 40 }} />
@@ -266,6 +294,7 @@ const styles = StyleSheet.create({
     marginTop: 20,
     borderWidth: 1,
     borderColor: colors.borderLight,
+    overflow: 'hidden',
   },
   emptyIconWrap: {
     width: 60,
@@ -344,12 +373,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
+    overflow: 'hidden',
   },
   statusPillText: {
-    fontSize: 10,
-    fontWeight: '800',
+    fontSize: 11,
+    fontWeight: '700',
     color: '#FFF',
-    letterSpacing: 0.5,
   },
   upcomingBottomRow: {
     flexDirection: 'row',
@@ -359,16 +388,14 @@ const styles = StyleSheet.create({
   bottomMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flex: 1,
+    marginRight: 8,
   },
   bottomMetaText: {
     fontSize: 12,
     color: '#EAEAEA',
     fontWeight: '500',
-  },
-  bottomMetaDivider: {
-    color: '#EAEAEA',
-    marginHorizontal: 6,
-    fontSize: 12,
+    flexShrink: 1,
   },
   distanceRow: {
     flexDirection: 'row',

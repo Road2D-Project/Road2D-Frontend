@@ -9,6 +9,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from './Typography';
 import { colors } from '../../theme/colors';
+import {
+  copyOrShareErrorReport,
+  splitDiagnosticMessage,
+} from '../../utils/apiError';
 
 interface InputProps extends TextInputProps {
   label?: string;
@@ -36,6 +40,8 @@ export const Input = ({
 }: InputProps) => {
   const [isFocused, setIsFocused] = useState(false);
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
+
+  const hasDiagnostic = Boolean(error && splitDiagnosticMessage(error).diagnostic);
 
   const containerBorderColor = error
     ? colors.error
@@ -85,9 +91,30 @@ export const Input = ({
       <View style={styles.footer}>
         <View style={styles.errorContainer}>
           {error ? (
-            <Typography variant="caption" color="error">
-              {error}
-            </Typography>
+            <>
+              <Typography variant="caption" color="error" selectable>
+                {error}
+              </Typography>
+              {hasDiagnostic ? (
+                <TouchableOpacity
+                  style={styles.copyErrorBtn}
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    void copyOrShareErrorReport(label || 'Lỗi biểu mẫu', error);
+                  }}
+                >
+                  <Ionicons name="copy-outline" size={12} color={colors.primary} />
+                  <Typography
+                    variant="caption"
+                    color={colors.primary}
+                    weight="700"
+                    style={styles.copyErrorBtnText}
+                  >
+                    Sao chép chi tiết lỗi
+                  </Typography>
+                </TouchableOpacity>
+              ) : null}
+            </>
           ) : (
             <View /> // Placeholder to push character count to the right
           )}
@@ -118,6 +145,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.textLight,
     paddingHorizontal: 12,
     minHeight: 48,
+    overflow: 'hidden',
   },
   input: {
     flex: 1,
@@ -141,5 +169,22 @@ const styles = StyleSheet.create({
   errorContainer: {
     flex: 1,
     marginRight: 8,
+  },
+  copyErrorBtn: {
+    marginTop: 6,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    backgroundColor: '#FAF5EE',
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  copyErrorBtnText: {
+    marginLeft: 4,
+    fontSize: 11,
   },
 });

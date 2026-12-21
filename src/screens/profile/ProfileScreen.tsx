@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -12,7 +12,10 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Linking,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -21,13 +24,24 @@ import type { ProfileScreenNavigationProp } from '../../types/navigation';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTripStore } from '../../store/useTripStore';
 import { useSimulationStore } from '../../store/useSimulationStore';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { clearRuntimeCache } from '../../services/storage/runtimeCache';
+import { clearGoongCaches } from '../../services/api/goongMapService';
 import { colors } from '../../theme/colors';
+import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
+import { TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { ResilientImage } from '../../components/common/ResilientImage';
 import authService from '../../services/api/authService';
 import friendService from '../../services/api/friendService';
-import groupService from '../../services/api/groupService';
+import socialService, { FollowItem } from '../../services/api/socialService';
 import tokenStorage from '../../services/storage/tokenStorage';
-import { getApiErrorMessage, getApiStatus } from '../../utils/apiError';
+import {
+  copyOrShareErrorReport,
+  getApiErrorMessage,
+  getApiStatus,
+  showErrorAlert,
+} from '../../utils/apiError';
 
 const C = {
   primary: colors.primary,
@@ -45,8 +59,13 @@ const C = {
   dangerBg: colors.dangerBg,
 };
 
-const DEFAULT_COVER = 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800';
-const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=200';
+interface SosContactItem {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+const getSosStorageKey = (userId?: string) => `@road2d_sos_contacts_${userId || 'default'}`;
 
 const ProfileScreen = () => {
   const navigation = useNavigation<ProfileScreenNavigationProp>();
@@ -55,55 +74,227 @@ const ProfileScreen = () => {
   const updateUser = useAuthStore((s) => s.updateUser);
   const trips = useTripStore((s) => s.trips);
   const fetchTrips = useTripStore((s) => s.fetchTrips);
+  const { isKeyboardVisible } = useKeyboardHeight();
 
   const [friendsCount, setFriendsCount] = useState<number | null>(null);
-  const [groupsCount, setGroupsCount] = useState<number | null>(null);
+  const [followerCount, setFollowerCount] = useState<number | null>(
+    typeof user?.followerCount === 'number' ? user.followerCount : null
+  );
+  const [followingCount, setFollowingCount] = useState<number | null>(
+    typeof user?.followingCount === 'number' ? user.followingCount : null
+  );
+  const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   const [friendsCountError, setFriendsCountError] = useState(false);
-  const [groupsCountError, setGroupsCountError] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
-  // Edit Profile Modal (thông tin giới thiệu / phương tiện lưu trên thiết bị)
+  // Edit Profile Modal (đồng bộ trực tiếp lên Backend PATCH /v1/auth/user/me)
   const [showEditModal, setShowEditModal] = useState(false);
-  const [editNickname, setEditNickname] = useState(user?.nickname || user?.name || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editNickname, setEditNickname] = useState(
+    user?.displayName || user?.nickname || user?.name || ''
+  );
   const [editBio, setEditBio] = useState(user?.bio || '');
-  const [editVehicle, setEditVehicle] = useState(user?.vehicle || '');
-  const [editVehicleId, setEditVehicleId] = useState(user?.vehicleId || '');
+  const [editVehicle, setEditVehicle] = useState(user?.vehicleName || user?.vehicle || '');
+  const [editVehicleId, setEditVehicleId] = useState(user?.vehicleNote ?? user?.vehicleId ?? '');
 
-  // SOS Emergency Contacts Modal
+  // Followers / Following Searchable Modal
+  const [followModalVisible, setFollowModalVisible] = useState(false);
+  const [followTab, setFollowTab] = useState<'followers' | 'following'>('followers');
+  const [followSearch, setFollowSearch] = useState('');
+  const [followItems, setFollowItems] = useState<FollowItem[]>([]);
+  const [followLoading, setFollowLoading] = useState(false);
+  const [followLoadingMore, setFollowLoadingMore] = useState(false);
+  const [followHasMore, setFollowHasMore] = useState(false);
+  const [followCursor, setFollowCursor] = useState<string | undefined>(undefined);
+  const [followError, setFollowError] = useState<string | null>(null);
+  const [myFollowingIds, setMyFollowingIds] = useState<Record<string, boolean>>({});
+  const [busyFollowUserId, setBusyFollowUserId] = useState<string | null>(null);
+  const followSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followReqIdRef = useRef(0);
+
+  // SOS Emergency Contacts Modal (trống mặc định cho tài khoản mới, lưu riêng theo user)
   const [showSosModal, setShowSosModal] = useState(false);
-  const [sosContacts, setSosContacts] = useState([
-    { id: '1', name: 'Cấp cứu Y tế', phone: '115' },
-  ]);
+  const [sosContacts, setSosContacts] = useState<SosContactItem[]>([]);
   const [newSosName, setNewSosName] = useState('');
   const [newSosPhone, setNewSosPhone] = useState('');
 
-  // Sync user from Backend `/auth/user/me` & friends/groups counts
+  useEffect(() => {
+    return () => {
+      if (followSearchTimerRef.current) {
+        clearTimeout(followSearchTimerRef.current);
+      }
+    };
+  }, []);
+
+  const fetchFollowList = useCallback(
+    async (
+      tab: 'followers' | 'following',
+      query: string,
+      cursor?: string
+    ) => {
+      if (!user?.id) return;
+      const reqId = ++followReqIdRef.current;
+      if (cursor) {
+        setFollowLoadingMore(true);
+      } else {
+        setFollowLoading(true);
+        setFollowError(null);
+      }
+      try {
+        const res =
+          tab === 'followers'
+            ? await socialService.getFollowers(user.id, cursor, 20, query)
+            : await socialService.getFollowing(user.id, cursor, 20, query);
+        if (reqId !== followReqIdRef.current) return;
+        setFollowItems((prev) => (cursor ? [...prev, ...res.items] : res.items));
+        setFollowHasMore(res.hasMore);
+        setFollowCursor(res.nextCursor);
+        if (tab === 'following') {
+          setMyFollowingIds((prev) => {
+            const next = { ...prev };
+            res.items.forEach((item) => {
+              if (item.user?.id) next[item.user.id] = true;
+            });
+            return next;
+          });
+        } else if (!cursor) {
+          socialService
+            .getFollowing(user.id, undefined, 50)
+            .then((followingPage) => {
+              const next: Record<string, boolean> = {};
+              followingPage.items.forEach((it) => {
+                if (it.user?.id) next[it.user.id] = true;
+              });
+              setMyFollowingIds(next);
+            })
+            .catch(() => { });
+        }
+      } catch (err: unknown) {
+        if (reqId !== followReqIdRef.current) return;
+        if (!cursor) {
+          setFollowItems([]);
+          setFollowError(getApiErrorMessage(err, 'Không thể tải danh sách theo dõi.'));
+        } else {
+          showErrorAlert('Không thể tải thêm', err, 'Vui lòng thử lại.');
+        }
+      } finally {
+        if (reqId === followReqIdRef.current) {
+          setFollowLoading(false);
+          setFollowLoadingMore(false);
+        }
+      }
+    },
+    [user?.id]
+  );
+
+  const openFollowModal = (tab: 'followers' | 'following') => {
+    setFollowTab(tab);
+    setFollowSearch('');
+    setFollowCursor(undefined);
+    setFollowHasMore(false);
+    setFollowModalVisible(true);
+    void fetchFollowList(tab, '');
+  };
+
+  const handleFollowTabChange = (nextTab: 'followers' | 'following') => {
+    if (nextTab === followTab) return;
+    if (followSearchTimerRef.current) {
+      clearTimeout(followSearchTimerRef.current);
+      followSearchTimerRef.current = null;
+    }
+    setFollowTab(nextTab);
+    setFollowItems([]);
+    setFollowCursor(undefined);
+    setFollowHasMore(false);
+    void fetchFollowList(nextTab, followSearch);
+  };
+
+  const handleFollowSearchChange = (text: string) => {
+    setFollowSearch(text);
+    if (followSearchTimerRef.current) {
+      clearTimeout(followSearchTimerRef.current);
+    }
+    followSearchTimerRef.current = setTimeout(() => {
+      setFollowCursor(undefined);
+      setFollowHasMore(false);
+      void fetchFollowList(followTab, text);
+    }, 320);
+  };
+
+  const handleToggleFollowInList = async (targetUserId: string) => {
+    if (!targetUserId || targetUserId === user?.id || busyFollowUserId) return;
+    const isFollowing = Boolean(myFollowingIds[targetUserId]);
+    setBusyFollowUserId(targetUserId);
+    try {
+      if (isFollowing) {
+        await socialService.unfollowUser(targetUserId);
+        setMyFollowingIds((prev) => ({ ...prev, [targetUserId]: false }));
+        setFollowingCount((c) => (typeof c === 'number' ? Math.max(0, c - 1) : c));
+        if (followTab === 'following') {
+          setFollowItems((prev) => prev.filter((item) => item.user.id !== targetUserId));
+        }
+      } else {
+        await socialService.followUser(targetUserId);
+        setMyFollowingIds((prev) => ({ ...prev, [targetUserId]: true }));
+        setFollowingCount((c) => (typeof c === 'number' ? c + 1 : c));
+      }
+    } catch (err: unknown) {
+      showErrorAlert('Không thể cập nhật theo dõi', err, 'Vui lòng thử lại.');
+    } finally {
+      setBusyFollowUserId(null);
+    }
+  };
+
+  // Sync user from Backend `/auth/user/me` & friends count
   useFocusEffect(
     useCallback(() => {
       let isMounted = true;
+      setIsLoadingProfile(true);
       fetchTrips();
 
-      authService
+      AsyncStorage.getItem(getSosStorageKey(user?.id))
+        .then((raw) => {
+          if (!isMounted) return;
+          if (!raw) {
+            setSosContacts([]);
+            return;
+          }
+          const parsed = JSON.parse(raw);
+          setSosContacts(Array.isArray(parsed) ? parsed : []);
+        })
+        .catch(() => { });
+
+      const meReq = authService
         .getMe()
         .then((me) => {
           if (!isMounted) return;
-          const current = useAuthStore.getState().user;
+          setFollowerCount(me.followerCount);
+          setFollowingCount(me.followingCount);
           updateUser({
             id: me.id,
             username: me.username,
-            name: current?.nickname || me.username,
+            displayName: me.displayName,
+            name: me.displayName || me.username,
+            nickname: me.displayName || me.username,
+            bio: me.bio,
+            vehicleName: me.vehicleName,
+            vehicle: me.vehicleName,
+            vehicleNote: me.vehicleNote ?? '',
+            vehicleId: me.vehicleNote ?? '',
             email: me.email,
             numberPhone: me.numberPhone,
-            phone: me.numberPhone || current?.phone,
-            avatar: me.avatarUrl || current?.avatar || DEFAULT_AVATAR,
+            phone: me.numberPhone || undefined,
+            avatar: me.avatarUrl || '',
             avatarUrl: me.avatarUrl,
+            followerCount: me.followerCount,
+            followingCount: me.followingCount,
           });
         })
         .catch(() => {
           // Giữ thông tin hồ sơ hiện có trong store nếu chưa đồng bộ được
         });
 
-      friendService
+      const friendsReq = friendService
         .getFriends()
         .then((res) => {
           if (!isMounted) return;
@@ -115,22 +306,14 @@ const ProfileScreen = () => {
           setFriendsCountError(true);
         });
 
-      groupService
-        .listMyGroups()
-        .then((groups) => {
-          if (!isMounted) return;
-          setGroupsCount(groups.length);
-          setGroupsCountError(false);
-        })
-        .catch(() => {
-          if (!isMounted) return;
-          setGroupsCountError(true);
-        });
+      Promise.allSettled([meReq, friendsReq]).finally(() => {
+        if (isMounted) setIsLoadingProfile(false);
+      });
 
       return () => {
         isMounted = false;
       };
-    }, [fetchTrips, updateUser])
+    }, [fetchTrips, updateUser, user?.id])
   );
 
   // Thống kê thực tế từ danh sách chuyến đi đã hoàn thành
@@ -146,33 +329,37 @@ const ProfileScreen = () => {
     return trips.slice(0, 6);
   }, [trips]);
 
-  const displayName = user?.nickname || user?.name || user?.username || 'Thành viên Road2D';
+  const displayName =
+    user?.displayName || user?.nickname || user?.name || user?.username || 'Thành viên Road2D';
   const displayUsername = user?.username ? `@${user.username}` : '';
-  const localBio = user?.bio?.trim() || '';
-  const localVehicle = user?.vehicle?.trim() || '';
-  const localVehicleId = user?.vehicleId?.trim() || '';
-  const hasLocalVehicle = Boolean(localVehicle || localVehicleId);
-  const displayAvatar =
-    user?.avatarUrl ||
-    user?.avatar ||
-    `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`;
+  const profileBio = user?.bio?.trim() || '';
+  const profileVehicle = (user?.vehicleName ?? user?.vehicle ?? '').trim();
+  const profileVehicleNote = (user?.vehicleNote ?? user?.vehicleId ?? '').trim();
+  const hasVehicleInfo = Boolean(profileVehicle || profileVehicleNote);
+  const avatarUri = user?.avatarUrl || (user?.avatar && user.avatar.startsWith('http') ? user.avatar : '');
+  const displayAvatar = avatarUri;
+  const userInitial = (displayName.charAt(0) || 'R').toUpperCase();
 
   const openEditProfileModal = () => {
-    setEditNickname(user?.nickname || user?.name || '');
-    setEditBio(localBio);
-    setEditVehicle(localVehicle);
-    setEditVehicleId(localVehicleId);
+    setEditNickname(user?.displayName || user?.nickname || user?.name || '');
+    setEditBio(profileBio);
+    setEditVehicle(profileVehicle);
+    setEditVehicleId(profileVehicleNote);
     setShowEditModal(true);
   };
 
-  // Upload Avatar thật lên Backend Object Storage
+  // Upload Avatar thật lên Backend Object Storage (chờ modal Edit đóng hẳn trên iOS)
   const handlePickAndUploadAvatar = async () => {
+    if (showEditModal) {
+      setShowEditModal(false);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
-        quality: 0.85,
+        quality: 0.72,
       });
       if (result.canceled || !result.assets?.[0]?.uri) return;
       const asset = result.assets[0];
@@ -180,14 +367,16 @@ const ProfileScreen = () => {
       setUploadingAvatar(true);
       const uploadedUrl = await authService.uploadAvatarFromUri(
         asset.uri,
-        asset.mimeType || 'image/jpeg'
+        asset.mimeType || 'image/jpeg',
+        asset.fileSize
       );
       updateUser({ avatar: uploadedUrl, avatarUrl: uploadedUrl });
       Alert.alert('Thành công', 'Ảnh đại diện của bạn đã được cập nhật!');
     } catch (err: unknown) {
-      Alert.alert(
+      showErrorAlert(
         'Không thể cập nhật ảnh đại diện',
-        getApiErrorMessage(err, 'Không thể tải ảnh lên máy chủ lúc này.')
+        err,
+        'Không thể tải ảnh lên lúc này.'
       );
     } finally {
       setUploadingAvatar(false);
@@ -207,11 +396,10 @@ const ProfileScreen = () => {
             try {
               setUploadingAvatar(true);
               await authService.deleteAvatar();
-              const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`;
-              updateUser({ avatar: fallback, avatarUrl: undefined });
+              updateUser({ avatar: '', avatarUrl: undefined });
               Alert.alert('Đã xoá', 'Đã gỡ ảnh đại diện hiện tại.');
             } catch (err: unknown) {
-              Alert.alert('Lỗi', getApiErrorMessage(err, 'Không thể xoá ảnh đại diện.'));
+              showErrorAlert('Lỗi xoá ảnh đại diện', err, 'Không thể xoá ảnh đại diện.');
             } finally {
               setUploadingAvatar(false);
             }
@@ -221,29 +409,91 @@ const ProfileScreen = () => {
     );
   };
 
-  const handleSaveProfile = () => {
-    const cleanNickname = editNickname.trim();
-    updateUser({
-      nickname: cleanNickname || undefined,
-      name: cleanNickname || user?.username || displayName,
-      bio: editBio.trim() || undefined,
-      vehicle: editVehicle.trim() || undefined,
-      vehicleId: editVehicleId.trim() || undefined,
-    });
-    setShowEditModal(false);
+  const handleSaveProfile = async () => {
+    if (savingProfile) return;
+    const cleanDisplayName = editNickname.trim();
+    const cleanBio = editBio.trim();
+    const cleanVehicle = editVehicle.trim();
+    const cleanVehicleNote = editVehicleId.trim();
+
+    if (cleanDisplayName.length > 100) {
+      Alert.alert('Tên hiển thị quá dài', 'Tên hiển thị tối đa 100 ký tự.');
+      return;
+    }
+    if (cleanBio.length > 500) {
+      Alert.alert('Giới thiệu quá dài', 'Phần giới thiệu bản thân tối đa 500 ký tự.');
+      return;
+    }
+    if (cleanVehicle.length > 100) {
+      Alert.alert('Tên phương tiện quá dài', 'Tên phương tiện tối đa 100 ký tự.');
+      return;
+    }
+    if (cleanVehicleNote.length > 200) {
+      Alert.alert('Ghi chú xe quá dài', 'Biển số hoặc ghi chú xe tối đa 200 ký tự.');
+      return;
+    }
+
+    setSavingProfile(true);
+    try {
+      const updated = await authService.updateProfile({
+        displayName: cleanDisplayName,
+        bio: cleanBio,
+        vehicleName: cleanVehicle,
+        vehicleNote: cleanVehicleNote,
+      });
+      setFollowerCount(updated.followerCount);
+      setFollowingCount(updated.followingCount);
+      updateUser({
+        id: updated.id,
+        username: updated.username,
+        displayName: updated.displayName,
+        name: updated.displayName || updated.username,
+        nickname: updated.displayName || updated.username,
+        bio: updated.bio,
+        vehicleName: updated.vehicleName,
+        vehicle: updated.vehicleName,
+        vehicleNote: updated.vehicleNote ?? '',
+        vehicleId: updated.vehicleNote ?? '',
+        email: updated.email,
+        numberPhone: updated.numberPhone,
+        phone: updated.numberPhone || undefined,
+        avatar: updated.avatarUrl || '',
+        avatarUrl: updated.avatarUrl,
+        followerCount: updated.followerCount,
+        followingCount: updated.followingCount,
+      });
+      setShowEditModal(false);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể lưu hồ sơ', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const persistSosContacts = async (next: SosContactItem[]) => {
+    setSosContacts(next);
+    try {
+      await AsyncStorage.setItem(getSosStorageKey(user?.id), JSON.stringify(next));
+    } catch {
+      // ignore storage error
+    }
   };
 
   const handleAddSosContact = () => {
-    if (!newSosName.trim() || !newSosPhone.trim()) return;
-    setSosContacts((prev) => [
-      ...prev,
+    if (!newSosName.trim() || !newSosPhone.trim()) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập đầy đủ tên và số điện thoại liên hệ.');
+      return;
+    }
+    const next = [
+      ...sosContacts,
       { id: String(Date.now()), name: newSosName.trim(), phone: newSosPhone.trim() },
-    ]);
+    ];
+    void persistSosContacts(next);
     setNewSosName('');
     setNewSosPhone('');
   };
 
-  const handleDeleteSosContact = (contact: { id: string; name: string; phone: string }) => {
+  const handleDeleteSosContact = (contact: SosContactItem) => {
     Alert.alert(
       'Xoá liên hệ SOS',
       `Bạn có chắc chắn muốn xoá "${contact.name}" khỏi danh bạ khẩn cấp không?`,
@@ -253,7 +503,8 @@ const ProfileScreen = () => {
           text: 'Xoá',
           style: 'destructive',
           onPress: () => {
-            setSosContacts((prev) => prev.filter((item) => item.id !== contact.id));
+            const next = sosContacts.filter((item) => item.id !== contact.id);
+            void persistSosContacts(next);
           },
         },
       ]
@@ -276,40 +527,66 @@ const ProfileScreen = () => {
       useTripStore.getState().reset();
       useSimulationStore.getState().stop();
       clearRuntimeCache();
+      clearGoongCaches();
     }
     if (serverLogoutError && getApiStatus(serverLogoutError) !== undefined) {
+      const logoutErrMsg = getApiErrorMessage(serverLogoutError);
       Alert.alert(
         'Đã đăng xuất trên thiết bị',
-        `Phiên đăng nhập cục bộ đã được xoá, nhưng máy chủ phản hồi lỗi: ${getApiErrorMessage(serverLogoutError)}`
+        `Phiên đăng nhập trên thiết bị đã được xoá, nhưng hệ thống phản hồi lỗi:\n\n${logoutErrMsg}`,
+        [
+          {
+            text: 'Sao chép / Gửi lỗi',
+            onPress: () => {
+              void copyOrShareErrorReport('Lỗi thu hồi phiên đăng xuất', logoutErrMsg);
+            },
+          },
+          { text: 'Đóng', style: 'cancel' },
+        ]
       );
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <StatusBar barStyle="dark-content" />
       <ScrollView showsVerticalScrollIndicator={false} bounces={false}>
-        {/* Cover Photo */}
+        {/* Cover Banner đồng bộ hệ màu Road2D với gradient SVG editorial */}
         <View style={styles.coverContainer}>
-          <Image source={{ uri: DEFAULT_COVER }} style={styles.coverImage} />
-          <View style={styles.coverGradient} />
+          <TerracottaCoverGradient variant="profile" id="profileCoverGrad" />
           <TouchableOpacity
-            style={styles.settingsOverlay}
-            onPress={openEditProfileModal}
+            style={styles.coverEditBtn}
+            onPress={() =>
+              Alert.alert(
+                'Tính năng đang được cập nhật',
+                'Tính năng cập nhật ảnh bìa hồ sơ hiện chưa sẵn sàng. Bạn vẫn có thể cập nhật ảnh đại diện và thông tin hồ sơ khác.'
+              )
+            }
+            activeOpacity={0.8}
           >
-            <Ionicons name="settings-outline" size={22} color="#FFFFFF" />
+            <Ionicons name="camera-outline" size={14} color="#FFFFFF" />
+            <Text style={styles.coverEditBtnText} numberOfLines={1} allowFontScaling={false}>
+              Đổi ảnh bìa
+            </Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.body}>
-          {/* Avatar + Name */}
+          {/* Avatar overlapping cover cleanly; Username & Info nằm thoáng dưới ảnh bìa */}
           <View style={styles.avatarRow}>
             <TouchableOpacity
               style={styles.avatarContainer}
               onPress={handlePickAndUploadAvatar}
+              disabled={uploadingAvatar}
               activeOpacity={0.85}
             >
-              <Image source={{ uri: displayAvatar }} style={styles.avatar} />
+              {displayAvatar ? (
+                <Image source={{ uri: displayAvatar }} style={styles.avatar} />
+              ) : (
+                <View style={styles.avatarFallback}>
+                  <Text style={styles.avatarFallbackText}>{userInitial}</Text>
+                </View>
+              )}
               <View style={styles.levelBadge}>
                 {uploadingAvatar ? (
                   <ActivityIndicator size="small" color="#FFF" />
@@ -318,56 +595,110 @@ const ProfileScreen = () => {
                 )}
               </View>
             </TouchableOpacity>
+
             <View style={styles.nameBlock}>
-              <Text style={styles.name}>{displayName}</Text>
-              <Text style={styles.username}>
-                {displayUsername}
-                {user?.email ? ` · ${user.email}` : ''}
+              <Text style={styles.name} numberOfLines={1} ellipsizeMode="tail">
+                {displayName}
               </Text>
+              {displayUsername ? (
+                <Text style={styles.username} numberOfLines={1} ellipsizeMode="tail">
+                  {displayUsername}
+                </Text>
+              ) : null}
+              {user?.email ? (
+                <Text style={styles.emailSub} numberOfLines={1} ellipsizeMode="tail">
+                  {user.email}
+                </Text>
+              ) : null}
             </View>
           </View>
 
-          <Text style={localBio ? styles.bio : styles.bioPlaceholder}>
-            {localBio || 'Chưa có giới thiệu bản thân (chỉ lưu trên thiết bị)'}
+          <Text style={profileBio ? styles.bio : styles.bioPlaceholder}>
+            {profileBio || 'Chưa có thông tin giới thiệu bản thân'}
           </Text>
 
-          {/* Stats */}
-          <View style={styles.statsRow}>
-            <TouchableOpacity
-              style={styles.statItem}
-              onPress={() => navigation.navigate('AllUpcomingTrips')}
-            >
-              <Text style={styles.statValue}>{trips.length}</Text>
-              <Text style={styles.statLabel}>Chuyến đi</Text>
-            </TouchableOpacity>
-            <View style={styles.statDivider} />
-            <TouchableOpacity
-              style={styles.statItem}
-              onPress={() => navigation.navigate('TripHistory', { initialTab: 'completed' })}
-            >
-              <Text style={styles.statValue}>{totalKm.toLocaleString()}</Text>
-              <Text style={styles.statLabel}>Km đã đi</Text>
-            </TouchableOpacity>
-            <View style={styles.statDivider} />
-            <TouchableOpacity
-              style={styles.statItem}
-              onPress={() => navigation.navigate('Groups')}
-            >
-              <Text style={styles.statValue}>
-                {groupsCountError || groupsCount === null ? '—' : groupsCount}
-              </Text>
-              <Text style={styles.statLabel}>Hội nhóm</Text>
-            </TouchableOpacity>
-            <View style={styles.statDivider} />
-            <TouchableOpacity
-              style={styles.statItem}
-              onPress={() => navigation.navigate('Friends')}
-            >
-              <Text style={styles.statValue}>
-                {friendsCountError || friendsCount === null ? '—' : friendsCount}
-              </Text>
-              <Text style={styles.statLabel}>Bạn bè</Text>
-            </TouchableOpacity>
+          {isLoadingProfile && friendsCount === null ? (
+            <ListLoadingState message="Đang đồng bộ hồ sơ..." withSkeleton={false} />
+          ) : null}
+
+          {/* Unified Profile Metrics Card */}
+          <View style={styles.metricsCard}>
+            <View style={styles.metricsTopRow}>
+              <TouchableOpacity
+                style={styles.metricsSocialItem}
+                onPress={() => openFollowModal('followers')}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.statValue}>
+                  {followerCount === null ? '-' : followerCount}
+                </Text>
+                <Text style={styles.statLabel} numberOfLines={1}>
+                  Người theo dõi
+                </Text>
+              </TouchableOpacity>
+              <View style={styles.statDivider} />
+              <TouchableOpacity
+                style={styles.metricsSocialItem}
+                onPress={() => openFollowModal('following')}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.statValue}>
+                  {followingCount === null ? '-' : followingCount}
+                </Text>
+                <Text style={styles.statLabel} numberOfLines={1}>
+                  Đang theo dõi
+                </Text>
+              </TouchableOpacity>
+              <View style={styles.statDivider} />
+              <TouchableOpacity
+                style={styles.metricsSocialItem}
+                onPress={() => navigation.navigate('Friends')}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.statValue}>
+                  {friendsCountError || friendsCount === null ? '-' : friendsCount}
+                </Text>
+                <Text style={styles.statLabel} numberOfLines={1}>
+                  Bạn bè
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.metricsHorizontalDivider} />
+
+            <View style={styles.metricsBottomRow}>
+              <TouchableOpacity
+                style={styles.metricsRideTile}
+                onPress={() => navigation.navigate('AllUpcomingTrips')}
+                activeOpacity={0.78}
+              >
+                <View style={styles.metricsRideIconWrap}>
+                  <Ionicons name="map-outline" size={16} color={C.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.metricsRideValue}>{trips.length}</Text>
+                  <Text style={styles.metricsRideLabel} numberOfLines={1}>
+                    Chuyến đi
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.metricsRideTile}
+                onPress={() => navigation.navigate('TripHistory', { initialTab: 'completed' })}
+                activeOpacity={0.78}
+              >
+                <View style={styles.metricsRideIconWrap}>
+                  <Ionicons name="speedometer-outline" size={16} color={C.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.metricsRideValue}>{totalKm.toLocaleString()}</Text>
+                  <Text style={styles.metricsRideLabel} numberOfLines={1}>
+                    Km đã đi
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Action buttons */}
@@ -389,37 +720,39 @@ const ProfileScreen = () => {
           </View>
 
           {/* Vehicle */}
-          <View style={styles.vehicleCard}>
+          <TouchableOpacity
+            style={styles.vehicleCard}
+            activeOpacity={0.82}
+            onPress={openEditProfileModal}
+          >
             <View style={styles.vehicleIconWrap}>
               <MaterialCommunityIcons name="motorbike" size={22} color={C.primary} />
             </View>
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={styles.vehicleName}>
-                {hasLocalVehicle ? localVehicle || 'Chưa nhập tên xe' : 'Chưa cập nhật phương tiện'}
+                {hasVehicleInfo ? profileVehicle || 'Chưa nhập tên xe' : 'Chưa cập nhật phương tiện'}
               </Text>
               <Text style={styles.vehicleId}>
-                {hasLocalVehicle
-                  ? localVehicleId
-                    ? `${localVehicleId} · Lưu trên thiết bị`
-                    : 'Lưu trên thiết bị'
-                  : 'Thông tin phương tiện chỉ lưu trên thiết bị'}
+                {hasVehicleInfo
+                  ? profileVehicleNote || 'Phương tiện cá nhân'
+                  : 'Bấm để cập nhật thông tin xe của bạn'}
               </Text>
             </View>
-            <TouchableOpacity onPress={openEditProfileModal}>
-              <Text style={styles.changeVehicle}>{hasLocalVehicle ? 'Đổi xe' : 'Thêm xe'}</Text>
-            </TouchableOpacity>
-          </View>
+            <Text style={styles.changeVehicle}>{hasVehicleInfo ? 'Đổi xe' : 'Thêm xe'}</Text>
+          </TouchableOpacity>
 
           {/* Recent trips */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>Chuyến đi của bạn</Text>
-              <TouchableOpacity onPress={() => navigation.navigate('AllUpcomingTrips')}>
-                <Text style={styles.seeAll}>Xem tất cả</Text>
-              </TouchableOpacity>
+              {recentTrips.length > 0 && (
+                <TouchableOpacity onPress={() => navigation.navigate('AllUpcomingTrips')}>
+                  <Text style={styles.seeAll}>Xem tất cả</Text>
+                </TouchableOpacity>
+              )}
             </View>
             {recentTrips.length === 0 ? (
-              <Text style={{ fontSize: 13, color: C.sub }}>
+              <Text style={styles.emptyTripsHint}>
                 Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới!
               </Text>
             ) : (
@@ -430,14 +763,21 @@ const ProfileScreen = () => {
                     style={styles.tripCard}
                     onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
                   >
-                    <Image
-                      source={{
-                        uri:
-                          trip.coverImage ||
-                          'https://images.unsplash.com/photo-1596704153831-fbf22d4f58c7?q=80&w=200',
-                      }}
-                      style={styles.tripImage}
-                    />
+                    {trip.coverImage ? (
+                      <ResilientImage
+                        uri={trip.coverImage}
+                        style={styles.tripImage}
+                        fallback={
+                          <View style={[styles.tripImage, styles.tripImageFallback]}>
+                            <Ionicons name="map-outline" size={26} color={C.primary} />
+                          </View>
+                        }
+                      />
+                    ) : (
+                      <View style={[styles.tripImage, styles.tripImageFallback]}>
+                        <Ionicons name="map-outline" size={26} color={C.primary} />
+                      </View>
+                    )}
                     <Text style={styles.tripName} numberOfLines={1}>
                       {trip.name}
                     </Text>
@@ -456,39 +796,13 @@ const ProfileScreen = () => {
 
             <TouchableOpacity
               style={styles.menuItem}
-              onPress={() => navigation.navigate('Friends')}
-            >
-              <View style={styles.menuItemLeft}>
-                <View style={styles.menuIconWrap}>
-                  <Ionicons name="people-outline" size={20} color={C.primary} />
-                </View>
-                <Text style={styles.menuText}>Danh sách bạn bè & Lời mời</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={17} color={C.border} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.menuItem}
-              onPress={() => navigation.navigate('Groups')}
-            >
-              <View style={styles.menuItemLeft}>
-                <View style={styles.menuIconWrap}>
-                  <Ionicons name="people-circle-outline" size={20} color={C.primary} />
-                </View>
-                <Text style={styles.menuText}>Hội nhóm phượt của tôi</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={17} color={C.border} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.menuItem}
               onPress={() => navigation.navigate('TripHistory', { initialTab: 'completed' })}
             >
               <View style={styles.menuItemLeft}>
                 <View style={styles.menuIconWrap}>
                   <Ionicons name="bookmark-outline" size={20} color={C.primary} />
                 </View>
-                <Text style={styles.menuText}>Lịch sử & Cung đường đã lưu</Text>
+                <Text style={styles.menuText}>Lịch sử chuyến đi</Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={C.border} />
             </TouchableOpacity>
@@ -501,7 +815,7 @@ const ProfileScreen = () => {
                 <View style={styles.menuIconWrap}>
                   <Ionicons name="notifications-outline" size={20} color={C.primary} />
                 </View>
-                <Text style={styles.menuText}>Thông báo & Lời mời chuyến đi</Text>
+                <Text style={styles.menuText}>Thông báo</Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={C.border} />
             </TouchableOpacity>
@@ -549,83 +863,333 @@ const ProfileScreen = () => {
         animationType="slide"
         onRequestClose={() => setShowEditModal(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[
+            styles.modalOverlay,
+            { paddingTop: isKeyboardVisible ? 20 : Platform.OS === 'ios' ? 40 : 28 },
+          ]}
+        >
+          <View
+            style={[
+              styles.modalSheet,
+              styles.editModalSheet,
+              isKeyboardVisible && styles.modalSheetKeyboardOpen,
+            ]}
+          >
+            <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
               <Text style={styles.modalTitle}>Chỉnh sửa hồ sơ</Text>
               <TouchableOpacity onPress={() => setShowEditModal(false)}>
                 <Ionicons name="close" size={24} color={C.sub} />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.modalAvatarRow}>
-              <Image source={{ uri: displayAvatar }} style={styles.modalAvatar} />
-              <View style={{ flex: 1, gap: 8 }}>
-                <TouchableOpacity
-                  style={styles.avatarActionBtn}
-                  onPress={handlePickAndUploadAvatar}
-                  disabled={uploadingAvatar}
-                >
-                  <Ionicons name="image-outline" size={16} color="#FFF" />
-                  <Text style={styles.avatarActionText}>
-                    {uploadingAvatar ? 'Đang tải ảnh...' : 'Tải ảnh đại diện mới'}
+            <ScrollView
+              style={styles.editModalScroll}
+              contentContainerStyle={[
+                styles.editModalScrollContent,
+                isKeyboardVisible && { paddingBottom: 16 },
+              ]}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              overScrollMode="never"
+              nestedScrollEnabled
+            >
+              {!isKeyboardVisible && (
+                <>
+                  <View style={styles.modalAvatarRow}>
+                    {displayAvatar ? (
+                      <Image source={{ uri: displayAvatar }} style={styles.modalAvatar} />
+                    ) : (
+                      <View style={[styles.modalAvatar, styles.avatarFallback]}>
+                        <Text style={styles.editAvatarFallbackText}>{userInitial}</Text>
+                      </View>
+                    )}
+                    <View style={{ flex: 1, gap: 8 }}>
+                      <TouchableOpacity
+                        style={[styles.avatarActionBtn, uploadingAvatar && { opacity: 0.65 }]}
+                        onPress={handlePickAndUploadAvatar}
+                        disabled={uploadingAvatar}
+                      >
+                        <Ionicons name="image-outline" size={16} color="#FFF" />
+                        <Text style={styles.avatarActionText}>
+                          {uploadingAvatar ? 'Đang tải ảnh...' : 'Tải ảnh đại diện mới'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.avatarDeleteBtn, uploadingAvatar && { opacity: 0.65 }]}
+                        onPress={handleDeleteAvatar}
+                        disabled={uploadingAvatar}
+                      >
+                        <Text style={styles.avatarDeleteText}>Gỡ ảnh hiện tại</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <Text style={styles.localOnlyHint}>
+                    Thông tin hồ sơ được đồng bộ trực tiếp lên tài khoản của bạn. Biển số và ghi chú xe chỉ hiển thị cho riêng bạn.
                   </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.avatarDeleteBtn}
-                  onPress={handleDeleteAvatar}
-                  disabled={uploadingAvatar}
-                >
-                  <Text style={styles.avatarDeleteText}>Gỡ ảnh hiện tại</Text>
-                </TouchableOpacity>
-              </View>
+                </>
+              )}
+
+              <Text style={styles.fieldLabel}>Tên hiển thị</Text>
+              <TextInput
+                style={styles.input}
+                value={editNickname}
+                onChangeText={setEditNickname}
+                maxLength={100}
+                placeholder="Nhập tên hiển thị (tuỳ chọn)"
+                placeholderTextColor="#A0938C"
+              />
+
+              <Text style={styles.fieldLabel}>Giới thiệu bản thân</Text>
+              <TextInput
+                style={[styles.input, { minHeight: 72, textAlignVertical: 'top' }]}
+                value={editBio}
+                onChangeText={setEditBio}
+                multiline
+                maxLength={500}
+                placeholder="Sở thích, cung đường yêu thích (tuỳ chọn)"
+                placeholderTextColor="#A0938C"
+              />
+
+              <Text style={styles.fieldLabel}>Phương tiện di chuyển</Text>
+              <TextInput
+                style={styles.input}
+                value={editVehicle}
+                onChangeText={setEditVehicle}
+                maxLength={100}
+                placeholder="Nhập tên xe của bạn (tuỳ chọn)"
+                placeholderTextColor="#A0938C"
+              />
+
+              <Text style={styles.fieldLabel}>Biển số hoặc ghi chú xe</Text>
+              <TextInput
+                style={styles.input}
+                value={editVehicleId}
+                onChangeText={setEditVehicleId}
+                maxLength={200}
+                placeholder="Nhập biển số hoặc ghi chú xe (tuỳ chọn)"
+                placeholderTextColor="#A0938C"
+              />
+
+              <TouchableOpacity
+                style={[styles.saveModalBtn, savingProfile && { opacity: 0.65 }]}
+                onPress={() => void handleSaveProfile()}
+                disabled={savingProfile}
+              >
+                {savingProfile ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.saveModalBtnText}>Lưu hồ sơ</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Người theo dõi / Đang theo dõi (có tìm kiếm q) */}
+      <Modal
+        visible={followModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFollowModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[
+            styles.modalOverlay,
+            { paddingTop: isKeyboardVisible ? 20 : Platform.OS === 'ios' ? 40 : 28 },
+          ]}
+        >
+          <View
+            style={[
+              styles.modalSheet,
+              styles.followModalSheet,
+              isKeyboardVisible && styles.modalSheetKeyboardOpen,
+            ]}
+          >
+            <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
+              <Text style={styles.modalTitle}>Danh sách theo dõi</Text>
+              <TouchableOpacity onPress={() => setFollowModalVisible(false)}>
+                <Ionicons name="close" size={24} color={C.sub} />
+              </TouchableOpacity>
             </View>
 
-            <Text style={styles.localOnlyHint}>
-              Ảnh đại diện được đồng bộ với máy chủ. Các thông tin bên dưới hiện chỉ lưu trên thiết bị này.
-            </Text>
+            <View style={styles.followModalTabs}>
+              <TouchableOpacity
+                style={[
+                  styles.followModalTab,
+                  followTab === 'followers' && styles.followModalTabActive,
+                ]}
+                onPress={() => handleFollowTabChange('followers')}
+              >
+                <Text
+                  style={[
+                    styles.followModalTabText,
+                    followTab === 'followers' && styles.followModalTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {`Người theo dõi${followerCount !== null ? ` (${followerCount})` : ''}`}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.followModalTab,
+                  followTab === 'following' && styles.followModalTabActive,
+                ]}
+                onPress={() => handleFollowTabChange('following')}
+              >
+                <Text
+                  style={[
+                    styles.followModalTabText,
+                    followTab === 'following' && styles.followModalTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {`Đang theo dõi${followingCount !== null ? ` (${followingCount})` : ''}`}
+                </Text>
+              </TouchableOpacity>
+            </View>
 
-            <Text style={styles.fieldLabel}>Tên hiển thị / Biệt danh</Text>
-            <TextInput
-              style={styles.input}
-              value={editNickname}
-              onChangeText={setEditNickname}
-              placeholder="Nhập tên hiển thị (tuỳ chọn)"
-              placeholderTextColor="#A0938C"
-            />
+            <View style={styles.followSearchBar}>
+              <Ionicons name="search-outline" size={18} color={colors.textMuted} style={{ marginRight: 8 }} />
+              <TextInput
+                style={styles.followSearchInput}
+                value={followSearch}
+                onChangeText={handleFollowSearchChange}
+                placeholder="Tìm theo tên hiển thị hoặc username..."
+                placeholderTextColor="#A0938C"
+                maxLength={100}
+              />
+              {followSearch.length > 0 && (
+                <TouchableOpacity onPress={() => handleFollowSearchChange('')}>
+                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+                </TouchableOpacity>
+              )}
+            </View>
 
-            <Text style={styles.fieldLabel}>Giới thiệu bản thân</Text>
-            <TextInput
-              style={styles.input}
-              value={editBio}
-              onChangeText={setEditBio}
-              placeholder="Sở thích, cung đường yêu thích... (tuỳ chọn)"
-              placeholderTextColor="#A0938C"
-            />
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingBottom: 24 }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              overScrollMode="never"
+            >
+              {followLoading ? (
+                <ListLoadingState message="Đang tải danh sách..." count={3} />
+              ) : followError ? (
+                <EmptyState
+                  icon="alert-circle-outline"
+                  title="Không thể tải danh sách"
+                  subtitle={followError}
+                  actionLabel="Thử lại"
+                  onAction={() => void fetchFollowList(followTab, followSearch)}
+                />
+              ) : followItems.length === 0 ? (
+                <EmptyState
+                  icon="people-outline"
+                  title={
+                    followSearch.trim()
+                      ? 'Không tìm thấy tài khoản phù hợp'
+                      : followTab === 'followers'
+                        ? 'Chưa có người theo dõi'
+                        : 'Bạn chưa theo dõi ai'
+                  }
+                  subtitle={
+                    followSearch.trim()
+                      ? `Không có kết quả cho từ khoá "${followSearch.trim()}".`
+                      : followTab === 'followers'
+                        ? 'Khi có thành viên theo dõi bạn, danh sách sẽ hiển thị tại đây.'
+                        : 'Khám phá cộng đồng để theo dõi các thành viên cùng đam mê.'
+                  }
+                />
+              ) : (
+                <>
+                  {followItems.map((item) => {
+                    const u = item.user;
+                    const labelName = u.displayName || u.username || 'Thành viên';
+                    const isFollowingThis =
+                      followTab === 'following'
+                        ? myFollowingIds[u.id] !== false
+                        : Boolean(myFollowingIds[u.id]);
+                    const isBusy = busyFollowUserId === u.id;
+                    return (
+                      <View key={u.id} style={styles.followRowItem}>
+                        {u.avatarUrl ? (
+                          <Image source={{ uri: u.avatarUrl }} style={styles.followRowAvatar} />
+                        ) : (
+                          <View style={[styles.followRowAvatar, styles.followRowAvatarFallback]}>
+                            <Text style={styles.followRowAvatarText}>
+                              {(labelName.charAt(0) || 'R').toUpperCase()}
+                            </Text>
+                          </View>
+                        )}
+                        <View style={{ flex: 1, marginRight: 10 }}>
+                          <Text style={styles.followRowName} numberOfLines={1}>
+                            {labelName}
+                          </Text>
+                          <Text style={styles.followRowUsername} numberOfLines={1}>
+                            @{u.username}
+                          </Text>
+                        </View>
+                        {u.id !== user?.id && (
+                          <TouchableOpacity
+                            style={[
+                              isFollowingThis
+                                ? styles.followRowBtnOutline
+                                : styles.followRowBtnPrimary,
+                              isBusy && { opacity: 0.6 },
+                            ]}
+                            onPress={() => void handleToggleFollowInList(u.id)}
+                            disabled={isBusy}
+                          >
+                            {isBusy ? (
+                              <ActivityIndicator
+                                size="small"
+                                color={isFollowingThis ? C.primary : '#FFFFFF'}
+                              />
+                            ) : (
+                              <Text
+                                style={
+                                  isFollowingThis
+                                    ? styles.followRowBtnOutlineText
+                                    : styles.followRowBtnPrimaryText
+                                }
+                              >
+                                {isFollowingThis ? 'Đang theo dõi' : 'Theo dõi'}
+                              </Text>
+                            )}
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    );
+                  })}
 
-            <Text style={styles.fieldLabel}>Phương tiện di chuyển</Text>
-            <TextInput
-              style={styles.input}
-              value={editVehicle}
-              onChangeText={setEditVehicle}
-              placeholder="Nhập tên xe của bạn (tuỳ chọn)"
-              placeholderTextColor="#A0938C"
-            />
-
-            <Text style={styles.fieldLabel}>Biển số / Ghi chú xe</Text>
-            <TextInput
-              style={styles.input}
-              value={editVehicleId}
-              onChangeText={setEditVehicleId}
-              placeholder="Nhập biển số hoặc ghi chú xe (tuỳ chọn)"
-              placeholderTextColor="#A0938C"
-            />
-
-            <TouchableOpacity style={styles.saveModalBtn} onPress={handleSaveProfile}>
-              <Text style={styles.saveModalBtnText}>Lưu hồ sơ</Text>
-            </TouchableOpacity>
+                  {followHasMore && followCursor ? (
+                    <TouchableOpacity
+                      style={styles.followLoadMoreBtn}
+                      onPress={() => void fetchFollowList(followTab, followSearch, followCursor)}
+                      disabled={followLoadingMore}
+                    >
+                      {followLoadingMore ? (
+                        <ActivityIndicator size="small" color={C.primary} />
+                      ) : (
+                        <Text style={styles.followLoadMoreText}>Tải thêm</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Modal Danh bạ khẩn cấp SOS */}
@@ -635,48 +1199,90 @@ const ProfileScreen = () => {
         animationType="slide"
         onRequestClose={() => setShowSosModal(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={[styles.modalOverlay, isKeyboardVisible && { paddingTop: 28 }]}
+        >
+          <View style={[styles.modalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
+            <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
               <Text style={styles.modalTitle}>Danh bạ khẩn cấp SOS</Text>
               <TouchableOpacity onPress={() => setShowSosModal(false)}>
                 <Ionicons name="close" size={24} color={C.sub} />
               </TouchableOpacity>
             </View>
 
-            {sosContacts.map((c) => (
-              <View key={c.id} style={styles.sosItem}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.vehicleName}>{c.name}</Text>
-                  <Text style={styles.vehicleId}>{c.phone}</Text>
-                </View>
-                <TouchableOpacity onPress={() => handleDeleteSosContact(c)}>
-                  <Ionicons name="trash-outline" size={18} color={C.danger} />
-                </TouchableOpacity>
-              </View>
-            ))}
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              overScrollMode="never"
+              contentContainerStyle={{ paddingBottom: isKeyboardVisible ? 12 : 24 }}
+            >
+              {!isKeyboardVisible && (
+                <Text style={styles.localOnlyHint}>
+                  Danh bạ SOS được lưu trực tiếp trên thiết bị này để bạn tra cứu nhanh ngay cả khi mất mạng.
+                </Text>
+              )}
 
-            <Text style={styles.fieldLabel}>Thêm liên hệ khẩn cấp</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Tên người liên hệ"
-              placeholderTextColor="#A0938C"
-              value={newSosName}
-              onChangeText={setNewSosName}
-            />
-            <TextInput
-              style={[styles.input, { marginTop: 8 }]}
-              placeholder="Số điện thoại"
-              placeholderTextColor="#A0938C"
-              keyboardType="phone-pad"
-              value={newSosPhone}
-              onChangeText={setNewSosPhone}
-            />
-            <TouchableOpacity style={styles.saveModalBtn} onPress={handleAddSosContact}>
-              <Text style={styles.saveModalBtnText}>Thêm vào danh bạ SOS</Text>
-            </TouchableOpacity>
+              {!isKeyboardVisible && (sosContacts.length === 0 ? (
+                <Text style={styles.emptySosText}>
+                  Chưa có liên hệ khẩn cấp nào. Thêm số người thân để liên hệ nhanh khi cần.
+                </Text>
+              ) : (
+                sosContacts.map((c) => (
+                  <View key={c.id} style={styles.sosItem}>
+                    <View style={{ flex: 1, marginRight: 10 }}>
+                      <Text style={styles.vehicleName} numberOfLines={1}>{c.name}</Text>
+                      <Text style={styles.vehicleId} numberOfLines={1}>{c.phone}</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          const cleanPhone = String(c.phone || '').replace(/[^0-9+]/g, '');
+                          if (cleanPhone) {
+                            void Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+                              Alert.alert('Không thể gọi', 'Thiết bị không hỗ trợ thực hiện cuộc gọi.');
+                            });
+                          }
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons name="call-outline" size={19} color={colors.success} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => handleDeleteSosContact(c)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons name="trash-outline" size={18} color={C.danger} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))
+              ))}
+
+              <Text style={styles.fieldLabel}>Thêm liên hệ khẩn cấp</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Tên người liên hệ"
+                placeholderTextColor="#A0938C"
+                value={newSosName}
+                onChangeText={setNewSosName}
+              />
+              <TextInput
+                style={[styles.input, { marginTop: 8 }]}
+                placeholder="Số điện thoại"
+                placeholderTextColor="#A0938C"
+                keyboardType="phone-pad"
+                value={newSosPhone}
+                onChangeText={setNewSosPhone}
+              />
+              <TouchableOpacity style={styles.saveModalBtn} onPress={handleAddSosContact}>
+                <Text style={styles.saveModalBtnText}>Thêm vào danh bạ SOS</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -688,22 +1294,39 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: C.bg,
   },
-  coverContainer: { width: '100%', height: 200, position: 'relative' },
-  coverImage: { width: '100%', height: '100%' },
-  coverGradient: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(30,10,0,0.25)',
+  coverContainer: {
+    width: '100%',
+    height: 148,
+    position: 'relative',
+    backgroundColor: C.primaryDark,
+    overflow: 'hidden',
   },
-  settingsOverlay: {
-    position: 'absolute',
-    top: 14,
-    right: 16,
-    width: 38,
-    height: 38,
-    backgroundColor: 'rgba(0,0,0,0.35)',
-    borderRadius: 19,
+  coverBannerPattern: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'flex-start',
     justifyContent: 'center',
+    paddingLeft: 24,
+  },
+  coverEditBtn: {
+    position: 'absolute',
+    bottom: 34,
+    right: 16,
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(0,0,0,0.34)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    overflow: 'hidden',
+  },
+  coverEditBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+    includeFontPadding: false,
   },
   body: {
     backgroundColor: C.bg,
@@ -711,13 +1334,12 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     marginTop: -24,
     paddingHorizontal: 20,
-    paddingTop: 20,
+    paddingTop: 18,
   },
   avatarRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    marginTop: -48,
-    marginBottom: 12,
+    alignItems: 'flex-start',
+    marginBottom: 14,
   },
   avatarContainer: {
     width: 88,
@@ -725,7 +1347,9 @@ const styles = StyleSheet.create({
     borderRadius: 44,
     borderWidth: 3,
     borderColor: C.bg,
+    marginTop: -46,
     position: 'relative',
+    backgroundColor: C.card,
     shadowColor: C.heading,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
@@ -733,10 +1357,32 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   avatar: { width: '100%', height: '100%', borderRadius: 41 },
+  avatarFallback: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 41,
+    backgroundColor: C.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarFallbackText: {
+    color: '#FFFFFF',
+    fontSize: 32,
+    fontWeight: '800',
+  },
+  editAvatarFallbackText: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  emptyTripsHint: {
+    fontSize: 13,
+    color: C.sub,
+  },
   levelBadge: {
     position: 'absolute',
-    bottom: 2,
-    right: 2,
+    bottom: 0,
+    right: 0,
     width: 24,
     height: 24,
     borderRadius: 12,
@@ -746,9 +1392,14 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: C.bg,
   },
-  nameBlock: { marginLeft: 14, flex: 1, paddingBottom: 4 },
+  nameBlock: {
+    marginLeft: 14,
+    flex: 1,
+    paddingTop: 6,
+  },
   name: { fontSize: 20, fontWeight: '800', color: C.heading },
-  username: { fontSize: 13, color: C.sub, marginTop: 2 },
+  username: { fontSize: 13.5, color: C.primary, fontWeight: '600', marginTop: 2 },
+  emailSub: { fontSize: 12.5, color: C.sub, marginTop: 2 },
   bio: {
     fontSize: 14,
     color: C.sub,
@@ -771,25 +1422,74 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     lineHeight: 17,
   },
-  statsRow: {
-    flexDirection: 'row',
+  metricsCard: {
     backgroundColor: C.card,
     borderRadius: 18,
-    paddingVertical: 16,
     marginBottom: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    overflow: 'hidden',
     shadowColor: C.heading,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.07,
+    shadowOpacity: 0.06,
     shadowRadius: 8,
-    elevation: 3,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: C.border,
+    elevation: 2,
   },
-  statItem: { flex: 1, alignItems: 'center' },
+  metricsTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+  },
+  metricsSocialItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 4,
+  },
+  metricsHorizontalDivider: {
+    height: 1,
+    backgroundColor: colors.borderLight,
+    marginHorizontal: 14,
+  },
+  metricsBottomRow: {
+    flexDirection: 'row',
+    gap: 10,
+    padding: 12,
+  },
+  metricsRideTile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    overflow: 'hidden',
+  },
+  metricsRideIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.cardBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  metricsRideValue: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: C.heading,
+  },
+  metricsRideLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: C.sub,
+  },
   statValue: { fontSize: 18, fontWeight: '800', color: C.heading, marginBottom: 2 },
-  statLabel: { fontSize: 11, color: C.sub, fontWeight: '500' },
-  statDivider: { width: 1, height: 30, backgroundColor: C.border },
+  statLabel: { fontSize: 11.5, color: C.sub, fontWeight: '600' },
+  statDivider: { width: 1, height: 28, backgroundColor: colors.borderLight },
   actionsRow: { flexDirection: 'row', marginBottom: 16, gap: 10 },
   editBtn: {
     flex: 1,
@@ -906,6 +1606,33 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 20,
     paddingBottom: Platform.OS === 'ios' ? 34 : 22,
+    maxHeight: '88%',
+    overflow: 'hidden',
+  },
+  editModalSheet: {
+    height: '92%',
+    maxHeight: '95%',
+  },
+  modalSheetKeyboardOpen: {
+    paddingBottom: 12,
+    maxHeight: '96%',
+  },
+  editModalScroll: {
+    flex: 1,
+  },
+  editModalScrollContent: {
+    paddingBottom: 36,
+  },
+  tripImageFallback: {
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptySosText: {
+    fontSize: 13,
+    color: C.sub,
+    lineHeight: 19,
+    marginBottom: 10,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -995,6 +1722,133 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#F5F0EC',
+  },
+  followModalSheet: {
+    height: '82%',
+    maxHeight: '90%',
+  },
+  followModalTabs: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: C.borderLight,
+    marginBottom: 12,
+  },
+  followModalTab: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  followModalTabActive: {
+    backgroundColor: C.primary,
+  },
+  followModalTabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: C.sub,
+  },
+  followModalTabTextActive: {
+    color: '#FFFFFF',
+  },
+  followSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FAF5EE',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    height: 42,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  followSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: C.text,
+    paddingVertical: 0,
+  },
+  followRowItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: C.borderLight,
+  },
+  followRowAvatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    marginRight: 10,
+    backgroundColor: colors.surface,
+  },
+  followRowAvatarFallback: {
+    backgroundColor: C.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followRowAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  followRowName: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: C.heading,
+  },
+  followRowUsername: {
+    fontSize: 12,
+    color: C.sub,
+    marginTop: 1,
+  },
+  followRowBtnPrimary: {
+    backgroundColor: C.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  followRowBtnPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  followRowBtnOutline: {
+    backgroundColor: '#FAF5EE',
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  followRowBtnOutlineText: {
+    color: C.heading,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  followLoadMoreBtn: {
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: '#FAF5EE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  followLoadMoreText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: C.primary,
   },
 });
 

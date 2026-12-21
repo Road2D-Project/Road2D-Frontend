@@ -5,6 +5,7 @@
 export interface User {
   id: string;
   name: string;
+  displayName?: string;
   phone?: string;
   numberPhone?: string;
   username?: string;
@@ -14,7 +15,12 @@ export interface User {
   nickname?: string;
   bio?: string;
   vehicle?: string;
+  vehicleName?: string;
   vehicleId?: string;
+  vehicleNote?: string;
+  followerCount?: number;
+  followingCount?: number;
+  viewerIsFollowing?: boolean;
   createdTime?: string;
   updatedTime?: string;
 }
@@ -23,9 +29,16 @@ export interface User {
 export interface BackendUser {
   id: string;
   username: string;
-  email: string;
-  numberPhone: string;
+  displayName?: string;
+  bio?: string;
+  vehicleName?: string;
+  vehicleNote?: string;
+  email?: string;
+  numberPhone?: string;
   avatarUrl?: string;
+  followerCount?: number;
+  followingCount?: number;
+  viewerIsFollowing?: boolean;
   createdTime?: string;
   updatedTime?: string;
 }

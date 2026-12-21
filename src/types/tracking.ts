@@ -191,3 +191,35 @@ export type TrackingOutboundFrame =
       type: 'tracking.userStayPublic';
       payload: boolean;
     };
+
+export type MemberStatus = 'normal' | 'lost' | 'no_signal' | 'lost_and_no_signal';
+
+export interface TrackingMember {
+  id: string;
+  name: string;
+  avatar: string;
+  role: 'leader' | 'member' | 'sweeper';
+  status: MemberStatus;
+  lngLat: [number, number];
+  speed: number | null;
+  battery: number | null;
+  distanceToLeader: number;
+  signal: number | null;
+  locationDesc: string;
+  hasSOS?: boolean;
+}
+
+export const STATUS_COLORS: Record<
+  MemberStatus,
+  { bg: string; border: string; label: string; mapCircle: string }
+> = {
+  normal: { bg: '#FFFFFF', border: '#FFFFFF', label: 'Bình thường', mapCircle: '#FFFFFF' },
+  lost: { bg: 'rgba(117,117,117,0.15)', border: '#757575', label: 'Lạc đường', mapCircle: '#757575' },
+  no_signal: { bg: 'rgba(229,57,53,0.15)', border: '#E53935', label: 'Mất sóng', mapCircle: '#E53935' },
+  lost_and_no_signal: {
+    bg: 'rgba(229,57,53,0.15)',
+    border: '#E53935',
+    label: 'Lạc và mất sóng',
+    mapCircle: '#E53935',
+  },
+};
