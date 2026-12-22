@@ -26,9 +26,10 @@ import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
 import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
 import { ResilientImage } from '../../components/common/ResilientImage';
+import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTripStore } from '../../store/useTripStore';
-import { isSameId, isLeaderRole } from '../../utils/idUtils';
+import { isSameId, isLeaderRole, normalizeTripStatus } from '../../utils/idUtils';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import chatService, {
   ConversationSummary,
@@ -114,6 +115,10 @@ const ConversationDetailsScreen = () => {
   const effectiveTripId = conversation?.tripId || paramTripId || trip?.id || '';
   const effectiveRole = conversation?.myRole || paramRole || 'member';
   const canManageGroup = isLeaderRole(effectiveRole);
+  const canCreateInviteLink =
+    canManageGroup || String(effectiveRole || '').toLowerCase() === 'admin';
+  const isTripPlanning = Boolean(trip && normalizeTripStatus(trip.status) === 'PLANNING');
+  const isTripCompleted = trip ? normalizeTripStatus(trip.status) === 'COMPLETED' : false;
   const isMuted = Boolean(
     conversation?.mutedUntil && new Date(conversation.mutedUntil).getTime() > Date.now()
   );
@@ -240,7 +245,6 @@ const ConversationDetailsScreen = () => {
     setMediaTab('media');
     setMediaModalVisible(true);
     void loadSharedMedia(mediaFilter);
-    void loadSharedLinks();
   };
 
   const handleChangeMediaFilter = (nextFilter: 'all' | 'image' | 'video') => {
@@ -264,10 +268,14 @@ const ConversationDetailsScreen = () => {
       return;
     }
     if (rawAvt && rawAvt.length > 0) {
-      if (rawAvt.length > 2048 || !/^https?:\/\/[^/\s]+/i.test(rawAvt)) {
+      if (
+        rawAvt.length > 2048 ||
+        !/^https?:\/\/[^/\s]+/i.test(rawAvt) ||
+        /^https?:\/\/[^/\s@]+@/i.test(rawAvt)
+      ) {
         Alert.alert(
           'Liên kết ảnh không hợp lệ',
-          'Ảnh đại diện đoạn chat cần là đường dẫn HTTP hoặc HTTPS hợp lệ (tối đa 2048 ký tự).'
+          'Ảnh đại diện đoạn chat cần là đường dẫn HTTP hoặc HTTPS hợp lệ (không chứa thông tin đăng nhập, tối đa 2048 ký tự).'
         );
         return;
       }
@@ -328,8 +336,12 @@ const ConversationDetailsScreen = () => {
       try {
         await chatService.updateConversation(conversationId, { avt_url: url });
         setConversation((prev) => (prev ? { ...prev, avt_url: url } : prev));
-      } catch {
-        // Giữ ảnh bìa chuyến đi đã cập nhật
+      } catch (convErr: unknown) {
+        showErrorAlert(
+          'Chưa cập nhật được ảnh đại diện đoạn chat',
+          convErr,
+          'Ảnh bìa chuyến đi đã đổi nhưng chưa đồng bộ sang đoạn chat.'
+        );
       }
       Alert.alert('Thành công', 'Ảnh đại diện nhóm chuyến đi đã được cập nhật.');
     } catch (err: unknown) {
@@ -344,10 +356,11 @@ const ConversationDetailsScreen = () => {
     setLoadingFriends(true);
     try {
       const res = await friendService.getFriends();
-      const memberSet = new Set(members.map((m) => m.userId));
-      setFriends(res.friends.filter((f) => !memberSet.has(f.userId)));
-    } catch {
+      const memberSet = new Set(members.map((m) => String(m.userId || '').toLowerCase()));
+      setFriends(res.friends.filter((f) => !memberSet.has(String(f.userId || '').toLowerCase())));
+    } catch (err: unknown) {
       setFriends([]);
+      showErrorAlert('Không thể tải danh sách bạn bè', err, 'Vui lòng thử lại sau.');
     } finally {
       setLoadingFriends(false);
     }
@@ -375,10 +388,15 @@ const ConversationDetailsScreen = () => {
 
   const handleSaveMyNickname = async () => {
     if (!effectiveTripId || !currentUserId || savingNickname) return;
+    const trimmedNickname = draftMyNickname.trim();
+    if (!trimmedNickname) {
+      Alert.alert('Thiếu biệt danh', 'Vui lòng nhập biệt danh trước khi lưu.');
+      return;
+    }
     setSavingNickname(true);
     try {
       await tripService.updateTripMember(effectiveTripId, currentUserId, {
-        nickname: draftMyNickname.trim(),
+        nickname: trimmedNickname,
       });
       await loadDetails();
       setNicknameModalVisible(false);
@@ -392,8 +410,8 @@ const ConversationDetailsScreen = () => {
 
   const handleShareInviteLink = async () => {
     if (!effectiveTripId) return;
-    if (!canManageGroup && !trip?.inviteCode) {
-      Alert.alert('Chưa có quyền', 'Chỉ Trưởng đoàn mới có thể tạo liên kết mời.');
+    if (!canCreateInviteLink && !trip?.inviteCode) {
+      Alert.alert('Chưa có quyền', 'Bạn chưa có quyền tạo liên kết mời.');
       return;
     }
     setLoadingInviteLink(true);
@@ -479,12 +497,30 @@ const ConversationDetailsScreen = () => {
           {/* Avatar Cluster & Group Identity */}
           <View style={styles.identitySection}>
             {groupAvatarUri ? (
-              <Image source={{ uri: groupAvatarUri }} style={styles.singleGroupAvatar} />
+              <ResilientImage
+                uri={groupAvatarUri}
+                style={styles.singleGroupAvatar}
+                fallback={
+                  <View style={[styles.singleGroupAvatar, styles.stackFallback]}>
+                    <Text style={styles.stackFallbackText}>
+                      {(displayName.charAt(0) || 'R').toUpperCase()}
+                    </Text>
+                  </View>
+                }
+              />
             ) : (
               <View style={styles.stackedAvatars}>
                 <View style={[styles.stackCircleBack, styles.stackFallback]}>
                   {avatarTwo ? (
-                    <Image source={{ uri: avatarTwo }} style={styles.stackImg} />
+                    <ResilientImage
+                      uri={avatarTwo}
+                      style={styles.stackImg}
+                      fallback={
+                        <Text style={styles.stackFallbackText}>
+                          {(members[1]?.name?.charAt(0) || 'D').toUpperCase()}
+                        </Text>
+                      }
+                    />
                   ) : (
                     <Text style={styles.stackFallbackText}>
                       {(members[1]?.name?.charAt(0) || 'D').toUpperCase()}
@@ -493,7 +529,15 @@ const ConversationDetailsScreen = () => {
                 </View>
                 <View style={[styles.stackCircleFront, styles.stackFallback]}>
                   {avatarOne ? (
-                    <Image source={{ uri: avatarOne }} style={styles.stackImg} />
+                    <ResilientImage
+                      uri={avatarOne}
+                      style={styles.stackImg}
+                      fallback={
+                        <Text style={styles.stackFallbackText}>
+                          {(displayName.charAt(0) || 'R').toUpperCase()}
+                        </Text>
+                      }
+                    />
                   ) : (
                     <Text style={styles.stackFallbackText}>
                       {(displayName.charAt(0) || 'R').toUpperCase()}
@@ -516,25 +560,29 @@ const ConversationDetailsScreen = () => {
               <Text style={styles.renameActionLink}>Đổi tên hoặc ảnh</Text>
             </TouchableOpacity>
 
-            {/* 4 Circular Quick Actions Row (Thêm, Biệt danh, Tìm kiếm, Bình chọn) */}
+            {/* Quick Actions Row — ẩn Thêm / Biệt danh khi chuyến không còn ở trạng thái PLANNING */}
             <View style={styles.quickActionGrid}>
-              <TouchableOpacity style={styles.quickCircleItem} onPress={handleOpenInviteModal}>
-                <View style={styles.quickCircleBtn}>
-                  <Ionicons name="person-add-outline" size={20} color={colors.heading} />
-                </View>
-                <Text style={styles.quickCircleLabel} numberOfLines={1}>
-                  Thêm
-                </Text>
-              </TouchableOpacity>
+              {isTripPlanning ? (
+                <TouchableOpacity style={styles.quickCircleItem} onPress={handleOpenInviteModal}>
+                  <View style={styles.quickCircleBtn}>
+                    <Ionicons name="person-add-outline" size={20} color={colors.heading} />
+                  </View>
+                  <Text style={styles.quickCircleLabel} numberOfLines={1}>
+                    Thêm
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
 
-              <TouchableOpacity style={styles.quickCircleItem} onPress={handleOpenNicknameModal}>
-                <View style={styles.quickCircleBtn}>
-                  <Text style={styles.aaIconText}>Aa</Text>
-                </View>
-                <Text style={styles.quickCircleLabel} numberOfLines={1}>
-                  Biệt danh
-                </Text>
-              </TouchableOpacity>
+              {isTripPlanning ? (
+                <TouchableOpacity style={styles.quickCircleItem} onPress={handleOpenNicknameModal}>
+                  <View style={styles.quickCircleBtn}>
+                    <Text style={styles.aaIconText}>Aa</Text>
+                  </View>
+                  <Text style={styles.quickCircleLabel} numberOfLines={1}>
+                    Biệt danh
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
 
               <TouchableOpacity
                 style={styles.quickCircleItem}
@@ -591,21 +639,23 @@ const ConversationDetailsScreen = () => {
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.menuItemRow, styles.menuItemRowLast]}
-              onPress={handleShareInviteLink}
-              disabled={loadingInviteLink}
-            >
-              <Ionicons name="link-outline" size={21} color={colors.heading} style={styles.menuIcon} />
-              <Text style={styles.menuItemText} numberOfLines={1}>
-                Liên kết mời tham gia
-              </Text>
-              {loadingInviteLink ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              )}
-            </TouchableOpacity>
+            {!isTripCompleted ? (
+              <TouchableOpacity
+                style={[styles.menuItemRow, styles.menuItemRowLast]}
+                onPress={handleShareInviteLink}
+                disabled={loadingInviteLink}
+              >
+                <Ionicons name="link-outline" size={21} color={colors.heading} style={styles.menuIcon} />
+                <Text style={styles.menuItemText} numberOfLines={1}>
+                  Liên kết mời tham gia
+                </Text>
+                {loadingInviteLink ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+                )}
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           {/* Section 2: Hành động */}
@@ -666,17 +716,19 @@ const ConversationDetailsScreen = () => {
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.menuItemRow, styles.menuItemRowLast]}
-              onPress={handleConfirmLeaveGroup}
-              disabled={leavingTrip}
-            >
-              <Ionicons name="exit-outline" size={21} color={colors.danger} style={styles.menuIcon} />
-              <Text style={[styles.menuItemText, { color: colors.danger }]} numberOfLines={1}>
-                Rời khỏi đoạn chat
-              </Text>
-              {leavingTrip ? <ActivityIndicator size="small" color={colors.danger} /> : null}
-            </TouchableOpacity>
+            {isTripPlanning ? (
+              <TouchableOpacity
+                style={[styles.menuItemRow, styles.menuItemRowLast]}
+                onPress={handleConfirmLeaveGroup}
+                disabled={leavingTrip}
+              >
+                <Ionicons name="exit-outline" size={21} color={colors.danger} style={styles.menuIcon} />
+                <Text style={[styles.menuItemText, { color: colors.danger }]} numberOfLines={1}>
+                  Rời khỏi đoạn chat
+                </Text>
+                {leavingTrip ? <ActivityIndicator size="small" color={colors.danger} /> : null}
+              </TouchableOpacity>
+            ) : null}
           </View>
         </ScrollView>
       )}
@@ -797,11 +849,12 @@ const ConversationDetailsScreen = () => {
               ) : (
                 friends.map((f) => (
                   <View key={f.userId} style={styles.listRowItem}>
-                    <View style={styles.rowInitialCircle}>
-                      <Text style={styles.rowInitialText}>
-                        {(f.username?.charAt(0) || 'B').toUpperCase()}
-                      </Text>
-                    </View>
+                    <Avatar
+                      uri={f.avatarUrl || f.avatar || null}
+                      name={f.username || 'B'}
+                      size="sm"
+                      style={{ marginRight: 10, flexShrink: 0 }}
+                    />
                     <View style={{ flex: 1, marginRight: 10 }}>
                       <Text style={styles.rowTitle} numberOfLines={1}>@{f.username}</Text>
                       <Text style={styles.rowSub} numberOfLines={1}>Bạn bè</Text>
@@ -878,11 +931,12 @@ const ConversationDetailsScreen = () => {
             >
               {members.map((m) => (
                 <View key={m.userId} style={styles.listRowItem}>
-                  <View style={styles.rowInitialCircle}>
-                    <Text style={styles.rowInitialText}>
-                      {(m.name?.charAt(0) || 'R').toUpperCase()}
-                    </Text>
-                  </View>
+                  <Avatar
+                    uri={m.avatar || null}
+                    name={m.nickname || m.username || m.name || 'R'}
+                    size="sm"
+                    style={{ marginRight: 10, flexShrink: 0 }}
+                  />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.rowTitle} numberOfLines={1}>
                       {m.nickname || m.username || m.name}
@@ -983,7 +1037,12 @@ const ConversationDetailsScreen = () => {
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.mediaTabBtn, mediaTab === 'links' && styles.mediaTabBtnActive]}
-                onPress={() => setMediaTab('links')}
+                onPress={() => {
+                  setMediaTab('links');
+                  if (sharedLinks.length === 0 && !linksLoading) {
+                    void loadSharedLinks();
+                  }
+                }}
               >
                 <Text style={[styles.mediaTabText, mediaTab === 'links' && styles.mediaTabTextActive]}>
                   {sharedLinks.length > 0 ? `Liên kết (${sharedLinks.length})` : 'Liên kết'}
@@ -1374,6 +1433,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 6,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
     overflow: 'hidden',
   },
   aaIconText: {
@@ -1399,6 +1463,11 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.borderLight,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
     overflow: 'hidden',
     marginBottom: 14,
   },

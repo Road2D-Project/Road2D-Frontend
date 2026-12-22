@@ -119,6 +119,8 @@ export interface Trip {
   leaderId: string;
   members: TripMember[];
   coverImage?: string;
+  hidden?: boolean;
+  timePhase?: 'upcoming' | 'ongoing' | 'past' | null;
   myRole?: BackendTripRole;
   myMembershipStatus?: MembershipStatus;
   createdAt?: string;
@@ -149,6 +151,8 @@ export interface BackendTripResponse {
   totalDistance: number;
   note: string;
   imageUrl?: string;
+  hidden?: boolean;
+  timePhase?: 'upcoming' | 'ongoing' | 'past' | null;
   myRole?: BackendTripRole;
   origin?: TripRouteEndpoint | null;
   destination?: TripRouteEndpoint | null;
@@ -165,6 +169,7 @@ export interface BackendTripMemberResponse {
   tripName?: string;
   userId: string;
   username?: string;
+  avatarUrl?: string;
   assignedBranchId?: string;
   nickname: string;
   role: BackendTripRole;

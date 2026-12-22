@@ -6,7 +6,6 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Image,
   ActivityIndicator,
   RefreshControl,
   StatusBar,
@@ -15,6 +14,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { Avatar } from '../../components/ui/Avatar';
+import { ResilientImage } from '../../components/common/ResilientImage';
+import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { isSameId } from '../../utils/idUtils';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { FriendsScreenNavigationProp, FriendsRouteProp } from '../../types/navigation';
 import friendService, {
@@ -59,6 +62,12 @@ const FriendsScreen = () => {
   const [activeTab, setActiveTab] = useState<FriendTab>(route.params?.initialTab || 'friends');
   const [requestBox, setRequestBox] = useState<'in' | 'out'>('in');
 
+  useEffect(() => {
+    if (route.params?.initialTab) {
+      setActiveTab(route.params.initialTab);
+    }
+  }, [route.params?.initialTab]);
+
   const [friends, setFriends] = useState<FriendItem[]>([]);
   const [friendFilter, setFriendFilter] = useState('');
   const [incomingReqs, setIncomingReqs] = useState<FriendRequestItem[]>([]);
@@ -88,6 +97,7 @@ const FriendsScreen = () => {
     email?: string;
     numberPhone?: string;
     avatarUrl?: string;
+    coverUrl?: string;
     error?: string;
   }>({ visible: false, loading: false });
   const [busyViewingFollow, setBusyViewingFollow] = useState(false);
@@ -220,6 +230,7 @@ const FriendsScreen = () => {
         email: profile.email?.trim() || undefined,
         numberPhone: profile.numberPhone?.trim() || undefined,
         avatarUrl: profile.avatarUrl,
+        coverUrl: profile.coverUrl,
       });
     } catch (err: unknown) {
       setViewingUser((prev) => ({
@@ -231,7 +242,7 @@ const FriendsScreen = () => {
   };
 
   const handleToggleFollowViewingUser = async () => {
-    if (!viewingUser.userId || viewingUser.userId === currentUserId || busyViewingFollow) return;
+    if (!viewingUser.userId || isSameId(viewingUser.userId, currentUserId) || busyViewingFollow) return;
     const nextFollowing = !viewingUser.viewerIsFollowing;
     setBusyViewingFollow(true);
     try {
@@ -500,7 +511,7 @@ const FriendsScreen = () => {
                     style={styles.itemLeft}
                     onPress={() => handleOpenUserProfile(f.userId, f.username)}
                   >
-                    <Image source={{ uri: f.avatar }} style={styles.avatar} />
+                    <Avatar uri={f.avatar || null} name={f.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.username} numberOfLines={1}>
                         @{f.username}
@@ -566,6 +577,35 @@ const FriendsScreen = () => {
           >
             {loading ? (
               <ListLoadingState message="Đang tải lời mời kết bạn..." count={3} />
+            ) : loadError ? (
+              <View style={styles.emptyBox}>
+                <Ionicons name="alert-circle-outline" size={34} color={C.danger} />
+                <Text style={styles.emptyTitle}>Lỗi kết nối</Text>
+                <Text selectable style={styles.emptySub}>{loadError}</Text>
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                  <TouchableOpacity
+                    style={styles.acceptBtn}
+                    onPress={() => {
+                      setLoading(true);
+                      loadAllFriendData();
+                    }}
+                  >
+                    <Text style={styles.acceptBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                      Thử lại
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.rejectBtn}
+                    onPress={() => {
+                      void copyOrShareErrorReport('Lỗi tải lời mời kết bạn', loadError);
+                    }}
+                  >
+                    <Text style={styles.rejectBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                      Sao chép lỗi
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
             ) : requestBox === 'in' ? (
               incomingReqs.length === 0 ? (
                 <View style={styles.emptyBox}>
@@ -582,7 +622,7 @@ const FriendsScreen = () => {
                       style={styles.itemLeft}
                       onPress={() => handleOpenUserProfile(req.userId, req.username)}
                     >
-                      <Image source={{ uri: req.avatar }} style={styles.avatar} />
+                      <Avatar uri={req.avatar || null} name={req.username} size="md" style={styles.avatar} />
                       <View style={{ flex: 1 }}>
                         <Text style={styles.username} numberOfLines={1}>
                           @{req.username}
@@ -628,7 +668,7 @@ const FriendsScreen = () => {
                     style={styles.itemLeft}
                     onPress={() => handleOpenUserProfile(req.userId, req.username)}
                   >
-                    <Image source={{ uri: req.avatar }} style={styles.avatar} />
+                    <Avatar uri={req.avatar || null} name={req.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.username} numberOfLines={1}>
                         @{req.username}
@@ -661,10 +701,11 @@ const FriendsScreen = () => {
             <Feather name="search" size={18} color={C.primary} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Nhập tên tài khoản để tìm kiếm..."
-              placeholderTextColor="#A0938C"
+              placeholder="Tìm theo username hoặc số điện thoại đầy đủ..."
+              placeholderTextColor={C.sub}
               value={searchQuery}
               onChangeText={handleSearchUsers}
+              maxLength={64}
               autoCapitalize="none"
               autoCorrect={false}
             />
@@ -724,7 +765,7 @@ const FriendsScreen = () => {
                     style={styles.itemLeft}
                     onPress={() => handleOpenUserProfile(hit.userId, hit.username)}
                   >
-                    <Image source={{ uri: hit.avatar }} style={styles.avatar} />
+                    <Avatar uri={hit.avatar || null} name={hit.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.username} numberOfLines={1}>
                         @{hit.username}
@@ -747,16 +788,22 @@ const FriendsScreen = () => {
                     </View>
                   ) : hit.relation === 'outgoing' ? (
                     <TouchableOpacity
-                      style={styles.rejectBtn}
+                      style={[styles.rejectBtn, actionUserId === hit.userId && { opacity: 0.65 }]}
                       disabled={actionUserId === hit.userId}
                       onPress={() => handleCancelRequest(hit.userId)}
                     >
-                      <Text style={styles.rejectBtnText}>Huỷ gửi</Text>
+                      {actionUserId === hit.userId ? (
+                        <ActivityIndicator size="small" color={C.primary} />
+                      ) : (
+                        <Text style={styles.rejectBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                          Huỷ gửi
+                        </Text>
+                      )}
                     </TouchableOpacity>
                   ) : hit.relation === 'incoming' ? (
                     <View style={styles.actionGroup}>
                       <TouchableOpacity
-                        style={styles.acceptBtn}
+                        style={[styles.acceptBtn, actionUserId === hit.userId && { opacity: 0.65 }]}
                         disabled={actionUserId === hit.userId}
                         onPress={() =>
                           handleRespondRequest(
@@ -765,7 +812,13 @@ const FriendsScreen = () => {
                           )
                         }
                       >
-                        <Text style={styles.acceptBtnText}>Chấp nhận</Text>
+                        {actionUserId === hit.userId ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.acceptBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                            Chấp nhận
+                          </Text>
+                        )}
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.rejectBtn}
@@ -804,100 +857,138 @@ const FriendsScreen = () => {
         onRequestClose={() => setViewingUser({ visible: false, loading: false })}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalBox}>
+          <View style={[styles.modalBox, styles.profileModalBox]}>
             {viewingUser.loading ? (
-              <ActivityIndicator size="large" color={C.primary} style={{ marginVertical: 20 }} />
+              <ActivityIndicator size="large" color={C.primary} style={{ marginVertical: 28 }} />
             ) : (
               <>
-                <Image
-                  source={{
-                    uri:
-                      viewingUser.avatarUrl ||
-                      `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                        viewingUser.displayName || viewingUser.username || 'User'
-                      )}&background=CD8554&color=fff`,
-                  }}
-                  style={styles.profileModalAvatar}
-                />
-                <Text style={styles.modalTitle} numberOfLines={2}>
-                  {viewingUser.displayName || viewingUser.username}
-                </Text>
-                {viewingUser.username ? (
-                  <Text style={styles.profileUsernameSub}>@{viewingUser.username}</Text>
-                ) : null}
-                {viewingUser.error ? (
-                  <Text selectable style={[styles.modalMessage, { color: C.danger }]}>{viewingUser.error}</Text>
-                ) : null}
-                {viewingUser.bio?.trim() ? (
-                  <Text style={styles.modalMessage}>{viewingUser.bio.trim()}</Text>
-                ) : null}
-                {viewingUser.vehicleName?.trim() ? (
-                  <Text style={styles.profileMetaLine}>
-                    Phương tiện: {viewingUser.vehicleName.trim()}
-                  </Text>
-                ) : null}
-                {typeof viewingUser.followerCount === 'number' ||
-                  typeof viewingUser.followingCount === 'number' ? (
-                  <View style={styles.profileStatsRow}>
-                    <View style={styles.profileStatItem}>
-                      <Text style={styles.profileStatNum}>
-                        {viewingUser.followerCount ?? 0}
-                      </Text>
-                      <Text style={styles.profileStatLbl}>Người theo dõi</Text>
-                    </View>
-                    <View style={styles.profileStatDivider} />
-                    <View style={styles.profileStatItem}>
-                      <Text style={styles.profileStatNum}>
-                        {viewingUser.followingCount ?? 0}
-                      </Text>
-                      <Text style={styles.profileStatLbl}>Đang theo dõi</Text>
-                    </View>
-                  </View>
-                ) : null}
-                {viewingUser.email?.trim() ? (
-                  <Text style={styles.modalMessage}>Email: {viewingUser.email.trim()}</Text>
-                ) : null}
-                {viewingUser.numberPhone?.trim() ? (
-                  <Text style={styles.modalMessage}>SĐT: {viewingUser.numberPhone.trim()}</Text>
-                ) : null}
-                {viewingUser.userId && viewingUser.userId !== currentUserId ? (
+                <View style={styles.profileModalCover}>
+                  {viewingUser.coverUrl ? (
+                    <ResilientImage
+                      uri={viewingUser.coverUrl}
+                      style={StyleSheet.absoluteFill}
+                      containerStyle={StyleSheet.absoluteFill}
+                      overlay={
+                        <CardScrimGradient
+                          id="friendProfileCoverScrim"
+                          opacityTop={0.28}
+                          opacityMid={0.18}
+                          opacityBottom={0.45}
+                        />
+                      }
+                      fallback={
+                        <TerracottaCoverGradient variant="hero" id="friendProfileCoverGrad" />
+                      }
+                    />
+                  ) : (
+                    <TerracottaCoverGradient variant="hero" id="friendProfileCoverGrad" />
+                  )}
                   <TouchableOpacity
-                    style={[
-                      viewingUser.viewerIsFollowing
-                        ? styles.profileFollowOutlineBtn
-                        : styles.profileFollowBtn,
-                      busyViewingFollow && { opacity: 0.65 },
-                    ]}
-                    disabled={busyViewingFollow}
-                    onPress={() => void handleToggleFollowViewingUser()}
+                    style={styles.profileModalCoverClose}
+                    onPress={() => setViewingUser({ visible: false, loading: false })}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Đóng hồ sơ"
                   >
-                    {busyViewingFollow ? (
-                      <ActivityIndicator
-                        size="small"
-                        color={viewingUser.viewerIsFollowing ? C.primary : '#FFFFFF'}
-                      />
-                    ) : (
-                      <Text
-                        style={
-                          viewingUser.viewerIsFollowing
-                            ? styles.profileFollowOutlineBtnText
-                            : styles.modalPrimaryBtnText
-                        }
-                      >
-                        {viewingUser.viewerIsFollowing ? 'Đang theo dõi' : 'Theo dõi'}
-                      </Text>
-                    )}
+                    <Ionicons name="close" size={18} color="#FFFFFF" />
                   </TouchableOpacity>
-                ) : null}
-                <Text style={styles.modalSubText}>Thành viên cộng đồng phượt thủ Road2D</Text>
+                </View>
+                <View style={styles.profileModalInner}>
+                  <Avatar
+                    uri={viewingUser.avatarUrl || null}
+                    name={viewingUser.displayName || viewingUser.username || 'User'}
+                    size="lg"
+                    style={[styles.profileModalAvatar, styles.profileModalAvatarOverlap]}
+                  />
+                  <Text style={styles.modalTitle} numberOfLines={2}>
+                    {viewingUser.displayName || viewingUser.username}
+                  </Text>
+                  {viewingUser.username ? (
+                    <Text style={styles.profileUsernameSub}>@{viewingUser.username}</Text>
+                  ) : null}
+                  {viewingUser.error ? (
+                    <Text selectable style={[styles.modalMessage, { color: C.danger }]}>{viewingUser.error}</Text>
+                  ) : null}
+                  {viewingUser.bio?.trim() ? (
+                    <Text style={styles.modalMessage}>{viewingUser.bio.trim()}</Text>
+                  ) : null}
+                  {viewingUser.vehicleName?.trim() ? (
+                    <Text style={styles.profileMetaLine}>
+                      Phương tiện: {viewingUser.vehicleName.trim()}
+                    </Text>
+                  ) : null}
+                  {typeof viewingUser.followerCount === 'number' ||
+                    typeof viewingUser.followingCount === 'number' ? (
+                    <View style={styles.profileStatsRow}>
+                      <View style={styles.profileStatItem}>
+                        <Text style={styles.profileStatNum}>
+                          {viewingUser.followerCount ?? 0}
+                        </Text>
+                        <Text style={styles.profileStatLbl}>Người theo dõi</Text>
+                      </View>
+                      <View style={styles.profileStatDivider} />
+                      <View style={styles.profileStatItem}>
+                        <Text style={styles.profileStatNum}>
+                          {viewingUser.followingCount ?? 0}
+                        </Text>
+                        <Text style={styles.profileStatLbl}>Đang theo dõi</Text>
+                      </View>
+                    </View>
+                  ) : null}
+                  {viewingUser.email?.trim() ? (
+                    <Text style={styles.modalMessage}>Email: {viewingUser.email.trim()}</Text>
+                  ) : null}
+                  {viewingUser.numberPhone?.trim() ? (
+                    <Text style={styles.modalMessage}>SĐT: {viewingUser.numberPhone.trim()}</Text>
+                  ) : null}
+                  {viewingUser.userId && !isSameId(viewingUser.userId, currentUserId) ? (
+                    <TouchableOpacity
+                      style={[
+                        viewingUser.viewerIsFollowing
+                          ? styles.profileFollowOutlineBtn
+                          : styles.profileFollowBtn,
+                        busyViewingFollow && { opacity: 0.65 },
+                      ]}
+                      disabled={busyViewingFollow}
+                      onPress={() => void handleToggleFollowViewingUser()}
+                    >
+                      {busyViewingFollow ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={viewingUser.viewerIsFollowing ? C.primary : '#FFFFFF'}
+                        />
+                      ) : (
+                        <Text
+                          style={
+                            viewingUser.viewerIsFollowing
+                              ? styles.profileFollowOutlineBtnText
+                              : styles.modalPrimaryBtnText
+                          }
+                        >
+                          {viewingUser.viewerIsFollowing ? 'Đang theo dõi' : 'Theo dõi'}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                  <Text style={styles.modalSubText}>Thành viên cộng đồng phượt thủ Road2D</Text>
+                  <TouchableOpacity
+                    style={styles.modalPrimaryBtn}
+                    onPress={() => setViewingUser({ visible: false, loading: false })}
+                  >
+                    <Text style={styles.modalPrimaryBtnText}>Đóng</Text>
+                  </TouchableOpacity>
+                </View>
               </>
             )}
-            <TouchableOpacity
-              style={styles.modalPrimaryBtn}
-              onPress={() => setViewingUser({ visible: false, loading: false })}
-            >
-              <Text style={styles.modalPrimaryBtnText}>Đóng</Text>
-            </TouchableOpacity>
+            {viewingUser.loading ? (
+              <View style={styles.profileModalFooterPad}>
+                <TouchableOpacity
+                  style={styles.modalPrimaryBtn}
+                  onPress={() => setViewingUser({ visible: false, loading: false })}
+                >
+                  <Text style={styles.modalPrimaryBtnText}>Đóng</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
         </View>
       </Modal>
@@ -1123,6 +1214,11 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     borderWidth: 1,
     borderColor: C.borderLight,
+    shadowColor: C.heading,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
     overflow: 'hidden',
   },
   itemLeft: {
@@ -1173,10 +1269,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   acceptBtn: {
+    minHeight: 36,
     backgroundColor: C.primary,
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
   acceptBtnText: {
     fontSize: 12.5,
@@ -1184,12 +1284,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   rejectBtn: {
-    backgroundColor: '#FAF5EE',
+    minHeight: 36,
+    backgroundColor: colors.surface,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
   rejectBtnText: {
     fontSize: 12.5,
@@ -1197,9 +1301,13 @@ const styles = StyleSheet.create({
     color: C.sub,
   },
   friendBadge: {
+    minHeight: 32,
     backgroundColor: '#E8F5E9',
     paddingHorizontal: 10,
     paddingVertical: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
     borderRadius: 10,
   },
   friendBadgeText: {
@@ -1232,6 +1340,42 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderWidth: 2,
     borderColor: C.primary,
+  },
+  profileModalBox: {
+    padding: 0,
+    paddingBottom: 20,
+    alignItems: 'stretch',
+  },
+  profileModalCover: {
+    width: '100%',
+    height: 92,
+    backgroundColor: C.borderLight,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  profileModalCoverClose: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(28, 17, 10, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  profileModalInner: {
+    paddingHorizontal: 22,
+    alignItems: 'center',
+  },
+  profileModalFooterPad: {
+    paddingHorizontal: 22,
+  },
+  profileModalAvatarOverlap: {
+    marginTop: -38,
+    borderWidth: 3,
+    borderColor: C.card,
   },
   modalTitle: {
     fontSize: 18,

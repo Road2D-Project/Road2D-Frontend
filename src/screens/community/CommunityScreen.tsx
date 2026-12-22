@@ -25,6 +25,9 @@ import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
 import { ResilientImage } from '../../components/common/ResilientImage';
+import { MediaLightboxModal } from '../../components/common/MediaLightboxModal';
+import { TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
 import socialService, {
   PostItem,
@@ -157,28 +160,6 @@ const formatRelativeTime = (iso?: string): string => {
 
 const VideoWebView = WebView as unknown as React.ComponentType<any>;
 
-const UserInitialBadge = ({
-  username,
-  size = 38,
-}: {
-  username?: string;
-  size?: number;
-}) => {
-  const letter = (username?.trim().charAt(0) || 'R').toUpperCase();
-  return (
-    <View
-      style={[
-        styles.initialAvatar,
-        { width: size, height: size, borderRadius: size / 2 },
-      ]}
-    >
-      <Text style={[styles.initialAvatarText, { fontSize: Math.round(size * 0.42) }]}>
-        {letter}
-      </Text>
-    </View>
-  );
-};
-
 const CommunityScreen = () => {
   const navigation = useNavigation<CommunityScreenNavigationProp>();
   const currentUser = useAuthStore((s) => s.user);
@@ -229,6 +210,7 @@ const CommunityScreen = () => {
     bio?: string;
     vehicleName?: string;
     avatarUrl?: string;
+    coverUrl?: string;
     followerCount?: number;
     followingCount?: number;
     viewerIsFollowing?: boolean;
@@ -322,11 +304,12 @@ const CommunityScreen = () => {
       tab: FeedTab,
       isRefresh = false,
       appendCursor?: string,
-      overrideType?: PostType | undefined,
+      overrideType?: PostType | null | undefined,
       overrideLocation?: { id: string; name: string } | null
     ) => {
       const reqId = ++feedReqIdRef.current;
-      const effectiveType = overrideType === undefined ? filterType : overrideType;
+      const effectiveType =
+        overrideType === null ? undefined : overrideType === undefined ? filterType : overrideType;
       const effectiveLoc = overrideLocation === undefined ? filterLocation : overrideLocation;
 
       if (appendCursor) {
@@ -558,6 +541,7 @@ const CommunityScreen = () => {
         bio: profile.bio || '',
         vehicleName: profile.vehicleName || '',
         avatarUrl: profile.avatarUrl,
+        coverUrl: profile.coverUrl,
         followerCount: profile.followerCount,
         followingCount: profile.followingCount,
         viewerIsFollowing: profile.viewerIsFollowing,
@@ -708,8 +692,8 @@ const CommunityScreen = () => {
       setComments((prev) => [...prev, ...page.items]);
       setCommentsHasMore(page.hasMore);
       setCommentCursor(page.nextCursor);
-    } catch {
-      // ignore load more error silently
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tải thêm bình luận', err, 'Vui lòng thử lại sau.');
     } finally {
       setCommentsLoading(false);
     }
@@ -991,7 +975,12 @@ const CommunityScreen = () => {
             }}
             activeOpacity={0.8}
           >
-            <UserInitialBadge username={post.author?.username} size={40} />
+            <Avatar
+              uri={post.author?.avatarUrl || null}
+              name={post.author?.username || 'R'}
+              size="md"
+              style={styles.postAuthorAvatar}
+            />
           </TouchableOpacity>
           <View style={styles.postAuthorInfo}>
             <View style={styles.postAuthorNameRow}>
@@ -1142,6 +1131,11 @@ const CommunityScreen = () => {
                   </Text>
                 </View>
               ) : null}
+              {att.available && typeof att.totalDistance === 'number' && att.totalDistance > 0 ? (
+                <Text style={styles.tripAttMetaText} numberOfLines={1}>
+                  {`Quãng đường: ${Math.round((att.totalDistance / 1000) * 10) / 10} km`}
+                </Text>
+              ) : null}
               {att.available && durationText ? (
                 <Text style={styles.tripAttMetaText} numberOfLines={1}>
                   {`Thời gian: ${durationText}`}
@@ -1210,6 +1204,15 @@ const CommunityScreen = () => {
                 <Text style={styles.ratingPopoverHintText}>
                   Chỉ thành viên đã tham gia chuyến đi sau khi chuyến đi hoàn thành mới có thể đánh giá sao.
                 </Text>
+                {post.viewerRating != null ? (
+                  <TouchableOpacity
+                    style={styles.ratingPopoverRemoveBtn}
+                    disabled={busyRatingPostId === post.id}
+                    onPress={() => void handleRemovePostRating(post)}
+                  >
+                    <Text style={styles.removeRatingText}>Gỡ</Text>
+                  </TouchableOpacity>
+                ) : null}
                 <TouchableOpacity
                   onPress={() => setRatingPopoverPostId(null)}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -1652,7 +1655,12 @@ const CommunityScreen = () => {
                   return (
                     <View key={c.id} style={styles.commentCard}>
                       <View style={styles.commentTopRow}>
-                        <UserInitialBadge username={c.author?.username} size={32} />
+                        <Avatar
+                          uri={c.author?.avatarUrl || null}
+                          name={c.author?.username || 'R'}
+                          size="sm"
+                          style={styles.commentAvatar}
+                        />
                         <View style={styles.commentBubble}>
                           <Text style={styles.commentAuthor} numberOfLines={1}>
                             {isDeleted ? 'Bình luận đã bị xoá' : c.author?.username || 'Thành viên'}
@@ -1725,7 +1733,12 @@ const CommunityScreen = () => {
 
                       {replies.map((rep) => (
                         <View key={rep.id} style={styles.replyCard}>
-                          <UserInitialBadge username={rep.author?.username} size={26} />
+                          <Avatar
+                            uri={rep.author?.avatarUrl || null}
+                            name={rep.author?.username || 'R'}
+                            size="sm"
+                            style={styles.replyAvatar}
+                          />
                           <View style={{ flex: 1, marginLeft: 8 }}>
                             <Text style={styles.commentAuthor} numberOfLines={1}>
                               {rep.author?.username || 'Thành viên'}
@@ -2024,16 +2037,32 @@ const CommunityScreen = () => {
         onRequestClose={() => setAuthorModal({ visible: false, loading: false })}
       >
         <View style={styles.authorModalOverlay}>
-          <View style={styles.authorModalCard}>
+          <View style={[styles.authorModalCard, styles.authorModalCardFlush]}>
             {authorModal.loading ? (
-              <ActivityIndicator size="large" color={colors.primary} style={{ marginVertical: 20 }} />
+              <ActivityIndicator size="large" color={colors.primary} style={{ marginVertical: 28 }} />
             ) : (
               <>
-                {authorModal.avatarUrl ? (
-                  <Image source={{ uri: authorModal.avatarUrl }} style={styles.authorModalAvatar} />
-                ) : (
-                  <UserInitialBadge username={authorModal.displayName || authorModal.username} size={68} />
-                )}
+                <View style={styles.authorModalCover}>
+                  {authorModal.coverUrl ? (
+                    <ResilientImage
+                      uri={authorModal.coverUrl}
+                      style={StyleSheet.absoluteFill}
+                      containerStyle={StyleSheet.absoluteFill}
+                      fallback={
+                        <TerracottaCoverGradient variant="hero" id="communityAuthorCoverGrad" />
+                      }
+                    />
+                  ) : (
+                    <TerracottaCoverGradient variant="hero" id="communityAuthorCoverGrad" />
+                  )}
+                </View>
+                <View style={styles.authorModalInner}>
+                  <Avatar
+                    uri={authorModal.avatarUrl || null}
+                    name={authorModal.displayName || authorModal.username || 'R'}
+                    size="lg"
+                    style={[styles.authorModalAvatar, styles.authorModalAvatarOverlap]}
+                  />
                 <Text style={styles.authorModalTitle} numberOfLines={2}>
                   {authorModal.displayName || authorModal.username}
                 </Text>
@@ -2096,123 +2125,44 @@ const CommunityScreen = () => {
                     </Text>
                   </TouchableOpacity>
                 ) : null}
+                  <TouchableOpacity
+                    style={styles.authorModalCloseBtn}
+                    onPress={() => setAuthorModal({ visible: false, loading: false })}
+                  >
+                    <Text style={styles.authorModalCloseText}>Đóng</Text>
+                  </TouchableOpacity>
+                </View>
               </>
             )}
-            <TouchableOpacity
-              style={styles.authorModalCloseBtn}
-              onPress={() => setAuthorModal({ visible: false, loading: false })}
-            >
-              <Text style={styles.authorModalCloseText}>Đóng</Text>
-            </TouchableOpacity>
+            {authorModal.loading ? (
+              <View style={styles.authorModalFooterPad}>
+                <TouchableOpacity
+                  style={styles.authorModalCloseBtn}
+                  onPress={() => setAuthorModal({ visible: false, loading: false })}
+                >
+                  <Text style={styles.authorModalCloseText}>Đóng</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
         </View>
       </Modal>
 
-      {/* Modal xem full ảnh / video theo gallery (xem được cả ảnh #5+ sau badge +N) */}
-      <Modal
-        visible={!!previewGallery}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPreviewGallery(null)}
-      >
-        <View style={styles.lightboxOverlay}>
-          <TouchableOpacity style={styles.lightboxCloseBtn} onPress={() => setPreviewGallery(null)}>
-            <Ionicons name="close" size={26} color="#FFFFFF" />
-          </TouchableOpacity>
-          {previewGallery && previewGallery.assets.length > 1 ? (
-            <View
-              style={{
-                position: 'absolute',
-                top: 52,
-                alignSelf: 'center',
-                paddingHorizontal: 12,
-                paddingVertical: 4,
-                borderRadius: 12,
-                backgroundColor: 'rgba(0,0,0,0.55)',
-                zIndex: 10,
-              }}
-            >
-              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>
-                {previewGallery.index + 1} / {previewGallery.assets.length}
-              </Text>
-            </View>
-          ) : null}
-          {previewGallery?.assets[previewGallery.index] ? (() => {
-            const activeAsset = previewGallery.assets[previewGallery.index];
-            return activeAsset.contentType?.startsWith('video/') ? (
-              <View style={styles.videoPlayerWrap}>
-                <VideoWebView
-                  source={{
-                    html: `<!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video controls autoplay playsinline style="max-width:100%;max-height:100%;" src="${activeAsset.url}"></video></body></html>`,
-                  }}
-                  style={{ flex: 1, backgroundColor: '#000' }}
-                  allowsInlineMediaPlayback
-                />
-              </View>
-            ) : (
-              <ResilientImage
-                uri={activeAsset.url}
-                assetId={activeAsset.assetId}
-                style={styles.lightboxImage}
-                resizeMode="contain"
-                showRetry
-              />
-            );
-          })() : null}
-          {previewGallery && previewGallery.assets.length > 1 ? (
-            <>
-              {previewGallery.index > 0 ? (
-                <TouchableOpacity
-                  style={{
-                    position: 'absolute',
-                    left: 14,
-                    top: '48%',
-                    width: 42,
-                    height: 42,
-                    borderRadius: 21,
-                    backgroundColor: 'rgba(0,0,0,0.55)',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    zIndex: 10,
-                  }}
-                  onPress={() =>
-                    setPreviewGallery((prev) =>
-                      prev ? { ...prev, index: Math.max(0, prev.index - 1) } : null
-                    )
-                  }
-                >
-                  <Ionicons name="chevron-back" size={24} color="#FFFFFF" />
-                </TouchableOpacity>
-              ) : null}
-              {previewGallery.index < previewGallery.assets.length - 1 ? (
-                <TouchableOpacity
-                  style={{
-                    position: 'absolute',
-                    right: 14,
-                    top: '48%',
-                    width: 42,
-                    height: 42,
-                    borderRadius: 21,
-                    backgroundColor: 'rgba(0,0,0,0.55)',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    zIndex: 10,
-                  }}
-                  onPress={() =>
-                    setPreviewGallery((prev) =>
-                      prev
-                        ? { ...prev, index: Math.min(prev.assets.length - 1, prev.index + 1) }
-                        : null
-                    )
-                  }
-                >
-                  <Ionicons name="chevron-forward" size={24} color="#FFFFFF" />
-                </TouchableOpacity>
-              ) : null}
-            </>
-          ) : null}
-        </View>
-      </Modal>
+      {/* Modal xem full ảnh / video theo gallery (dùng chung MediaLightboxModal) */}
+      <MediaLightboxModal
+        assets={
+          previewGallery
+            ? previewGallery.assets.map((a) => ({
+                url: a.url,
+                assetId: a.assetId,
+                assetName: a.assetName,
+                contentType: a.contentType,
+              }))
+            : undefined
+        }
+        initialIndex={previewGallery?.index ?? 0}
+        onClose={() => setPreviewGallery(null)}
+      />
     </SafeAreaView>
   );
 };
@@ -2317,15 +2267,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
-  initialAvatar: {
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
+  postAuthorAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    flexShrink: 0,
   },
-  initialAvatarText: {
-    color: '#FFFFFF',
-    fontWeight: '800',
+  commentAvatar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    flexShrink: 0,
+  },
+  replyAvatar: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    flexShrink: 0,
   },
   postAuthorInfo: {
     flex: 1,
@@ -2782,7 +2740,7 @@ const styles = StyleSheet.create({
   },
   filterScrollContent: {
     paddingHorizontal: 16,
-    gap: 8,
+    gap: 7,
   },
   filterChip: {
     flexDirection: 'row',
@@ -2791,7 +2749,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 16,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 6,
     overflow: 'hidden',
   },
@@ -2884,7 +2842,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     overflow: 'hidden',
     elevation: 6,
-    shadowColor: '#000',
+    shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.14,
     shadowRadius: 8,
@@ -3043,6 +3001,29 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     overflow: 'hidden',
+  },
+  authorModalCardFlush: {
+    padding: 0,
+    paddingBottom: 20,
+    alignItems: 'stretch',
+  },
+  authorModalCover: {
+    width: '100%',
+    height: 92,
+    backgroundColor: colors.borderLight,
+    overflow: 'hidden',
+  },
+  authorModalInner: {
+    paddingHorizontal: 22,
+    alignItems: 'center',
+  },
+  authorModalFooterPad: {
+    paddingHorizontal: 22,
+  },
+  authorModalAvatarOverlap: {
+    marginTop: -34,
+    borderWidth: 3,
+    borderColor: colors.card,
   },
   authorModalAvatar: {
     width: 68,

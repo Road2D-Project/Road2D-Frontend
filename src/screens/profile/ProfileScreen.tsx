@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TouchableOpacity,
   Alert,
   StatusBar,
@@ -23,15 +22,16 @@ import * as ImagePicker from 'expo-image-picker';
 import type { ProfileScreenNavigationProp } from '../../types/navigation';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTripStore } from '../../store/useTripStore';
-import { useSimulationStore } from '../../store/useSimulationStore';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { clearRuntimeCache } from '../../services/storage/runtimeCache';
 import { clearGoongCaches } from '../../services/api/goongMapService';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
-import { TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
+import { Avatar } from '../../components/ui/Avatar';
+import { isSameId } from '../../utils/idUtils';
 import authService from '../../services/api/authService';
 import friendService from '../../services/api/friendService';
 import socialService, { FollowItem } from '../../services/api/socialService';
@@ -86,6 +86,7 @@ const ProfileScreen = () => {
   const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   const [friendsCountError, setFriendsCountError] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
 
   // Edit Profile Modal (đồng bộ trực tiếp lên Backend PATCH /v1/auth/user/me)
   const [showEditModal, setShowEditModal] = useState(false);
@@ -222,7 +223,7 @@ const ProfileScreen = () => {
   };
 
   const handleToggleFollowInList = async (targetUserId: string) => {
-    if (!targetUserId || targetUserId === user?.id || busyFollowUserId) return;
+    if (!targetUserId || isSameId(targetUserId, user?.id) || busyFollowUserId) return;
     const isFollowing = Boolean(myFollowingIds[targetUserId]);
     setBusyFollowUserId(targetUserId);
     try {
@@ -286,6 +287,7 @@ const ProfileScreen = () => {
             phone: me.numberPhone || undefined,
             avatar: me.avatarUrl || '',
             avatarUrl: me.avatarUrl,
+            coverUrl: me.coverUrl,
             followerCount: me.followerCount,
             followingCount: me.followingCount,
           });
@@ -326,7 +328,7 @@ const ProfileScreen = () => {
   }, [trips]);
 
   const recentTrips = useMemo(() => {
-    return trips.slice(0, 6);
+    return trips.filter((t) => !t.hidden).slice(0, 6);
   }, [trips]);
 
   const displayName =
@@ -459,6 +461,7 @@ const ProfileScreen = () => {
         phone: updated.numberPhone || undefined,
         avatar: updated.avatarUrl || '',
         avatarUrl: updated.avatarUrl,
+        coverUrl: updated.coverUrl,
         followerCount: updated.followerCount,
         followingCount: updated.followingCount,
       });
@@ -525,7 +528,6 @@ const ProfileScreen = () => {
       await tokenStorage.clearTokens();
       useAuthStore.getState().logout();
       useTripStore.getState().reset();
-      useSimulationStore.getState().stop();
       clearRuntimeCache();
       clearGoongCaches();
     }
@@ -547,26 +549,104 @@ const ProfileScreen = () => {
     }
   };
 
+  const handlePickAndUploadCover = async () => {
+    if (uploadingCover) return;
+    const performUpload = async () => {
+      try {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Thiếu quyền truy cập', 'Vui lòng cấp quyền thư viện ảnh để đổi ảnh bìa.');
+          return;
+        }
+        const picked = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          allowsEditing: true,
+          aspect: [16, 9],
+          quality: 0.72,
+        });
+        if (picked.canceled || !picked.assets?.[0]?.uri) return;
+        const asset = picked.assets[0];
+        setUploadingCover(true);
+        const url = await authService.uploadCoverFromUri(
+          asset.uri,
+          asset.mimeType || 'image/jpeg',
+          asset.fileSize
+        );
+        updateUser({ coverUrl: url });
+        Alert.alert('Thành công', 'Ảnh bìa hồ sơ đã được cập nhật.');
+      } catch (err: unknown) {
+        showErrorAlert('Lỗi tải ảnh bìa', err, 'Không thể cập nhật ảnh bìa hồ sơ.');
+      } finally {
+        setUploadingCover(false);
+      }
+    };
+
+    if (user?.coverUrl) {
+      Alert.alert('Ảnh bìa hồ sơ', 'Bạn muốn thay đổi hay gỡ ảnh bìa hiện tại?', [
+        { text: 'Chọn ảnh bìa mới', onPress: () => { void performUpload(); } },
+        {
+          text: 'Gỡ ảnh bìa',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setUploadingCover(true);
+              try {
+                await authService.deleteCover();
+                updateUser({ coverUrl: undefined });
+                Alert.alert('Đã gỡ ảnh bìa', 'Ảnh bìa hồ sơ đã được gỡ bỏ.');
+              } catch (err: unknown) {
+                showErrorAlert('Lỗi gỡ ảnh bìa', err, 'Không thể gỡ ảnh bìa hồ sơ.');
+              } finally {
+                setUploadingCover(false);
+              }
+            })();
+          },
+        },
+        { text: 'Huỷ', style: 'cancel' },
+      ]);
+      return;
+    }
+
+    await performUpload();
+  };
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <StatusBar barStyle="dark-content" />
       <ScrollView showsVerticalScrollIndicator={false} bounces={false}>
-        {/* Cover Banner đồng bộ hệ màu Road2D với gradient SVG editorial */}
+        {/* Cover Banner: hiển thị ảnh bìa thật từ R2 (coverUrl) hoặc gradient SVG editorial */}
         <View style={styles.coverContainer}>
-          <TerracottaCoverGradient variant="profile" id="profileCoverGrad" />
+          {user?.coverUrl ? (
+            <ResilientImage
+              uri={user.coverUrl}
+              style={StyleSheet.absoluteFill}
+              containerStyle={StyleSheet.absoluteFill}
+              overlay={
+                <CardScrimGradient
+                  id="profileCoverScrim"
+                  opacityTop={0.14}
+                  opacityMid={0.22}
+                  opacityBottom={0.48}
+                />
+              }
+              fallback={<TerracottaCoverGradient variant="profile" id="profileCoverGrad" />}
+            />
+          ) : (
+            <TerracottaCoverGradient variant="profile" id="profileCoverGrad" />
+          )}
           <TouchableOpacity
-            style={styles.coverEditBtn}
-            onPress={() =>
-              Alert.alert(
-                'Tính năng đang được cập nhật',
-                'Tính năng cập nhật ảnh bìa hồ sơ hiện chưa sẵn sàng. Bạn vẫn có thể cập nhật ảnh đại diện và thông tin hồ sơ khác.'
-              )
-            }
+            style={[styles.coverEditBtn, uploadingCover && { opacity: 0.7 }]}
+            disabled={uploadingCover}
+            onPress={() => void handlePickAndUploadCover()}
             activeOpacity={0.8}
           >
-            <Ionicons name="camera-outline" size={14} color="#FFFFFF" />
+            {uploadingCover ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Ionicons name="camera-outline" size={14} color="#FFFFFF" />
+            )}
             <Text style={styles.coverEditBtnText} numberOfLines={1} allowFontScaling={false}>
-              Đổi ảnh bìa
+              {uploadingCover ? 'Đang tải...' : 'Đổi ảnh bìa'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -580,13 +660,12 @@ const ProfileScreen = () => {
               disabled={uploadingAvatar}
               activeOpacity={0.85}
             >
-              {displayAvatar ? (
-                <Image source={{ uri: displayAvatar }} style={styles.avatar} />
-              ) : (
-                <View style={styles.avatarFallback}>
-                  <Text style={styles.avatarFallbackText}>{userInitial}</Text>
-                </View>
-              )}
+              <Avatar
+                uri={displayAvatar || null}
+                name={displayName || user?.username || 'R'}
+                size="lg"
+                style={styles.avatar}
+              />
               <View style={styles.levelBadge}>
                 {uploadingAvatar ? (
                   <ActivityIndicator size="small" color="#FFF" />
@@ -739,6 +818,7 @@ const ProfileScreen = () => {
               </Text>
             </View>
             <Text style={styles.changeVehicle}>{hasVehicleInfo ? 'Đổi xe' : 'Thêm xe'}</Text>
+            <Ionicons name="chevron-forward" size={16} color={C.primary} style={{ marginLeft: 4 }} />
           </TouchableOpacity>
 
           {/* Recent trips */}
@@ -763,21 +843,35 @@ const ProfileScreen = () => {
                     style={styles.tripCard}
                     onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
                   >
-                    {trip.coverImage ? (
-                      <ResilientImage
-                        uri={trip.coverImage}
-                        style={styles.tripImage}
-                        fallback={
-                          <View style={[styles.tripImage, styles.tripImageFallback]}>
-                            <Ionicons name="map-outline" size={26} color={C.primary} />
-                          </View>
-                        }
-                      />
-                    ) : (
-                      <View style={[styles.tripImage, styles.tripImageFallback]}>
-                        <Ionicons name="map-outline" size={26} color={C.primary} />
-                      </View>
-                    )}
+                    <View style={styles.tripImageWrap}>
+                      {trip.coverImage ? (
+                        <ResilientImage
+                          uri={trip.coverImage}
+                          style={styles.tripImage}
+                          containerStyle={StyleSheet.absoluteFill}
+                          overlay={
+                            <CardScrimGradient
+                              id={`profTripScrim_${trip.id}`}
+                              opacityTop={0.12}
+                              opacityMid={0.22}
+                              opacityBottom={0.72}
+                            />
+                          }
+                          fallback={
+                            <TerracottaCoverGradient variant="route" id={`profTripGrad_${trip.id}`} />
+                          }
+                        />
+                      ) : (
+                        <TerracottaCoverGradient variant="route" id={`profTripGrad_${trip.id}`} />
+                      )}
+                      {trip.distanceKm > 0 ? (
+                        <View style={styles.tripDistOverlayPill}>
+                          <Text style={styles.tripDistOverlayText} numberOfLines={1} allowFontScaling={false}>
+                            {trip.distanceKm} km
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <Text style={styles.tripName} numberOfLines={1}>
                       {trip.name}
                     </Text>
@@ -901,7 +995,17 @@ const ProfileScreen = () => {
                 <>
                   <View style={styles.modalAvatarRow}>
                     {displayAvatar ? (
-                      <Image source={{ uri: displayAvatar }} style={styles.modalAvatar} />
+                      <ResilientImage
+                        uri={displayAvatar}
+                        style={styles.modalAvatar}
+                        containerStyle={styles.modalAvatar}
+                        compact
+                        fallback={
+                          <View style={[styles.modalAvatar, styles.avatarFallback]}>
+                            <Text style={styles.editAvatarFallbackText}>{userInitial}</Text>
+                          </View>
+                        }
+                      />
                     ) : (
                       <View style={[styles.modalAvatar, styles.avatarFallback]}>
                         <Text style={styles.editAvatarFallbackText}>{userInitial}</Text>
@@ -918,13 +1022,15 @@ const ProfileScreen = () => {
                           {uploadingAvatar ? 'Đang tải ảnh...' : 'Tải ảnh đại diện mới'}
                         </Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.avatarDeleteBtn, uploadingAvatar && { opacity: 0.65 }]}
-                        onPress={handleDeleteAvatar}
-                        disabled={uploadingAvatar}
-                      >
-                        <Text style={styles.avatarDeleteText}>Gỡ ảnh hiện tại</Text>
-                      </TouchableOpacity>
+                      {displayAvatar ? (
+                        <TouchableOpacity
+                          style={[styles.avatarDeleteBtn, uploadingAvatar && { opacity: 0.65 }]}
+                          onPress={handleDeleteAvatar}
+                          disabled={uploadingAvatar}
+                        >
+                          <Text style={styles.avatarDeleteText}>Gỡ ảnh hiện tại</Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   </View>
 
@@ -1122,15 +1228,12 @@ const ProfileScreen = () => {
                     const isBusy = busyFollowUserId === u.id;
                     return (
                       <View key={u.id} style={styles.followRowItem}>
-                        {u.avatarUrl ? (
-                          <Image source={{ uri: u.avatarUrl }} style={styles.followRowAvatar} />
-                        ) : (
-                          <View style={[styles.followRowAvatar, styles.followRowAvatarFallback]}>
-                            <Text style={styles.followRowAvatarText}>
-                              {(labelName.charAt(0) || 'R').toUpperCase()}
-                            </Text>
-                          </View>
-                        )}
+                        <Avatar
+                          uri={u.avatarUrl || null}
+                          name={labelName}
+                          size="md"
+                          style={styles.followRowAvatar}
+                        />
                         <View style={{ flex: 1, marginRight: 10 }}>
                           <Text style={styles.followRowName} numberOfLines={1}>
                             {labelName}
@@ -1139,7 +1242,7 @@ const ProfileScreen = () => {
                             @{u.username}
                           </Text>
                         </View>
-                        {u.id !== user?.id && (
+                        {!isSameId(u.id, user?.id) && (
                           <TouchableOpacity
                             style={[
                               isFollowingThis
@@ -1529,6 +1632,12 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderWidth: 1,
     borderColor: C.border,
+    shadowColor: C.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
+    overflow: 'hidden',
   },
   vehicleIconWrap: {
     width: 42,
@@ -1622,6 +1731,30 @@ const styles = StyleSheet.create({
   },
   editModalScrollContent: {
     paddingBottom: 36,
+  },
+  tripImageWrap: {
+    width: '100%',
+    height: 82,
+    borderRadius: 12,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: colors.surface,
+    marginBottom: 6,
+  },
+  tripDistOverlayPill: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    backgroundColor: 'rgba(28, 17, 10, 0.62)',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  tripDistOverlayText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.textLight,
   },
   tripImageFallback: {
     backgroundColor: colors.surface,

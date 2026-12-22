@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   Animated,
   Easing,
-  Image,
   Platform,
   ScrollView,
   StatusBar,
@@ -26,13 +25,12 @@ import { LoadingScreen, ListLoadingState } from '../../components/common/Loading
 import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
+import { Avatar } from '../../components/ui/Avatar';
 import { useTripStore } from '../../store/useTripStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import tripService from '../../services/api/tripService';
 import friendService from '../../services/api/friendService';
-import groupService from '../../services/api/groupService';
-import { runtimeHiddenTripIds } from '../../services/storage/runtimeCache';
 import { getTripErrorMessage } from '../../utils/tripError';
 import { copyOrShareErrorReport } from '../../utils/apiError';
 import { colors } from '../../theme/colors';
@@ -106,26 +104,9 @@ const HomeScreen = () => {
       Promise.all([
         tripService.listMyTripInvitations().catch(() => []),
         friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
-        groupService.listMyGroupInvitations().catch(() => []),
-        groupService.listMyGroups().catch(() => []),
-      ]).then(async ([tInvs, fReqs, gInvs, myGroups]) => {
+      ]).then(([tInvs, fReqs]) => {
         if (!active) return;
-        let hasPendingGroupJoinRequests = false;
-        const managedGroups = (myGroups || []).filter(
-          (g) => g.myRole === 'owner' || g.myRole === 'admin'
-        );
-        if (managedGroups.length > 0 && tInvs.length + fReqs.length + gInvs.length === 0) {
-          const joinReqResults = await Promise.allSettled(
-            managedGroups.map((g) => groupService.listGroupJoinRequests(g.id))
-          );
-          hasPendingGroupJoinRequests = joinReqResults.some(
-            (res) => res.status === 'fulfilled' && res.value.length > 0
-          );
-        }
-        if (!active) return;
-        setHasUnreadNotifications(
-          tInvs.length + fReqs.length + gInvs.length > 0 || hasPendingGroupJoinRequests
-        );
+        setHasUnreadNotifications(tInvs.length + fReqs.length > 0);
       });
       return () => {
         active = false;
@@ -134,31 +115,13 @@ const HomeScreen = () => {
   );
 
   const checkUnreadNotifications = useCallback(async () => {
-    const [tInvsRes, fReqsRes, gInvsRes, myGroupsRes] = await Promise.allSettled([
+    const [tInvsRes, fReqsRes] = await Promise.allSettled([
       tripService.listMyTripInvitations(),
       friendService.getFriendRequests('in').then((r) => r.requests || []),
-      groupService.listMyGroupInvitations(),
-      groupService.listMyGroups(),
     ]);
     const tInvs = tInvsRes.status === 'fulfilled' ? tInvsRes.value : [];
     const fReqs = fReqsRes.status === 'fulfilled' ? fReqsRes.value : [];
-    const gInvs = gInvsRes.status === 'fulfilled' ? gInvsRes.value : [];
-    const myGroups = myGroupsRes.status === 'fulfilled' ? myGroupsRes.value : [];
-    let hasPendingGroupJoinRequests = false;
-    const managedGroups = (myGroups || []).filter(
-      (g) => g.myRole === 'owner' || g.myRole === 'admin'
-    );
-    if (managedGroups.length > 0 && tInvs.length + fReqs.length + gInvs.length === 0) {
-      const joinReqResults = await Promise.allSettled(
-        managedGroups.map((g) => groupService.listGroupJoinRequests(g.id))
-      );
-      hasPendingGroupJoinRequests = joinReqResults.some(
-        (res) => res.status === 'fulfilled' && res.value.length > 0
-      );
-    }
-    setHasUnreadNotifications(
-      tInvs.length + fReqs.length + gInvs.length > 0 || hasPendingGroupJoinRequests
-    );
+    setHasUnreadNotifications(tInvs.length + fReqs.length > 0);
   }, []);
 
   const onRefresh = useCallback(async () => {
@@ -295,32 +258,32 @@ const HomeScreen = () => {
   const activeTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'ACTIVE' || s === 'STAY';
+      return !t.hidden && (s === 'ACTIVE' || s === 'STAY');
     });
   }, [trips]);
 
   const activeTrip = activeTrips[0] || null;
   const otherActiveTrips = useMemo(() => activeTrips.slice(1), [activeTrips]);
 
-  // PLANNING / LOCKED: Chuyến đi sắp tới
+  // PLANNING / LOCKED: Chuyến đi sắp tới (không tính chuyến đã ẩn cá nhân)
   const upcomingTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'PLANNING' || s === 'LOCKED';
+      return !t.hidden && (s === 'PLANNING' || s === 'LOCKED');
     });
   }, [trips]);
 
-  // COMPLETED: Chuyến đã đi (không tính chuyến bị ẩn)
+  // COMPLETED: Chuyến đã đi (không tính chuyến bị ẩn cá nhân)
   const pastTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'COMPLETED' && !runtimeHiddenTripIds.has(t.id);
+      return s === 'COMPLETED' && !t.hidden;
     });
-  }, [trips, showHistoryMenuModal]);
+  }, [trips]);
 
   const hiddenTripsCount = useMemo(() => {
-    return trips.filter((t) => runtimeHiddenTripIds.has(t.id)).length;
-  }, [trips, showHistoryMenuModal]);
+    return trips.filter((t) => Boolean(t.hidden)).length;
+  }, [trips]);
 
 
   const [searchUpcoming, setSearchUpcoming] = useState('');
@@ -401,13 +364,12 @@ const HomeScreen = () => {
               activeOpacity={0.8}
               onPress={() => navigation.navigate('TabProfile')}
             >
-              {avatarUri ? (
-                <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
-              ) : (
-                <View style={styles.avatarPlaceholder}>
-                  <Ionicons name="person" size={24} color={colors.primary} />
-                </View>
-              )}
+              <Avatar
+                uri={avatarUri || null}
+                name={user?.displayName || user?.name || user?.username || 'R'}
+                size="md"
+                style={styles.avatarImage}
+              />
             </TouchableOpacity>
           </View>
         </View>
@@ -484,7 +446,17 @@ const HomeScreen = () => {
               <View style={styles.metaPill}>
                 <Feather name="users" size={12} color="#FFF" />
                 <Text style={styles.metaPillText} numberOfLines={1}>
-                  {featuredTrip.members?.length ?? featuredTrip.currentMembers ?? 1}/{featuredTrip.maxMembers}
+                  {(() => {
+                    const mc =
+                      featuredTrip.members && featuredTrip.members.length > 0
+                        ? featuredTrip.members.length
+                        : featuredTrip.currentMembers && featuredTrip.currentMembers > 0
+                          ? featuredTrip.currentMembers
+                          : undefined;
+                    return mc !== undefined
+                      ? `${mc}/${featuredTrip.maxMembers || 15}`
+                      : `Tối đa ${featuredTrip.maxMembers || 15}`;
+                  })()}
                 </Text>
               </View>
 
@@ -583,31 +555,25 @@ const HomeScreen = () => {
                     style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
                     containerStyle={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
                     overlay={
-                      <View
-                        style={[
-                          StyleSheet.absoluteFill,
-                          { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 14 },
-                        ]}
+                      <CardScrimGradient
+                        id={`otherActiveScrim_${trip.id}`}
+                        opacityTop={0.22}
+                        opacityMid={0.44}
+                        opacityBottom={0.82}
                       />
                     }
                     fallback={
-                      <>
-                        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#5D3A29', borderRadius: 14 }]} />
-                        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.12)', borderRadius: 14 }]} />
-                      </>
+                      <TerracottaCoverGradient variant="hero" id={`otherActiveGrad_${trip.id}`} />
                     }
                   />
                 ) : (
-                  <>
-                    <View style={[StyleSheet.absoluteFill, { backgroundColor: '#5D3A29', borderRadius: 14 }]} />
-                    <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.12)', borderRadius: 14 }]} />
-                  </>
+                  <TerracottaCoverGradient variant="hero" id={`otherActiveGrad_${trip.id}`} />
                 )}
 
                 <View style={styles.upcomingTopRow}>
                   <View style={styles.upcomingInfoLeft}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#4CAF50', marginRight: 6 }} />
+                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success, marginRight: 6 }} />
                       <Text style={styles.otherActiveBadgeText}>Đang diễn ra</Text>
                     </View>
                     <Text style={styles.upcomingTitle} numberOfLines={1}>
@@ -624,7 +590,17 @@ const HomeScreen = () => {
                   <View style={styles.bottomMetaRow}>
                     <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
-                      {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers}
+                      {(() => {
+                        const mc =
+                          trip.members && trip.members.length > 0
+                            ? trip.members.length
+                            : trip.currentMembers && trip.currentMembers > 0
+                              ? trip.currentMembers
+                              : undefined;
+                        return mc !== undefined
+                          ? `${mc}/${trip.maxMembers || 15}`
+                          : `Tối đa ${trip.maxMembers || 15}`;
+                      })()}
                     </Text>
                     <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
@@ -746,25 +722,19 @@ const HomeScreen = () => {
                     style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
                     containerStyle={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
                     overlay={
-                      <View
-                        style={[
-                          StyleSheet.absoluteFill,
-                          { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 14 },
-                        ]}
+                      <CardScrimGradient
+                        id={`upcomingHomeScrim_${trip.id}`}
+                        opacityTop={0.22}
+                        opacityMid={0.44}
+                        opacityBottom={0.82}
                       />
                     }
                     fallback={
-                      <>
-                        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#5D3A29', borderRadius: 14 }]} />
-                        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.12)', borderRadius: 14 }]} />
-                      </>
+                      <TerracottaCoverGradient variant="hero" id={`upcomingHomeGrad_${trip.id}`} />
                     }
                   />
                 ) : (
-                  <>
-                    <View style={[StyleSheet.absoluteFill, { backgroundColor: '#5D3A29', borderRadius: 14 }]} />
-                    <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.12)', borderRadius: 14 }]} />
-                  </>
+                  <TerracottaCoverGradient variant="hero" id={`upcomingHomeGrad_${trip.id}`} />
                 )}
 
                 <View style={styles.upcomingTopRow}>
@@ -783,7 +753,17 @@ const HomeScreen = () => {
                   <View style={styles.bottomMetaRow}>
                     <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
-                      {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers}
+                      {(() => {
+                        const mc =
+                          trip.members && trip.members.length > 0
+                            ? trip.members.length
+                            : trip.currentMembers && trip.currentMembers > 0
+                              ? trip.currentMembers
+                              : undefined;
+                        return mc !== undefined
+                          ? `${mc}/${trip.maxMembers || 15}`
+                          : `Tối đa ${trip.maxMembers || 15}`;
+                      })()}
                     </Text>
                     <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
@@ -932,11 +912,11 @@ const HomeScreen = () => {
 
               <TextInput
                 style={[styles.inviteModalInput, isKeyboardVisible && { marginBottom: 12 }]}
-                placeholder="Ví dụ: R2D-7F3K9"
-                placeholderTextColor="#A0938C"
+                placeholder="Nhập mã mời (UUID)..."
+                placeholderTextColor={colors.textMuted}
                 value={inputInviteCode}
                 onChangeText={setInputInviteCode}
-                autoCapitalize="characters"
+                autoCapitalize="none"
                 autoCorrect={false}
               />
 
@@ -1061,7 +1041,7 @@ const HomeScreen = () => {
                   onPress={() => setShowHistoryMenuModal(false)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Ionicons name="close" size={22} color="#8D7A71" />
+                  <Ionicons name="close" size={22} color={colors.textMuted} />
                 </TouchableOpacity>
               </View>
 
@@ -1074,9 +1054,12 @@ const HomeScreen = () => {
                 }}
                 activeOpacity={0.8}
               >
-                <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
-                  Chuyến đi đã đi
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <Ionicons name="flag-outline" size={18} color={colors.primaryDark} />
+                  <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
+                    Chuyến đi đã đi
+                  </Text>
+                </View>
                 <View style={styles.menuActionBadge}>
                   <Text style={styles.menuActionBadgeText} numberOfLines={1} allowFontScaling={false}>
                     {pastTrips.length}
@@ -1093,10 +1076,13 @@ const HomeScreen = () => {
                 }}
                 activeOpacity={0.8}
               >
-                <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
-                  Chuyến đi đã ẩn
-                </Text>
-                <View style={[styles.menuActionBadge, { backgroundColor: '#F0E6DE' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <Ionicons name="eye-off-outline" size={18} color={colors.textSecondary} />
+                  <Text style={styles.menuActionBtnText} numberOfLines={1} allowFontScaling={false}>
+                    Chuyến đi đã ẩn
+                  </Text>
+                </View>
+                <View style={[styles.menuActionBadge, { backgroundColor: colors.borderLight }]}>
                   <Text style={[styles.menuActionBadgeText, { color: colors.textSecondary }]} numberOfLines={1} allowFontScaling={false}>
                     {hiddenTripsCount}
                   </Text>
@@ -1139,7 +1125,7 @@ const styles = StyleSheet.create({
   },
   greeting: {
     fontSize: 16,
-    color: '#7E7069',
+    color: colors.textSecondary,
     marginBottom: 4,
   },
   name: {
@@ -1178,7 +1164,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
-    backgroundColor: '#E53935',
+    backgroundColor: colors.danger,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
   },
@@ -1495,7 +1481,7 @@ const styles = StyleSheet.create({
   otherActiveBadgeText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#B7D9CA',
+    color: colors.cardBg,
   },
   homeSearchContainer: {
     flexDirection: 'row',
@@ -1542,7 +1528,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     textAlign: 'center',
-    lineHeight: 16,
+    lineHeight: 18,
     paddingHorizontal: 12,
   },
   emptyErrorActionRow: {

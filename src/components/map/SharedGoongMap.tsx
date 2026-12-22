@@ -45,6 +45,14 @@ export interface MapBranchRoute {
   coords: [number, number][]; // [[lng, lat], ...]
 }
 
+export interface MapAmbientRoute {
+  id: string;
+  name: string;
+  coords: [number, number][]; // [[lng, lat], ...]
+  dashed?: boolean;
+  color?: string;
+}
+
 export interface SharedGoongMapProps {
   style?: StyleProp<ViewStyle>;
   initialCenter?: [number, number]; // [lng, lat]
@@ -53,13 +61,17 @@ export interface SharedGoongMapProps {
   routeCoords?: [number, number][]; // [[lng, lat], ...]
   routeColor?: string;
   fitPadding?: { top: number; bottom: number; left: number; right: number };
+  autoFitOnChange?: boolean;
   secondaryRouteCoords?: [number, number][]; // [[lng, lat], ...]
   branchRoutes?: MapBranchRoute[];
+  ambientRoutes?: MapAmbientRoute[];
   searchedMarker?: { lat: number; lng: number } | null;
   members?: MapMember[];
   interactive?: boolean;
   variant?: 'brown' | 'default'; // 'brown': tone nâu sang trọng; 'default': style sáng nguyên bản của Goong
   onMarkerPress?: (memberId: string) => void;
+  onWaypointPress?: (waypointId: string) => void;
+  onRoutePress?: (routeId: string) => void;
   onMapLongPress?: (coord: { lat: number; lng: number }) => void;
   onMessage?: (event: WebViewMessageEvent) => void;
 }
@@ -83,8 +95,10 @@ function buildMapHTML({
   routeCoords,
   routeColor,
   fitPadding,
+  autoFitOnChange = true,
   secondaryRouteCoords = [],
   branchRoutes = [],
+  ambientRoutes = [],
   searchedMarker = null,
   members,
   interactive,
@@ -96,8 +110,10 @@ function buildMapHTML({
   routeCoords: [number, number][];
   routeColor?: string;
   fitPadding?: { top: number; bottom: number; left: number; right: number };
+  autoFitOnChange?: boolean;
   secondaryRouteCoords?: [number, number][];
   branchRoutes?: MapBranchRoute[];
+  ambientRoutes?: MapAmbientRoute[];
   searchedMarker?: { lat: number; lng: number } | null;
   members: MapMember[];
   interactive: boolean;
@@ -111,6 +127,7 @@ function buildMapHTML({
   const hasRoute = routeCoords.length >= 2;
   const secondaryGeoJSON = JSON.stringify(secondaryRouteCoords);
   const hasSecondaryRoute = secondaryRouteCoords.length >= 2;
+  const ambientRoutesJSON = JSON.stringify(ambientRoutes);
 
   // Render Waypoint markers với tone màu nâu chủ đạo của Road2D và tag nhãn ở phía trên
   const waypointsData = JSON.stringify(waypoints);
@@ -135,6 +152,14 @@ function buildMapHTML({
 
           var wrap = document.createElement('div');
           wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;cursor:pointer;pointer-events:auto;user-select:none;';
+          if (wp.id) {
+            wrap.addEventListener('click', function(ev) {
+              try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch(e) {}
+              if (window.ReactNativeWebView) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'WAYPOINT_TAP', waypointId: String(wp.id) }));
+              }
+            });
+          }
 
           var tag = document.createElement('div');
           tag.style.cssText = 'background:#FFFFFF;color:#5D3A29;font-weight:700;font-size:11px;padding:3px 9px;border-radius:12px;border:1.5px solid ' + pinColor + ';box-shadow:0 3px 8px rgba(0,0,0,0.22);white-space:nowrap;margin-bottom:3px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;letter-spacing:0.2px;max-width:180px;overflow:hidden;text-overflow:ellipsis;';
@@ -158,6 +183,88 @@ function buildMapHTML({
       } catch(e) {}
     };
     window.renderWaypoints(${waypointsData});
+
+    window.ambientClickBound = false;
+    window.renderAmbientRoutes = function(routes) {
+      try {
+        var list = Array.isArray(routes) ? routes : [];
+        var features = [];
+        list.forEach(function(r) {
+          if (!r || !Array.isArray(r.coords) || r.coords.length < 2) return;
+          features.push({
+            type: 'Feature',
+            properties: {
+              id: String(r.id || ''),
+              name: String(r.name || ''),
+              dashed: r.dashed ? 1 : 0,
+              color: r.color || (r.dashed ? '#B87648' : '#C98A5B')
+            },
+            geometry: { type: 'LineString', coordinates: r.coords }
+          });
+        });
+        var fc = { type: 'FeatureCollection', features: features };
+        if (map.getSource('ambient-routes')) {
+          map.getSource('ambient-routes').setData(fc);
+          return;
+        }
+        map.addSource('ambient-routes', { type: 'geojson', data: fc });
+        var beforeLayer = map.getLayer('route-glow')
+          ? 'route-glow'
+          : (map.getLayer('route-main') ? 'route-main' : undefined);
+        map.addLayer({
+          id: 'ambient-routes-solid',
+          type: 'line',
+          source: 'ambient-routes',
+          filter: ['==', ['get', 'dashed'], 0],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': ['coalesce', ['get', 'color'], '#C98A5B'],
+            'line-width': 3.4,
+            'line-opacity': 0.62
+          }
+        }, beforeLayer);
+        map.addLayer({
+          id: 'ambient-routes-dashed',
+          type: 'line',
+          source: 'ambient-routes',
+          filter: ['==', ['get', 'dashed'], 1],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': ['coalesce', ['get', 'color'], '#B87648'],
+            'line-width': 2.8,
+            'line-opacity': 0.55,
+            'line-dasharray': [2, 2]
+          }
+        }, beforeLayer);
+        map.addLayer({
+          id: 'ambient-routes-hit',
+          type: 'line',
+          source: 'ambient-routes',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#000000',
+            'line-width': 18,
+            'line-opacity': 0
+          }
+        }, beforeLayer);
+        if (!window.ambientClickBound) {
+          window.ambientClickBound = true;
+          var onAmbientTap = function(e) {
+            try {
+              var feat = e && e.features && e.features[0];
+              var rid = feat && feat.properties && feat.properties.id;
+              if (rid && window.ReactNativeWebView) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ROUTE_TAP', routeId: String(rid) }));
+              }
+            } catch(err) {}
+          };
+          map.on('click', 'ambient-routes-hit', onAmbientTap);
+          map.on('click', 'ambient-routes-solid', onAmbientTap);
+          map.on('click', 'ambient-routes-dashed', onAmbientTap);
+        }
+      } catch(e) {}
+    };
+    window.renderAmbientRoutes(${ambientRoutesJSON});
   `;
 
   // Render Member markers (cho Live Tracking)
@@ -185,7 +292,9 @@ function buildMapHTML({
       markerDiv.className = 'member-marker ' + (m.status || 'normal') + ' ' + (m.role || 'member');
 
       var img = document.createElement('img');
-      img.src = m.avatar || 'https://ui-avatars.com/api/?name=User&background=CD853F&color=fff';
+      var fallbackAvatarSvg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#CD8554"/><circle cx="32" cy="24" r="11" fill="#FFFDF9"/><path d="M12 54c3-11 12-16 20-16s17 5 20 16" fill="#FFFDF9"/></svg>');
+      img.src = m.avatar || fallbackAvatarSvg;
+      img.onerror = function() { this.onerror = null; this.src = fallbackAvatarSvg; };
       img.alt = m.name || 'Member';
       markerDiv.appendChild(img);
 
@@ -452,6 +561,10 @@ function buildMapHTML({
               }
             }
           } catch(e) {}
+        } else if (data.type === 'SET_AMBIENT_ROUTES') {
+          if (typeof window.renderAmbientRoutes === 'function') {
+            window.renderAmbientRoutes(data.ambientRoutes || []);
+          }
         } else if (data.type === 'FOCUS_BRANCH' && data.coords && data.coords.length >= 2) {
           try {
             var fb = new maplibregl.LngLatBounds();
@@ -459,7 +572,7 @@ function buildMapHTML({
               fb.extend(data.coords[fbi]);
             }
             fb.extend(data.coords[data.coords.length - 1]);
-            map.fitBounds(fb, { padding: data.padding || 70, maxZoom: 15 });
+            map.fitBounds(fb, { padding: data.padding || 70, maxZoom: typeof data.maxZoom === 'number' ? data.maxZoom : 15, duration: 650 });
           } catch(e) {}
         } else if (data.type === 'CLEAR_SECONDARY_ROUTE') {
           if (map.getLayer('secondary-route-main')) map.removeLayer('secondary-route-main');
@@ -520,7 +633,7 @@ function buildMapHTML({
 
   // Fit bounds logic: Nếu 1 điểm thì focus điểm đó (zoom 15), từ 2 điểm hoặc có route/branches thì zoom out fitBounds
   const hasBranchesWithCoords = branchRoutes.some(b => b.coords && b.coords.length >= 2);
-  const fitBoundsJS = (waypoints.length >= 2 || hasRoute || hasBranchesWithCoords) ? `
+  const fitBoundsJS = !autoFitOnChange ? '' : (waypoints.length >= 2 || hasRoute || hasBranchesWithCoords) ? `
     try {
       var bounds = new maplibregl.LngLatBounds();
       ${waypoints.map(wp => `bounds.extend([${wp.lng}, ${wp.lat}]);`).join('\n')}
@@ -930,13 +1043,17 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       routeCoords = [],
       routeColor,
       fitPadding,
+      autoFitOnChange = true,
       secondaryRouteCoords = [],
       branchRoutes = [],
+      ambientRoutes = [],
       searchedMarker = null,
       members = [],
       interactive = true,
       variant = 'brown',
       onMarkerPress,
+      onWaypointPress,
+      onRoutePress,
       onMapLongPress,
       onMessage,
     },
@@ -945,7 +1062,9 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
     const internalRef = useRef<WebView | null>(null);
     const isMapReadyRef = useRef(false);
     const initialMountKeyRef = useRef(false);
+    const initialAmbientMountRef = useRef(false);
     const pendingRoutePayloadRef = useRef<string | null>(null);
+    const pendingAmbientPayloadRef = useRef<string | null>(null);
 
     useImperativeHandle(ref, () => internalRef.current as WebView, []);
 
@@ -974,12 +1093,24 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       return `${routeCoords.length}_${first[0].toFixed(4)},${first[1].toFixed(4)}_${mid[0].toFixed(4)},${mid[1].toFixed(4)}_${last[0].toFixed(4)},${last[1].toFixed(4)}`;
     }, [routeCoords]);
 
+    const ambientRoutesKey = useMemo(() => {
+      if (!ambientRoutes || ambientRoutes.length === 0) return '';
+      return ambientRoutes
+        .map((r) => {
+          const f = r.coords[0];
+          const l = r.coords[r.coords.length - 1];
+          return `${r.id}:${r.dashed ? 1 : 0}:${r.coords.length}:${f ? `${f[0].toFixed(2)},${f[1].toFixed(2)}` : ''}:${l ? `${l[0].toFixed(2)},${l[1].toFixed(2)}` : ''}`;
+        })
+        .join('|');
+    }, [ambientRoutes]);
+
     const initialHtmlRef = useRef<string | null>(null);
     const lastVariantRef = useRef(variant);
     if (!initialHtmlRef.current || lastVariantRef.current !== variant) {
       lastVariantRef.current = variant;
       isMapReadyRef.current = false;
       initialMountKeyRef.current = false;
+      initialAmbientMountRef.current = false;
       initialHtmlRef.current = buildMapHTML({
         center,
         zoom,
@@ -987,8 +1118,10 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         routeCoords,
         routeColor,
         fitPadding,
+        autoFitOnChange,
         secondaryRouteCoords,
         branchRoutes,
+        ambientRoutes,
         searchedMarker,
         members,
         interactive,
@@ -1011,7 +1144,7 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         waypoints,
         routeColor,
         fitPadding: fitPadding ?? 60,
-        shouldFit: true,
+        shouldFit: autoFitOnChange,
       });
       if (isMapReadyRef.current && internalRef.current) {
         internalRef.current.postMessage(msg);
@@ -1019,13 +1152,35 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         pendingRoutePayloadRef.current = msg;
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [waypointsKey, routeCoordsKey, routeColor, fitPaddingBottom]);
+    }, [waypointsKey, routeCoordsKey, routeColor, fitPaddingBottom, autoFitOnChange]);
+
+    // Push ambient background routes live via postMessage
+    useEffect(() => {
+      if (!initialAmbientMountRef.current) {
+        initialAmbientMountRef.current = true;
+        return;
+      }
+      const msg = JSON.stringify({
+        type: 'SET_AMBIENT_ROUTES',
+        ambientRoutes,
+      });
+      if (isMapReadyRef.current && internalRef.current) {
+        internalRef.current.postMessage(msg);
+      } else {
+        pendingAmbientPayloadRef.current = msg;
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ambientRoutesKey]);
 
     const handleMessage = (event: WebViewMessageEvent) => {
       try {
         const data = JSON.parse(event.nativeEvent.data);
         if (data.type === 'MAP_READY') {
           isMapReadyRef.current = true;
+          if (pendingAmbientPayloadRef.current && internalRef.current) {
+            internalRef.current.postMessage(pendingAmbientPayloadRef.current);
+            pendingAmbientPayloadRef.current = null;
+          }
           if (pendingRoutePayloadRef.current && internalRef.current) {
             internalRef.current.postMessage(pendingRoutePayloadRef.current);
             pendingRoutePayloadRef.current = null;
@@ -1034,6 +1189,10 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         }
         if (data.type === 'MARKER_TAP' && data.memberId && onMarkerPress) {
           onMarkerPress(data.memberId);
+        } else if (data.type === 'WAYPOINT_TAP' && data.waypointId && onWaypointPress) {
+          onWaypointPress(String(data.waypointId));
+        } else if (data.type === 'ROUTE_TAP' && data.routeId && onRoutePress) {
+          onRoutePress(String(data.routeId));
         } else if (data.type === 'MAP_LONG_PRESS' && onMapLongPress) {
           onMapLongPress({ lat: data.lat, lng: data.lng });
         }

@@ -8,6 +8,8 @@ export interface ConversationLastMessagePreview {
   kind: MessageKind;
   text?: string;
   deleted?: boolean;
+  senderId?: string | null;
+  senderAvatarUrl?: string | null;
 }
 
 export interface ConversationSummary {
@@ -15,6 +17,7 @@ export interface ConversationSummary {
   tripId: string;
   name: string;
   avt_url?: string | null;
+  avatarUrl?: string | null;
   myRole: 'leader' | 'admin' | 'member';
   activeMemberCount: number;
   unreadCount: number;
@@ -42,6 +45,7 @@ export interface ConversationMediaItem extends ChatMessageAsset {
   messageSeq: number;
   senderId?: string | null;
   senderUsername?: string | null;
+  senderAvatarUrl?: string | null;
   createdTime: string;
 }
 
@@ -58,6 +62,7 @@ export interface ConversationLinkItem {
   urls: string[];
   senderId?: string | null;
   senderUsername?: string | null;
+  senderAvatarUrl?: string | null;
   createdTime: string;
   editedAt?: string;
 }
@@ -112,6 +117,7 @@ export interface ChatMessage {
   id: string;
   conversationId: string;
   senderId?: string | null;
+  senderAvatarUrl?: string | null;
   seq: number;
   kind: MessageKind;
   text?: string;
@@ -157,8 +163,12 @@ const chatService = {
     const params: Record<string, string | number> = { limit };
     if (cursor) params.cursor = cursor;
     const res = await apiClient.get<ListConversationsResponse>('/conversations', { params });
+    const raw = Array.isArray(res.data?.conversations) ? res.data.conversations : [];
     return {
-      conversations: Array.isArray(res.data?.conversations) ? res.data.conversations : [],
+      conversations: raw.map((c) => ({
+        ...c,
+        avt_url: c.avatarUrl || c.avt_url || null,
+      })),
       nextCursor: res.data?.nextCursor,
     };
   },
@@ -166,7 +176,10 @@ const chatService = {
   /** GET /v1/conversations/:conversationId */
   getConversation: async (conversationId: string): Promise<ConversationSummary> => {
     const res = await apiClient.get<ConversationSummary>(`/conversations/${conversationId}`);
-    return res.data;
+    return {
+      ...res.data,
+      avt_url: res.data?.avatarUrl || res.data?.avt_url || null,
+    };
   },
 
   /**

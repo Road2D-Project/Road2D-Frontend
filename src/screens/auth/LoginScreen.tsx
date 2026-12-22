@@ -175,6 +175,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         email: me.email || '',
         avatar: me.avatarUrl || '',
         avatarUrl: me.avatarUrl,
+        coverUrl: me.coverUrl,
         followerCount: me.followerCount,
         followingCount: me.followingCount,
         createdTime: me.created_at,
@@ -304,7 +305,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       setPassword('');
       setFormError('');
       setLoginFieldErrors({});
-      setMode('login-form');
+      switchMode('login-form', 'back');
       Alert.alert(
         'Đăng ký thành công',
         alertBody,
@@ -342,11 +343,11 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
         [
           {
             text: 'Nhập mã Token',
-            onPress: () => setMode('reset-form'),
+            onPress: () => switchMode('reset-form', 'forward'),
           },
           {
             text: 'Về đăng nhập',
-            onPress: () => setMode('login-form'),
+            onPress: () => switchMode('login-form', 'back'),
           },
         ]
       );
@@ -371,9 +372,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       setResetError('Vui lòng nhập mã Token khôi phục từ email.');
       return;
     }
-    if (!isStrongBackendPassword(resetNewPassword)) {
+    const hasResetStrength =
+      resetNewPassword.length >= 8 &&
+      /[A-Z]/.test(resetNewPassword) &&
+      /[a-z]/.test(resetNewPassword) &&
+      /\d/.test(resetNewPassword) &&
+      /[^A-Za-z0-9]/.test(resetNewPassword);
+    if (!hasResetStrength) {
       setResetFieldErrors({
-        password: 'Mật khẩu mới phải từ 8–32 ký tự, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).',
+        password: 'Mật khẩu mới phải từ 8 ký tự trở lên, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt.',
       });
       setResetError('');
       return;
@@ -395,7 +402,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             setPassword(resetNewPassword);
             setFormError('');
             setLoginFieldErrors({});
-            setMode('login-form');
+            switchMode('login-form', 'back');
           },
         },
       ]);
@@ -434,7 +441,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             <Button
               title="Đăng nhập tài khoản"
               size="lg"
-              style={{ backgroundColor: colors.authButtonBg }}
+              style={styles.darkPrimaryBtn}
               textStyle={styles.authBtnText}
               leftIcon={<Ionicons name="person-outline" size={22} color="#FFF" />}
               onPress={() => {
@@ -505,7 +512,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Input
               label="Mật khẩu"
@@ -523,7 +530,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
 
             <TouchableOpacity
@@ -539,7 +546,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             <Button
               title="Đăng nhập"
               size="lg"
-              style={{ backgroundColor: colors.authButtonBg }}
+              style={styles.darkPrimaryBtn}
               textStyle={styles.authBtnText}
               loading={isLoading}
               disabled={isLoading}
@@ -551,8 +558,8 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               onPress={() => {
                 regSourceRef.current = 'login-form';
                 setRegUsername(username.trim());
-                setRegPassword(password);
-                setRegConfirm(password);
+                setRegPassword('');
+                setRegConfirm('');
                 setRegError('');
                 setRegFieldErrors({});
                 switchMode('register-form', 'forward');
@@ -576,7 +583,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
-          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('login-form', 'back')} />
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode(regSourceRef.current, 'back')} />
           <AuthSmallLogo compact={isKeyboardVisible} subtitle="Đăng ký tài khoản mới" />
 
           <View style={styles.formContainer}>
@@ -595,7 +602,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Input
               label="Địa chỉ Email"
@@ -613,7 +620,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Input
               label="Mật khẩu"
@@ -629,7 +636,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Input
               label="Xác nhận mật khẩu"
@@ -647,12 +654,12 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Button
               title="Đăng ký & Đăng nhập"
               size="lg"
-              style={{ backgroundColor: colors.authButtonBg }}
+              style={styles.darkPrimaryBtn}
               textStyle={styles.authBtnText}
               loading={isLoading}
               disabled={isLoading}
@@ -674,7 +681,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
-          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('login-form', 'back')} />
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode(regSourceRef.current, 'back')} />
           <AuthSmallLogo compact={isKeyboardVisible} subtitle="Khôi phục mật khẩu qua Email" />
 
           <View style={styles.formContainer}>
@@ -695,12 +702,12 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               style={styles.inputDark}
               labelStyle={styles.labelLight}
               inputContainerStyle={styles.inputContainerDark}
-              placeholderTextColor="#9E9E9E"
+              placeholderTextColor={colors.textMuted}
             />
             <Button
               title="Gửi yêu cầu khôi phục"
               size="lg"
-              style={{ backgroundColor: colors.authButtonBg }}
+              style={styles.darkPrimaryBtn}
               textStyle={styles.authBtnText}
               loading={isLoading}
               disabled={isLoading}
@@ -747,7 +754,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             style={styles.inputDark}
             labelStyle={styles.labelLight}
             inputContainerStyle={styles.inputContainerDark}
-            placeholderTextColor="#9E9E9E"
+            placeholderTextColor={colors.textMuted}
           />
           <Input
             label="Mật khẩu mới"
@@ -763,7 +770,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             style={styles.inputDark}
             labelStyle={styles.labelLight}
             inputContainerStyle={styles.inputContainerDark}
-            placeholderTextColor="#9E9E9E"
+            placeholderTextColor={colors.textMuted}
           />
           <Input
             label="Nhập lại mật khẩu mới"
@@ -781,12 +788,12 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             style={styles.inputDark}
             labelStyle={styles.labelLight}
             inputContainerStyle={styles.inputContainerDark}
-            placeholderTextColor="#9E9E9E"
+            placeholderTextColor={colors.textMuted}
           />
           <Button
             title="Cập nhật mật khẩu"
             size="lg"
-            style={{ backgroundColor: colors.authButtonBg }}
+            style={styles.darkPrimaryBtn}
             textStyle={styles.authBtnText}
             loading={isLoading}
             disabled={isLoading}
@@ -1029,6 +1036,11 @@ const styles = StyleSheet.create({
   },
   authBtnText: {
     fontSize: 17,
+  },
+  darkPrimaryBtn: {
+    backgroundColor: colors.authButtonBg,
+    borderWidth: 1,
+    borderColor: 'rgba(240, 200, 138, 0.35)',
   },
   registerLinkText: {
     color: '#F0C88A',

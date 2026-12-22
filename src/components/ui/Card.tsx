@@ -8,6 +8,7 @@ interface CardProps extends ViewProps {
   radius?: 'sm' | 'md' | 'lg' | 'full';
   padding?: 'none' | 'sm' | 'md' | 'lg';
   bgColor?: string;
+  bordered?: boolean;
 }
 
 export const Card = ({
@@ -15,13 +16,15 @@ export const Card = ({
   shadow = 'sm',
   radius = 'md',
   padding = 'md',
-  bgColor = colors.textLight,
+  bgColor = colors.card,
+  bordered = false,
   style,
   ...props
 }: CardProps) => {
   const containerStyle: StyleProp<ViewStyle> = [
     styles.base,
     { backgroundColor: bgColor },
+    bordered && styles.bordered,
     styles[`shadow_${shadow}`],
     styles[`radius_${radius}`],
     styles[`padding_${padding}`],
@@ -39,6 +42,10 @@ const styles = StyleSheet.create({
   base: {
     overflow: 'hidden',
   },
+  bordered: {
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
   // Shadows
   shadow_none: {
     elevation: 0,
@@ -46,24 +53,24 @@ const styles = StyleSheet.create({
   },
   shadow_sm: {
     elevation: 2,
-    shadowColor: '#000',
+    shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
   },
   shadow_md: {
     elevation: 4,
-    shadowColor: '#000',
+    shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
   },
   shadow_lg: {
     elevation: 8,
-    shadowColor: '#000',
+    shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
   },
   // Radius
   radius_sm: {

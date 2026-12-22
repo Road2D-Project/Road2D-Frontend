@@ -42,6 +42,8 @@ import {
   decodePolyline,
 } from '../../services/api/goongMapService';
 import planningService, { RoutePreviewSummary } from '../../services/api/planningService';
+import tripService from '../../services/api/tripService';
+import { useTripStore } from '../../store/useTripStore';
 import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
 
@@ -598,6 +600,7 @@ export const CreateRouteScreen: React.FC = () => {
       return;
     }
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const fetchDirectRoute = async () => {
       setIsPreviewLoading(true);
       const pts: Waypoint[] = [origin, ...stops, destination];
@@ -605,12 +608,14 @@ export const CreateRouteScreen: React.FC = () => {
         const pid = String(p.place_id || '').trim();
         return (
           !pid ||
+          UUID_RE.test(pid) ||
           pid.startsWith('origin_') ||
           pid.startsWith('dest_') ||
           pid.startsWith('stop_') ||
           pid.startsWith('loc_') ||
           pid.startsWith('pin_') ||
-          pid.startsWith('rev_')
+          pid.startsWith('rev_') ||
+          pid.startsWith('ep_')
         );
       });
       try {
@@ -782,15 +787,19 @@ export const CreateRouteScreen: React.FC = () => {
     let mainBranchPreview: any = undefined;
     let usedBackendPreview = false;
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const hasRealPlaceIds = pts.every((wp) => {
       const pid = String(wp.place_id || '').trim();
       return (
         pid.length > 0 &&
+        !UUID_RE.test(pid) &&
         !pid.startsWith('origin_') &&
         !pid.startsWith('dest_') &&
         !pid.startsWith('stop_') &&
         !pid.startsWith('loc_') &&
-        !pid.startsWith('pin_')
+        !pid.startsWith('pin_') &&
+        !pid.startsWith('rev_') &&
+        !pid.startsWith('ep_')
       );
     });
 
@@ -886,6 +895,49 @@ export const CreateRouteScreen: React.FC = () => {
       polylineCoords: results.flatMap((l) => l.coords),
       mainBranchPreview,
     };
+
+    const attachToTripId = route.params?.attachToTripId;
+    if (attachToTripId) {
+      setRouteLoading(true);
+      try {
+        const destIds: string[] = [];
+        for (const wp of allWaypoints) {
+          const resolved = await planningService.resolveWaypointLocationId({
+            locationId: (wp as { locationId?: string }).locationId,
+            place_id: wp.place_id,
+            name: wp.name,
+            lat: wp.lat,
+            lng: wp.lng,
+          });
+          if (!resolved?.locationId) {
+            throw new Error(`Không thể xác định địa điểm "${wp.name || 'Điểm dừng'}".`);
+          }
+          const forked = await planningService.forkLocation(resolved.locationId, {
+            name: wp.name || 'Điểm dừng',
+            stayOverTime: (wp as { stayMinutes?: number }).stayMinutes ?? 15,
+          });
+          destIds.push(forked.destinationId);
+        }
+        await tripService.setTripGraph(attachToTripId, [destIds], [false]);
+        await tripService.computeStoredTravels(attachToTripId);
+        await useTripStore.getState().getTripById(attachToTripId);
+        Alert.alert('Đã lưu lộ trình', 'Lộ trình chuyến đi đã được cập nhật.', [
+          {
+            text: 'Xem chi tiết',
+            onPress: () => navigation.goBack(),
+          },
+        ]);
+      } catch (err: unknown) {
+        showTripErrorAlert(
+          'Không thể gắn lộ trình',
+          err,
+          'Chưa thể lưu lộ trình mới vào chuyến đi này. Vui lòng thử lại.'
+        );
+      } finally {
+        setRouteLoading(false);
+      }
+      return;
+    }
 
     (navigation as any).navigate('CreateTrip', {
       customRoute,
@@ -989,11 +1041,10 @@ export const CreateRouteScreen: React.FC = () => {
         <Text style={[styles.panelLabel, { flex: 1, marginBottom: 0 }]}>
           Điểm dừng dọc đường (tuỳ chọn)
         </Text>
-        {stops.length >= 2 && (
+        {allWaypoints.length >= 10 && (
           <TouchableOpacity
             style={[
               styles.optimizeStopsBtn,
-              allWaypoints.length < 10 && styles.optimizeStopsBtnMuted,
               isOptimizing && { opacity: 0.7 },
             ]}
             onPress={handleOptimizeStopsOrder}
@@ -1006,22 +1057,15 @@ export const CreateRouteScreen: React.FC = () => {
               <Ionicons
                 name="swap-vertical-outline"
                 size={14}
-                color={allWaypoints.length >= 10 ? colors.primary : colors.textSecondary}
+                color={colors.primary}
                 style={{ marginRight: 4 }}
               />
             )}
             <Text
-              style={[
-                styles.optimizeStopsBtnText,
-                allWaypoints.length < 10 && styles.optimizeStopsBtnTextMuted,
-              ]}
+              style={styles.optimizeStopsBtnText}
               numberOfLines={1}
             >
-              {isOptimizing
-                ? 'Đang tối ưu...'
-                : allWaypoints.length >= 10
-                  ? 'Tối ưu thứ tự'
-                  : `Tối ưu (${allWaypoints.length}/10)`}
+              {isOptimizing ? 'Đang tối ưu...' : 'Tối ưu thứ tự'}
             </Text>
           </TouchableOpacity>
         )}

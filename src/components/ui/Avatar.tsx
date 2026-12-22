@@ -46,7 +46,8 @@ export const Avatar = ({
 
   const getInitials = (fullName?: string) => {
     if (!fullName) return '?';
-    const parts = fullName.trim().split(' ');
+    const parts = fullName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
     if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
     return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
   };
@@ -56,16 +57,17 @@ export const Avatar = ({
       {uri && !imgFailed ? (
         <Image
           source={{ uri }}
-          style={[styles.image, { borderRadius: radius }]}
+          style={styles.image}
           resizeMode="cover"
           onError={() => setImgFailed(true)}
         />
       ) : (
-        <View style={[styles.placeholder, { borderRadius: radius }]}>
+        <View style={styles.placeholder}>
           <Typography
             variant={size === 'xs' || size === 'sm' ? 'caption' : 'h3'}
             color="light"
             weight="600"
+            style={size === 'xs' ? styles.initialsXs : size === 'sm' ? styles.initialsSm : undefined}
           >
             {getInitials(name)}
           </Typography>
@@ -96,6 +98,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: colors.border,
+    overflow: 'hidden',
+  },
+  initialsXs: {
+    fontSize: 9.5,
+    lineHeight: 12,
+  },
+  initialsSm: {
+    fontSize: 11,
+    lineHeight: 14,
   },
   image: {
     width: '100%',

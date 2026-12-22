@@ -45,13 +45,20 @@ const PaginationBar: React.FC<PaginationBarProps> = ({
         <Text
           style={[styles.navText, !canPrev && styles.navTextDisabled]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          allowFontScaling={false}
         >
           Trước
         </Text>
       </TouchableOpacity>
 
       <View style={styles.pagePill}>
-        <Text style={styles.pageText} numberOfLines={1}>
+        <Text
+          style={styles.pageText}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          allowFontScaling={false}
+        >
           Trang {safePage} / {totalPages}
         </Text>
       </View>
@@ -67,6 +74,8 @@ const PaginationBar: React.FC<PaginationBarProps> = ({
         <Text
           style={[styles.navText, !canNext && styles.navTextDisabled]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          allowFontScaling={false}
         >
           Sau
         </Text>

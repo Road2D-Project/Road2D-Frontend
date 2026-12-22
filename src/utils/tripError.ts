@@ -54,7 +54,12 @@ function extractErrorMeta(err: unknown): {
 
 export function isRosterLockedError(err: unknown): boolean {
   const { status, lower } = extractErrorMeta(err);
-  return status === 409 && (lower.includes('trip roster is locked') || lower.includes('roster is locked'));
+  return (
+    status === 409 &&
+    (lower.includes('trip roster can only change') ||
+      lower.includes('trip roster is locked') ||
+      lower.includes('roster is locked'))
+  );
 }
 
 export function isIdempotencyConflictError(err: unknown): boolean {
@@ -136,7 +141,7 @@ function resolveTripSummaryMessage(
   if (status === 403 && lower.includes('cannot kick yourself')) {
     return 'Bạn không thể tự xoá chính mình khỏi chuyến đi.';
   }
-  if (status === 403 && lower.includes('insufficient role')) {
+  if (status === 403 && (lower.includes('insufficient trip role') || lower.includes('insufficient role'))) {
     return 'Bạn không đủ quyền hạn để thực hiện thao tác này.';
   }
   if (status === 403 && lower.includes('only update your own nickname')) {
@@ -150,6 +155,9 @@ function resolveTripSummaryMessage(
   }
 
   // 400 Bad Request mappings
+  if (lower.includes('invalid invite token')) {
+    return 'Mã mời không hợp lệ. Vui lòng kiểm tra lại mã mời (định dạng UUID).';
+  }
   if (lower.includes('at least one member besides the leader')) {
     return 'Chuyến đi cần có ít nhất 1 bạn bè cùng tham gia.';
   }

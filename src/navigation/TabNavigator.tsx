@@ -1,6 +1,7 @@
 import React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme/colors';
 import type { TabParamList } from '../types/navigation';
@@ -24,40 +25,33 @@ const TabIcon = ({
   focused: boolean;
 }) => {
   return (
-    <View
-      style={{
-        backgroundColor: focused ? colors.primary : 'transparent',
-        width: 60,
-        height: 32,
-        borderRadius: 16,
-        alignItems: 'center',
-        justifyContent: 'center',
-        overflow: 'hidden',
-      }}
-    >
+    <View style={[styles.iconPill, focused && styles.iconPillFocused]}>
       <Ionicons
         name={name}
         size={22}
-        color={focused ? '#FFFFFF' : '#795548'}
+        color={focused ? colors.textLight : colors.textSecondary}
       />
     </View>
   );
 };
 
 const TabNavigator = () => {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, 10);
+
   return (
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
         animation: 'shift',
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: '#795548',
+        tabBarActiveTintColor: colors.primaryDark,
+        tabBarInactiveTintColor: colors.textSecondary,
         tabBarStyle: {
-          backgroundColor: '#FAF7F2',
+          backgroundColor: colors.background,
           borderTopWidth: 1,
-          borderTopColor: colors.borderLight,
-          height: 84,
-          paddingBottom: 24,
+          borderTopColor: colors.border,
+          height: 58 + bottomPad,
+          paddingBottom: bottomPad,
           paddingTop: 8,
           elevation: 14,
           shadowColor: colors.heading,
@@ -65,11 +59,7 @@ const TabNavigator = () => {
           shadowOpacity: 0.08,
           shadowRadius: 10,
         },
-        tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: '600',
-          marginTop: 2,
-        },
+        tabBarLabelStyle: styles.tabLabel,
       }}
     >
       <Tab.Screen
@@ -125,5 +115,30 @@ const TabNavigator = () => {
     </Tab.Navigator>
   );
 };
+
+const styles = StyleSheet.create({
+  iconPill: {
+    width: 58,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'transparent',
+    overflow: 'hidden',
+  },
+  iconPillFocused: {
+    backgroundColor: colors.primary,
+    shadowColor: colors.primaryDark,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.22,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  tabLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+});
 
 export default TabNavigator;

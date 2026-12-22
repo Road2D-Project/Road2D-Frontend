@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TouchableOpacity,
   TextInput,
   StatusBar,
@@ -17,11 +16,13 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
+import { Avatar } from '../../components/ui/Avatar';
 import chatService, { ConversationSummary, buildChatWsUrl } from '../../services/api/chatService';
 import tripService from '../../services/api/tripService';
 import tokenStorage from '../../services/storage/tokenStorage';
 import { useTripStore } from '../../store/useTripStore';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { parseLocationMessage } from '../../utils/chatLocation';
 import type { ChatScreenNavigationProp } from '../../types/navigation';
 
 const formatConversationTime = (iso?: string): string => {
@@ -43,6 +44,9 @@ const formatConversationTime = (iso?: string): string => {
 const getPreviewText = (conv: ConversationSummary): string => {
   const preview = conv.lastMessagePreview;
   if (!preview) {
+    if (conv.unreadCount > 0) {
+      return `Bạn có ${conv.unreadCount} tin nhắn chưa đọc`;
+    }
     return `${conv.activeMemberCount} thành viên trong chuyến đi`;
   }
   if (preview.deleted) {
@@ -55,6 +59,10 @@ const getPreviewText = (conv: ConversationSummary): string => {
     const caption = preview.text?.trim();
     return caption ? `Đã gửi ảnh / video: ${caption}` : 'Đã gửi ảnh / video';
   }
+  const sharedLoc = parseLocationMessage(preview.text);
+  if (sharedLoc) {
+    return `Đã chia sẻ vị trí: ${sharedLoc.name}`;
+  }
   return preview.text?.trim() || `${conv.activeMemberCount} thành viên trong chuyến đi`;
 };
 
@@ -64,6 +72,7 @@ const ChatScreen = () => {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [tripAvatars, setTripAvatars] = useState<Record<string, string | undefined>>({});
   const [searchQuery, setSearchQuery] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -199,9 +208,12 @@ const ChatScreen = () => {
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) => c.name.toLowerCase().includes(q));
-  }, [conversations, searchQuery]);
+    return conversations.filter((c) => {
+      if (unreadOnly && c.unreadCount <= 0) return false;
+      if (q && !c.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [conversations, searchQuery, unreadOnly]);
 
   const openConversation = (conv: ConversationSummary) => {
     navigation.navigate('Conversation', {
@@ -229,7 +241,7 @@ const ChatScreen = () => {
             activeOpacity={0.85}
           >
             <Ionicons name="add-circle-outline" size={17} color={colors.primary} style={{ marginRight: 5 }} />
-            <Text style={styles.newGroupBtnText} numberOfLines={1}>
+            <Text style={styles.newGroupBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
               Tạo chuyến
             </Text>
           </TouchableOpacity>
@@ -253,6 +265,20 @@ const ChatScreen = () => {
             </TouchableOpacity>
           )}
         </View>
+        <TouchableOpacity
+          style={[styles.unreadFilterPill, unreadOnly && styles.unreadFilterPillActive]}
+          onPress={() => setUnreadOnly((v) => !v)}
+          activeOpacity={0.8}
+        >
+          <Text
+            style={[styles.unreadFilterText, unreadOnly && styles.unreadFilterTextActive]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            allowFontScaling={false}
+          >
+            Chưa đọc
+          </Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView
@@ -298,7 +324,6 @@ const ChatScreen = () => {
             const isMuted = Boolean(
               conv.mutedUntil && new Date(conv.mutedUntil).getTime() > Date.now()
             );
-            const initial = (conv.name.charAt(0) || 'R').toUpperCase();
 
             return (
               <TouchableOpacity
@@ -308,13 +333,12 @@ const ChatScreen = () => {
                 activeOpacity={0.78}
               >
                 <View style={styles.avatarWrap}>
-                  {avatarUrl ? (
-                    <Image source={{ uri: avatarUrl }} style={styles.chatAvatar} />
-                  ) : (
-                    <View style={[styles.chatAvatar, styles.avatarFallback]}>
-                      <Text style={styles.avatarFallbackText}>{initial}</Text>
-                    </View>
-                  )}
+                  <Avatar
+                    uri={avatarUrl || null}
+                    name={conv.name || 'R'}
+                    size="md"
+                    style={styles.chatAvatar}
+                  />
                   <View style={styles.groupBadge}>
                     <Ionicons name="people" size={10} color="#FFFFFF" />
                   </View>
@@ -386,7 +410,9 @@ const ChatScreen = () => {
             {loadingMore ? (
               <ActivityIndicator size="small" color={colors.primary} />
             ) : (
-              <Text style={styles.loadMoreBtnText}>Tải thêm cuộc trò chuyện</Text>
+              <Text style={styles.loadMoreBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Tải thêm cuộc trò chuyện
+              </Text>
             )}
           </TouchableOpacity>
         ) : null}
@@ -429,10 +455,14 @@ const styles = StyleSheet.create({
     color: colors.primary,
   },
   searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 18,
     paddingBottom: 10,
   },
   searchBar: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.card,
@@ -442,6 +472,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 42,
     overflow: 'hidden',
+  },
+  unreadFilterPill: {
+    height: 42,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    overflow: 'hidden',
+  },
+  unreadFilterPillActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  unreadFilterText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  unreadFilterTextActive: {
+    color: colors.textLight,
   },
   searchInput: {
     flex: 1,
@@ -476,7 +530,8 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   chatRowUnread: {
-    borderColor: colors.primary,
+    borderLeftWidth: 3.5,
+    borderLeftColor: colors.primary,
     backgroundColor: colors.surface,
   },
   memberMiniPill: {

@@ -20,6 +20,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { Avatar } from '../../components/ui/Avatar';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList, TeamRosterRouteProp } from '../../types/navigation';
@@ -30,6 +31,7 @@ import friendService, { FriendItem } from '../../services/api/friendService';
 import { getTripErrorMessage, showTripErrorAlert } from '../../utils/tripError';
 import { copyOrShareErrorReport } from '../../utils/apiError';
 import { colors } from '../../theme/colors';
+import { isSameId } from '../../utils/idUtils';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList, 'TeamRoster'>;
 
@@ -149,6 +151,7 @@ const TeamRosterScreen = () => {
   const isRosterLocked =
     statusUpper === 'ACTIVE' ||
     statusUpper === 'STAY' ||
+    statusUpper === 'LOCKED' ||
     statusUpper === 'COMPLETED' ||
     statusUpper === 'CANCELLED';
 
@@ -306,9 +309,9 @@ const TeamRosterScreen = () => {
 
       {isRosterLocked && (
         <View style={styles.rosterLockedBanner}>
-          <Ionicons name="lock-closed-outline" size={16} color={colors.warning} />
+          <Ionicons name="lock-closed-outline" size={16} color={colors.primaryDark} />
           <Text style={styles.rosterLockedText}>
-            Đội hình đã bị khoá trong lúc chuyến đi đang diễn ra. Không thể mời, xoá hoặc đổi vai trò thành viên.
+            Đội hình đã bị khoá ở trạng thái hiện tại. Không thể mời, xoá hoặc đổi biệt danh thành viên.
           </Text>
         </View>
       )}
@@ -346,20 +349,16 @@ const TeamRosterScreen = () => {
             const rawRole = String(member.role || '').toUpperCase();
             const isMemberLeader =
               rawRole === 'LEADER' ||
-              member.userId === trip?.leaderId;
-            const isMe = member.userId === currentUserId;
+              isSameId(member.userId, trip?.leaderId);
+            const isMe = isSameId(member.userId, currentUserId);
 
             return (
               <View key={member.userId || `member-${index}`} style={styles.memberCard}>
                 {/* Avatar */}
-                <Image
-                  source={{
-                    uri:
-                      member.avatar ||
-                      `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                        member.name || 'User'
-                      )}&background=CD8554&color=fff`,
-                  }}
+                <Avatar
+                  uri={member.avatar || null}
+                  name={member.name || member.username || 'Thành viên'}
+                  size="md"
                   style={styles.memberAvatar}
                 />
 
@@ -395,8 +394,8 @@ const TeamRosterScreen = () => {
                   </View>
                 </View>
 
-                {/* Nút 3 chấm dọc: Đổi biệt danh hoặc quản lý thành viên */}
-                {!isRosterLocked && (isMe || isLeader) ? (
+                {/* Nút 3 chấm dọc: chỉ hiện khi có thao tác hợp lệ (isMe để đổi biệt danh, hoặc isLeader ở dòng người khác để xoá) */}
+                {!isRosterLocked && (isMe || (isLeader && !isMemberLeader)) ? (
                   <TouchableOpacity
                     style={styles.actionBtn}
                     onPress={() => handleOpenMemberMenu(member)}
@@ -428,14 +427,10 @@ const TeamRosterScreen = () => {
             {/* Thông tin thành viên đang chọn */}
             {selectedMember && (
               <View style={styles.actionModalHeader}>
-                <Image
-                  source={{
-                    uri:
-                      selectedMember.avatar ||
-                      `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                        selectedMember.name || 'User'
-                      )}&background=CD8554&color=fff`,
-                  }}
+                <Avatar
+                  uri={selectedMember.avatar || null}
+                  name={selectedMember.name || selectedMember.username || 'Thành viên'}
+                  size="md"
                   style={styles.actionModalAvatar}
                 />
                 <View style={{ flex: 1 }}>
@@ -447,29 +442,27 @@ const TeamRosterScreen = () => {
               </View>
             )}
 
-            {/* Tuỳ chọn 0: Đổi biệt danh thành viên */}
-            <TouchableOpacity
-              style={[styles.actionModalItem, isActionLoading && { opacity: 0.6 }]}
-              disabled={isActionLoading}
-              onPress={handleOpenMemberNicknameModal}
-            >
-              <Feather
-                name="edit-2"
-                size={18}
-                color={colors.primary}
-                style={{ marginRight: 12 }}
-              />
-              <Text style={styles.actionModalItemText}>
-                {selectedMember?.userId === currentUserId
-                  ? 'Đổi biệt danh của bạn'
-                  : 'Đổi biệt danh thành viên'}
-              </Text>
-            </TouchableOpacity>
+            {/* Tuỳ chọn đổi biệt danh: Backend chỉ cho phép thành viên tự đổi biệt danh của chính mình */}
+            {selectedMember && isSameUserId(selectedMember.userId, currentUserId) ? (
+              <TouchableOpacity
+                style={[styles.actionModalItem, isActionLoading && { opacity: 0.6 }]}
+                disabled={isActionLoading}
+                onPress={handleOpenMemberNicknameModal}
+              >
+                <Feather
+                  name="edit-2"
+                  size={18}
+                  color={colors.primary}
+                  style={{ marginRight: 12 }}
+                />
+                <Text style={styles.actionModalItemText}>Đổi biệt danh của bạn</Text>
+              </TouchableOpacity>
+            ) : null}
 
             {/* Tuỳ chọn 2: Xoá thành viên khỏi đoàn */}
             {!isRosterLocked &&
               selectedMember &&
-              selectedMember.userId !== currentUserId &&
+              !isSameId(selectedMember.userId, currentUserId) &&
               String(selectedMember.role || '').toUpperCase() !== 'LEADER' &&
               isLeader && (
                 <TouchableOpacity
@@ -705,18 +698,14 @@ const TeamRosterScreen = () => {
             ) : (
               <ScrollView style={{ maxHeight: 340 }}>
                 {friendsList.map((f) => {
-                  const alreadyInTrip = members.some((m) => m.userId === f.userId);
+                  const alreadyInTrip = members.some((m) => isSameId(m.userId, f.userId));
                   const isInviting = invitingUserIds.includes(f.userId);
                   return (
                     <View key={f.userId} style={styles.actionModalItem}>
-                      <Image
-                        source={{
-                          uri:
-                            f.avatar ||
-                            `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                              f.username || 'User'
-                            )}&background=CD8554&color=fff`,
-                        }}
+                      <Avatar
+                        uri={f.avatar || null}
+                        name={f.username || 'User'}
+                        size="md"
                         style={styles.actionModalAvatar}
                       />
                       <Text style={[styles.actionModalName, { flex: 1 }]}>@{f.username}</Text>
@@ -810,9 +799,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: '#FFF8E1',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#FFE082',
+    borderColor: colors.border,
     overflow: 'hidden',
   },
   rosterLockedText: {

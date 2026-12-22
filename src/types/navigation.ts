@@ -26,8 +26,7 @@
  * ├── ScanQR             — ScanQRScreen
  * ├── CreateBranch       — CreateBranchScreen
  * ├── Notification       — NotificationScreen
- * ├── Friends            — FriendsScreen
- * └── Groups             — GroupsScreen
+ * └── Friends            — FriendsScreen
  */
 
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -48,6 +47,7 @@ export type RootStackParamList = {
     customRoute?: any;
     initialTripName?: string;
     initialMembers?: any[];
+    attachToTripId?: string;
   }
   | undefined;
   TeamRoster: { tripId: string };
@@ -59,6 +59,7 @@ export type RootStackParamList = {
     initialStops?: any[];
     initialTripName?: string;
     initialMembers?: any[];
+    attachToTripId?: string;
   }
   | undefined;
   AllUpcomingTrips: undefined;
@@ -85,7 +86,6 @@ export type RootStackParamList = {
   CreateBranch: { tripId: string };
   Notification: undefined;
   Friends: { initialTab?: 'friends' | 'requests' | 'search' } | undefined;
-  Groups: { initialGroupId?: string } | undefined;
 };
 
 // ─────────────────────────────────────────────
@@ -119,7 +119,6 @@ export type ScanQRScreenNavigationProp = NativeStackNavigationProp<RootStackPara
 export type CreateBranchScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Notification'>;
 export type FriendsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Friends'>;
-export type GroupsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Groups'>;
 
 // Tab screens — có thể navigate cả trong Tab lẫn trong Stack nên dùng CompositeNavigationProp
 export type HomeScreenNavigationProp = CompositeNavigationProp<
@@ -160,4 +159,3 @@ export type ScanQRRouteProp = RouteProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchRouteProp = RouteProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationRouteProp = RouteProp<RootStackParamList, 'Notification'>;
 export type FriendsRouteProp = RouteProp<RootStackParamList, 'Friends'>;
-export type GroupsRouteProp = RouteProp<RootStackParamList, 'Groups'>;

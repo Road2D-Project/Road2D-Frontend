@@ -26,6 +26,7 @@ export interface TripState {
   completeTrip: (id: string) => Promise<void>;
   stopTripMidway: (id: string) => Promise<void>;
   updateTripStatus: (id: string, status: Trip['status']) => Promise<void>;
+  setTripHidden: (id: string, hidden: boolean) => Promise<void>;
   removeTripMember: (tripId: string, userId: string) => void;
   reset: () => void;
 }
@@ -98,8 +99,18 @@ export const useTripStore = create<TripState>()((set, get) => ({
   fetchTrips: async () => {
     set({ loading: true, error: null });
     try {
-      // 1. Chỉ fetch trạng thái từ Backend, CẤM lưu/đọc Local Storage
-      const rawTrips = await tripService.getTrips();
+      // 1. Chỉ fetch trạng thái từ Backend (lấy cả chuyến đã ẩn để hiện tab Đã ẩn)
+      let rawTrips: Trip[];
+      try {
+        rawTrips = await tripService.getTrips({ hidden: 'include' });
+      } catch (innerErr: unknown) {
+        const status = (innerErr as { response?: { status?: number } })?.response?.status;
+        if (status === 400) {
+          rawTrips = await tripService.getTrips();
+        } else {
+          throw innerErr;
+        }
+      }
 
       // 2. Chuẩn hoá trạng thái từ Backend
       const mappedTrips: Trip[] = (rawTrips || []).map((t) => ({
@@ -291,6 +302,13 @@ export const useTripStore = create<TripState>()((set, get) => ({
         };
       }),
     }),
+
+  setTripHidden: async (id: string, hidden: boolean) => {
+    await tripService.setTripHidden(id, hidden);
+    set((s) => ({
+      trips: s.trips.map((t) => (t.id === id ? { ...t, hidden } : t)),
+    }));
+  },
 
   reset: () =>
     set({

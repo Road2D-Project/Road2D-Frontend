@@ -17,7 +17,6 @@ import CreateBranchScreen from '../screens/trip/CreateBranchScreen';
 import NotificationScreen from '../screens/home/NotificationScreen';
 import CreatePostScreen from '../screens/community/CreatePostScreen';
 import FriendsScreen from '../screens/profile/FriendsScreen';
-import GroupsScreen from '../screens/profile/GroupsScreen';
 import TabNavigator from './TabNavigator';
 import { LoadingScreen } from '../components/common/LoadingScreen';
 import type { RootStackParamList } from '../types/navigation';
@@ -83,6 +82,7 @@ const AppNavigator = () => {
             phone: me.numberPhone || undefined,
             avatar: me.avatarUrl || '',
             avatarUrl: me.avatarUrl,
+            coverUrl: me.coverUrl,
             followerCount: me.followerCount,
             followingCount: me.followingCount,
           });
@@ -179,15 +179,10 @@ const AppNavigator = () => {
               options={{ animation: 'slide_from_bottom' }}
             />
 
-            {/* Friends & Groups */}
+            {/* Friends */}
             <Stack.Screen
               name="Friends"
               component={FriendsScreen}
-              options={{ animation: 'slide_from_bottom' }}
-            />
-            <Stack.Screen
-              name="Groups"
-              component={GroupsScreen}
               options={{ animation: 'slide_from_bottom' }}
             />
           </>

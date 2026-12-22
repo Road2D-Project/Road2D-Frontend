@@ -46,6 +46,7 @@ export interface UserProfile {
   email?: string;
   numberPhone?: string;
   avatarUrl?: string;
+  coverUrl?: string;
   followerCount: number;
   followingCount: number;
   viewerIsFollowing: boolean;
@@ -77,6 +78,7 @@ function mapBackendUserProfile(u: any): UserProfile {
     email: typeof u?.email === 'string' && u.email ? u.email : undefined,
     numberPhone: decodeOptionalHtmlEntities(u?.numberPhone || u?.phone || ''),
     avatarUrl: u?.avatarUrl || u?.avatar || undefined,
+    coverUrl: typeof u?.coverUrl === 'string' && u.coverUrl ? u.coverUrl : undefined,
     followerCount: typeof u?.followerCount === 'number' ? u.followerCount : 0,
     followingCount: typeof u?.followingCount === 'number' ? u.followingCount : 0,
     viewerIsFollowing: Boolean(u?.viewerIsFollowing),
@@ -226,6 +228,81 @@ const authService = {
    */
   deleteAvatar: async (): Promise<void> => {
     await apiClient.delete('/auth/user/avatar');
+  },
+
+  /**
+   * Xin presigned URL để upload ảnh bìa hồ sơ.
+   * POST /auth/user/cover?contentType=image/jpeg|image/png|image/webp&sizeBytes=...
+   */
+  requestCoverUpload: async (
+    contentType: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg',
+    sizeBytes: number
+  ): Promise<PresignedUploadTarget & { path: string }> => {
+    const res = await apiClient.post<PresignedUploadTarget & { path: string }>(
+      '/auth/user/cover',
+      null,
+      { params: { contentType, sizeBytes } }
+    );
+    return res.data;
+  },
+
+  /**
+   * Confirm cover upload on Object Storage.
+   * POST /auth/user/cover/confirm { path }
+   */
+  confirmCoverUpload: async (path: string): Promise<{ url: string }> => {
+    const res = await apiClient.post<{ url: string }>('/auth/user/cover/confirm', { path });
+    return res.data;
+  },
+
+  /**
+   * Tiện ích upload ảnh bìa hồ sơ từ URI trên thiết bị lên R2 và confirm với Backend.
+   */
+  uploadCoverFromUri: async (
+    fileUri: string,
+    mimeType: string = 'image/jpeg',
+    knownSizeBytes?: number
+  ): Promise<string> => {
+    const normalizedType: 'image/jpeg' | 'image/png' | 'image/webp' =
+      mimeType === 'image/png'
+        ? 'image/png'
+        : mimeType === 'image/webp'
+          ? 'image/webp'
+          : 'image/jpeg';
+
+    const { blob, sizeBytes } = await readLocalMediaBlob(fileUri, knownSizeBytes);
+    if (!sizeBytes || sizeBytes <= 0) {
+      throw new Error(
+        `Không thể đọc dung lượng tệp ảnh bìa đã chọn.\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/auth/user/cover (contentType=${normalizedType}, sizeBytes=${sizeBytes}) | Raw: "invalid_size_bytes"]`
+      );
+    }
+    if (sizeBytes > MAX_IMAGE_BYTES) {
+      const actualMb = (sizeBytes / 1_000_000).toFixed(2);
+      throw new Error(
+        `Ảnh bìa nặng ${actualMb} MB, vượt quá giới hạn tối đa 50 MB (50.000.000 bytes).\n\n[Chẩn đoán: CLIENT_POLICY | POST /v1/auth/user/cover (contentType=${normalizedType}, sizeBytes=${sizeBytes}, limit=${MAX_IMAGE_BYTES}) | Raw: "image_exceeds_50mb_policy"]`
+      );
+    }
+
+    const signed = await authService.requestCoverUpload(normalizedType, sizeBytes);
+
+    await putBlobToPresignedUrl(
+      signed,
+      blob,
+      normalizedType,
+      'ảnh bìa hồ sơ',
+      `cover ${normalizedType}, size=${sizeBytes}B`
+    );
+
+    const confirmed = await authService.confirmCoverUpload(signed.path);
+    return confirmed.url || fileUri;
+  },
+
+  /**
+   * Xoá ảnh bìa hồ sơ hiện tại.
+   * DELETE /auth/user/cover
+   */
+  deleteCover: async (): Promise<void> => {
+    await apiClient.delete('/auth/user/cover');
   },
 
   /**

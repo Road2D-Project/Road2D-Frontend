@@ -243,6 +243,7 @@ const ScanQRScreen = () => {
         await handleJoinByToken(scanResults[0].data);
       } else {
         setIsProcessing(false);
+        setScanned(false);
         Alert.alert(
           'Không tìm thấy mã QR',
           'Không phát hiện mã QR nào trong hình ảnh đã chọn. Vui lòng thử lại với ảnh rõ nét hơn.',
@@ -251,6 +252,7 @@ const ScanQRScreen = () => {
       }
     } catch (err: unknown) {
       setIsProcessing(false);
+      setScanned(false);
       const msg = getTripErrorMessage(
         err,
         'Không thể đọc hình ảnh đã chọn. Vui lòng thử lại.'

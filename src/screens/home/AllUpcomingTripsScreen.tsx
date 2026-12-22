@@ -6,10 +6,7 @@ import {
   ScrollView,
   TextInput,
   TouchableOpacity,
-  Image,
-  Platform,
   StatusBar,
-  ActivityIndicator,
   RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -19,6 +16,7 @@ import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { ResilientImage } from '../../components/common/ResilientImage';
 import { useTripStore } from '../../store/useTripStore';
 import { colors } from '../../theme/colors';
 
@@ -62,7 +60,7 @@ const AllUpcomingTripsScreen = () => {
 
   const filteredTrips = trips.filter((t) => {
     const status = String(t.status || '').toUpperCase();
-    const isUpcomingOrActive = status !== 'COMPLETED' && status !== 'CANCELLED';
+    const isUpcomingOrActive = !t.hidden && status !== 'COMPLETED' && status !== 'CANCELLED';
     const matchesSearch = t.name?.toLowerCase().includes(search.trim().toLowerCase());
     return isUpcomingOrActive && matchesSearch;
   });
@@ -149,22 +147,41 @@ const AllUpcomingTripsScreen = () => {
               const statusUpper = String(trip.status || '').toUpperCase();
               const isActive = statusUpper === 'ACTIVE' || statusUpper === 'STAY';
               const isLocked = statusUpper === 'LOCKED';
+              const knownMemberCount =
+                trip.members && trip.members.length > 0
+                  ? trip.members.length
+                  : trip.currentMembers && trip.currentMembers > 0
+                    ? trip.currentMembers
+                    : undefined;
 
               return (
                 <TouchableOpacity
                   key={trip.id}
                   style={styles.upcomingCard}
                   activeOpacity={0.88}
-                  onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
+                  onPress={() =>
+                    isActive
+                      ? navigation.navigate('LiveTracking', { tripId: trip.id })
+                      : navigation.navigate('TripDetails', { tripId: trip.id })
+                  }
                 >
                   {trip.coverImage ? (
-                    <>
-                      <Image
-                        source={{ uri: trip.coverImage }}
-                        style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
-                      />
-                      <CardScrimGradient id={`upScrim_${trip.id}`} opacityTop={0.22} opacityMid={0.44} opacityBottom={0.82} />
-                    </>
+                    <ResilientImage
+                      uri={trip.coverImage}
+                      style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
+                      containerStyle={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
+                      overlay={
+                        <CardScrimGradient
+                          id={`upScrim_${trip.id}`}
+                          opacityTop={0.22}
+                          opacityMid={0.44}
+                          opacityBottom={0.82}
+                        />
+                      }
+                      fallback={
+                        <TerracottaCoverGradient variant="hero" id={`upGrad_${trip.id}`} />
+                      }
+                    />
                   ) : (
                     <TerracottaCoverGradient variant="hero" id={`upGrad_${trip.id}`} />
                   )}
@@ -199,7 +216,9 @@ const AllUpcomingTripsScreen = () => {
                     <View style={styles.bottomMetaRow}>
                       <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
                       <Text style={styles.bottomMetaText} numberOfLines={1}>
-                        {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers} thành viên
+                        {knownMemberCount !== undefined
+                          ? `${knownMemberCount}/${trip.maxMembers || 15} thành viên`
+                          : `Tối đa ${trip.maxMembers || 15} người`}
                       </Text>
                       <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
                       <Text style={styles.bottomMetaText} numberOfLines={1}>

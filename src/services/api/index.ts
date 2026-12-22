@@ -3,7 +3,6 @@ import tokenStorage from '../storage/tokenStorage';
 import { clearRuntimeCache } from '../storage/runtimeCache';
 import { clearGoongCaches } from './goongMapService';
 import { useAuthStore } from '../../store/useAuthStore';
-import { useSimulationStore } from '../../store/useSimulationStore';
 import { API_BASE_URL } from '../../config/env';
 import { decodeHtmlEntitiesInPayload } from '../../utils/htmlEntities';
 
@@ -38,6 +37,10 @@ const PERMANENT_503_SUBSTRINGS = [
   'r2 storage is not configured',
   'invalid media configuration',
   'goong_playground_key is not set',
+  'post media integration is not available',
+  'profile images temporarily unavailable',
+  'asset temporarily unavailable',
+  'social temporarily unavailable',
 ];
 
 function isPermanentServiceConfigError(error: AxiosError): boolean {
@@ -74,7 +77,6 @@ const forceLogout = async () => {
   await tokenStorage.clearTokens();
   clearRuntimeCache();
   clearGoongCaches();
-  useSimulationStore.getState().stop();
   useAuthStore.getState().logout();
   onForceLogoutCallbacks.forEach((cb) => {
     try {

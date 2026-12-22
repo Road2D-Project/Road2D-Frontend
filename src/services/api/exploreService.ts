@@ -340,14 +340,6 @@ const exploreService = {
   },
 
   /**
-   * Bổ sung chi tiết điểm đầu/cuối và trạm dừng (nếu user có quyền xem graph)
-   * cho tối đa 6-8 item đầu bằng Promise.allSettled để tránh nghẽn mạng.
-   */
-  enrichTopCombos: async (items: ExploreComboTrip[]): Promise<ExploreComboTrip[]> => {
-    return exploreService.enrichAllMissingCombos(items);
-  },
-
-  /**
    * Tải chi tiết cho 1 combo cụ thể khi người dùng mở xem chi tiết (hoặc trong top batch).
    * - Nếu thiếu origin/destination -> gọi GET /v1/trips/:id (TripViewerResponse).
    * - Thử gọi GET /v1/trips/:id/graph -> nếu 403 (người lạ), đánh dấu stopsRestricted = true.

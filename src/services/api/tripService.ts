@@ -28,7 +28,7 @@ import type {
 /** Bộ nhớ đệm token mời theo phiên làm việc (tự xoá khi đăng xuất qua clearRuntimeCache) */
 const inviteLinkCache = runtimeInviteLinkCache;
 
-const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
+const HEX_COLOR_REGEX = /^$|^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/;
 
 export function isValidBranchHexColor(color: string): boolean {
   return HEX_COLOR_REGEX.test(color.trim());
@@ -111,10 +111,7 @@ function mapBackendMemberToFrontend(m: RawBackendMember): TripMember {
     userId: m.userId || '',
     name: displayName,
     username: decodeOptionalHtmlEntities(m.username),
-    avatar:
-      m.avatar ||
-      m.avatarUrl ||
-      `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=CD8554&color=fff`,
+    avatar: m.avatarUrl || m.avatar || '',
     role,
     nickname: decodeOptionalHtmlEntities(m.nickname),
     assignedBranchId: normalizeOptionalUuid(m.assignedBranchId),
@@ -209,6 +206,8 @@ function mapBackendTripToFrontend(b: RawBackendTrip): Trip {
     inviteCode: b.inviteToken || cachedInvite || '',
     leaderId: b.ownerId || '',
     coverImage: b.imageUrl || b.coverImage || undefined,
+    hidden: Boolean(b.hidden),
+    timePhase: b.timePhase ?? null,
     myRole: b.myRole,
     myMembershipStatus: b.myMembershipStatus ?? undefined,
     createdAt: b.createdTime,
@@ -229,6 +228,7 @@ export interface TripInvitationItem {
   userId: string;
   username?: string;
   nickname?: string;
+  avatarUrl?: string;
   role: string;
   status: string;
   invitorName?: string;
@@ -240,6 +240,7 @@ export interface TripJoinRequestItem {
   userId: string;
   username?: string;
   nickname?: string;
+  avatarUrl?: string;
   role?: string;
   status?: string;
   joinedAt?: string;
@@ -302,11 +303,30 @@ const tripService = {
   /** Lấy nhanh invite token đã cache trong phiên mà không gọi API */
   getCachedInviteLink: (tripId: string): string | undefined => inviteLinkCache.get(tripId),
 
-  /** GET /v1/trips — Không gọi N+1 /members, dùng payload chuyến đi từ BE */
-  getTrips: async (): Promise<Trip[]> => {
-    const res = await apiClient.get<{ trips?: RawBackendTrip[] } | RawBackendTrip[]>('/trips');
+  /** GET /v1/trips — Hỗ trợ query hidden (exclude|only|include), sortBy, sortOrder */
+  getTrips: async (params?: {
+    hidden?: 'exclude' | 'only' | 'include';
+    sortBy?: 'startTime' | 'endTime' | 'createdTime' | 'updatedTime';
+    sortOrder?: 'asc' | 'desc';
+  }): Promise<Trip[]> => {
+    const res = await apiClient.get<{ trips?: RawBackendTrip[] } | RawBackendTrip[]>(
+      '/trips',
+      params ? { params } : undefined
+    );
     const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
     return list.map(mapBackendTripToFrontend);
+  },
+
+  /** PATCH /v1/trips/:tripId/preferences — Ẩn hoặc hiện lại chuyến đi cá nhân */
+  setTripHidden: async (
+    tripId: string,
+    hidden: boolean
+  ): Promise<{ tripId: string; hidden: boolean }> => {
+    const res = await apiClient.patch<{ tripId: string; hidden: boolean }>(
+      `/trips/${tripId}/preferences`,
+      { hidden }
+    );
+    return res.data;
   },
 
   /** GET /v1/trips/public */
@@ -760,7 +780,10 @@ const tripService = {
       const msg = String(
         errObj?.response?.data?.message || errObj?.response?.data?.error || ''
       ).toLowerCase();
-      if (errObj?.response?.status === 409 && msg.includes('already active')) {
+      if (
+        errObj?.response?.status === 409 &&
+        (msg.includes('already active') || msg.includes('cannot be activated'))
+      ) {
         return { message: 'trip already active' };
       }
       throw err;
@@ -935,18 +958,21 @@ const tripService = {
     });
   },
 
-  /** PATCH /v1/trips/:tripId/branches/:branchId */
+  /** PATCH /v1/trips/:tripId/branches/:branchId (BE chỉ nhận description và color) */
   updateBranchMetadata: async (
     tripId: string,
     branchId: string,
-    data: { label?: string; description?: string; color?: string }
+    data: { description?: string; color?: string }
   ): Promise<BranchMetadataResponse> => {
     if (data.color !== undefined && data.color.trim() !== '' && !isValidBranchHexColor(data.color)) {
-      throw new Error('Mã màu nhánh không hợp lệ. Vui lòng chọn màu theo định dạng #RRGGBB.');
+      throw new Error('Mã màu nhánh không hợp lệ. Vui lòng chọn màu theo định dạng #RRGGBB hoặc #RGB.');
     }
+    const payload: { description?: string; color?: string } = {};
+    if (data.description !== undefined) payload.description = data.description;
+    if (data.color !== undefined) payload.color = data.color;
     const res = await apiClient.patch<BranchMetadataResponse>(
       `/trips/${tripId}/branches/${branchId}`,
-      data
+      payload
     );
     return res.data;
   },

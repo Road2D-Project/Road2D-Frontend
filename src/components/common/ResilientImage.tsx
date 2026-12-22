@@ -245,9 +245,11 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 10,
     backgroundColor: colors.cardBg,
+    overflow: 'hidden',
   },
   retryText: {
     fontSize: 11,
+    lineHeight: 16,
     fontWeight: '600',
     color: colors.primaryDark,
   },

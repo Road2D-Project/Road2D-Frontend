@@ -37,6 +37,7 @@ export function sanitizeTripDisplayFields(fields: TripDisplayField[]): TripDispl
 export interface SocialAuthor {
   id: string;
   username: string;
+  avatarUrl?: string;
 }
 
 export interface FollowUserProfile {

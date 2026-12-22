@@ -136,7 +136,7 @@ const styles = StyleSheet.create({
   },
   diagnosticText: {
     fontSize: 11.5,
-    lineHeight: 16,
+    lineHeight: 17,
     textAlign: 'left',
   },
   copyDiagBtn: {
@@ -147,7 +147,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 8,
-    backgroundColor: '#EFE4D6',
+    backgroundColor: colors.cardBg,
     overflow: 'hidden',
   },
   copyDiagBtnText: {

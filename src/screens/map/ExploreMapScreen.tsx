@@ -61,7 +61,7 @@ const SOURCE_OPTIONS: Array<{
 }> = [
     { value: 'all', label: 'Tất cả nguồn', shortLabel: 'Tất cả nguồn', icon: 'apps-outline' },
     { value: 'community', label: 'Cộng đồng', shortLabel: 'Cộng đồng', icon: 'people-outline' },
-    { value: 'system', label: 'Đề xuất', shortLabel: 'Đề xuất', icon: 'sparkles-outline' },
+    { value: 'system', label: 'Đề xuất', shortLabel: 'Đề xuất', icon: 'ribbon-outline' },
   ];
 
 const DURATION_OPTIONS: Array<{
@@ -95,7 +95,7 @@ function getSourceBadgeMeta(source: ExploreComboSource): {
   isSystem: boolean;
 } {
   if (source === 'system') {
-    return { label: 'Đề xuất', icon: 'sparkles-outline', isSystem: true };
+    return { label: 'Đề xuất', icon: 'ribbon-outline', isSystem: true };
   }
   return { label: 'Cộng đồng', icon: 'people-outline', isSystem: false };
 }
@@ -132,13 +132,14 @@ function getComboSearchHaystack(combo: ExploreComboTrip): string {
 interface ComboCardProps {
   item: ExploreComboTrip;
   isSelected: boolean;
+  isSpotlight: boolean;
   isPreviewLoading: boolean;
   onPressDetail: (item: ExploreComboTrip) => void;
   onPressPreviewMap: (item: ExploreComboTrip) => void;
 }
 
 const ComboCard = React.memo(
-  ({ item, isSelected, isPreviewLoading, onPressDetail, onPressPreviewMap }: ComboCardProps) => {
+  ({ item, isSelected, isSpotlight, isPreviewLoading, onPressDetail, onPressPreviewMap }: ComboCardProps) => {
     const durationLabel = formatDurationBadge(item.days, item.nights);
     const distanceLabel = item.distanceKm > 0 ? `${item.distanceKm} km` : 'Chưa tính km';
     const hasEndpoints = Boolean(item.origin && item.destination);
@@ -245,6 +246,19 @@ const ComboCard = React.memo(
         </View>
 
         <View style={styles.comboCardBody}>
+          {isSelected ? (
+            <View style={styles.activeOnMapPill}>
+              <Ionicons
+                name={isSpotlight ? 'compass' : 'map'}
+                size={11}
+                color={colors.primaryDark}
+              />
+              <Text style={styles.activeOnMapPillText} numberOfLines={1} allowFontScaling={false}>
+                {isSpotlight ? 'Gợi ý nổi bật trên bản đồ' : 'Đang hiển thị trên bản đồ'}
+              </Text>
+            </View>
+          ) : null}
+
           <Text style={styles.comboTitle} numberOfLines={2}>
             {item.title}
           </Text>
@@ -533,10 +547,17 @@ const ExploreMapScreen = () => {
 
   // Selected Combo, Route Preview & Detail Modal
   const [selectedCombo, setSelectedCombo] = useState<ExploreComboTrip | null>(null);
+  const [spotlightComboId, setSpotlightComboId] = useState<string | null>(null);
   const [previewRouteCoords, setPreviewRouteCoords] = useState<[number, number][]>([]);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
+
+  const didAutoSpotlightThisFocusRef = useRef(false);
+  const userDismissedSpotlightRef = useRef(false);
+  const lastSpotlightIdRef = useRef<string | null>(null);
+  const combosCountRef = useRef(0);
+  combosCountRef.current = combos.length;
 
   // Keyboard tracking
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -558,7 +579,7 @@ const ExploreMapScreen = () => {
 
   const loadExploreData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else if (combos.length === 0) setLoadingCombos(true);
+    else if (combosCountRef.current === 0) setLoadingCombos(true);
     setLoadErrorMsg('');
 
     try {
@@ -581,7 +602,7 @@ const ExploreMapScreen = () => {
       }
     } catch (err: unknown) {
       if (!isMountedRef.current) return;
-      if (combos.length === 0) {
+      if (combosCountRef.current === 0) {
         setCombos([]);
         setLoadErrorMsg(
           getTripErrorMessage(err, 'Không thể tải danh sách lộ trình lúc này.')
@@ -590,11 +611,13 @@ const ExploreMapScreen = () => {
       setLoadingCombos(false);
       setRefreshing(false);
     }
-  }, [combos.length]);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       isMountedRef.current = true;
+      didAutoSpotlightThisFocusRef.current = false;
+      userDismissedSpotlightRef.current = false;
       loadExploreData(false);
       return () => {
         isMountedRef.current = false;
@@ -715,7 +738,7 @@ const ExploreMapScreen = () => {
       }
 
       const routeFitPadding = {
-        top: 96,
+        top: 164,
         bottom: Math.round(sheetPeekHeight + 28),
         left: 48,
         right: 48,
@@ -729,6 +752,7 @@ const ExploreMapScreen = () => {
               type: 'FOCUS_BRANCH',
               coords,
               padding: routeFitPadding,
+              maxZoom: 11.5,
             })
           );
         }, 250);
@@ -814,6 +838,7 @@ const ExploreMapScreen = () => {
         .filter((s) => isValidExploreCoord(s.lat, s.lng))
         .map((s, idx) => ({
           place_id: `stop_${combo.id}_${idx}`,
+          locationId: (s as { locationId?: string }).locationId,
           name: s.name,
           address: s.name,
           lat: s.lat as number,
@@ -845,6 +870,67 @@ const ExploreMapScreen = () => {
       });
     },
     [navigation, previewRouteCoords]
+  );
+
+  const eligibleCombosForMap = useMemo(() => {
+    return combos.filter(
+      (c) =>
+        c.origin &&
+        c.destination &&
+        isValidExploreCoord(c.origin.lat, c.origin.lng) &&
+        isValidExploreCoord(c.destination.lat, c.destination.lng)
+    );
+  }, [combos]);
+
+  // Mỗi lần vào Khám phá sẽ chọn ngẫu nhiên 1 cung đường nổi bật trong nhóm hàng đầu
+  useEffect(() => {
+    if (didAutoSpotlightThisFocusRef.current || userDismissedSpotlightRef.current) return;
+    if (searchQuery.trim().length > 0) return;
+    if (eligibleCombosForMap.length === 0) return;
+
+    const topPool = eligibleCombosForMap.slice(0, Math.min(eligibleCombosForMap.length, 6));
+    const nonRepeatingPool =
+      topPool.length >= 2 && lastSpotlightIdRef.current
+        ? topPool.filter((c) => c.id !== lastSpotlightIdRef.current)
+        : topPool;
+    const pool = nonRepeatingPool.length > 0 ? nonRepeatingPool : topPool;
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    if (!picked) return;
+
+    didAutoSpotlightThisFocusRef.current = true;
+    lastSpotlightIdRef.current = picked.id;
+    setSpotlightComboId(picked.id);
+    void handlePreviewOnMap(picked, false, true);
+  }, [eligibleCombosForMap, searchQuery, handlePreviewOnMap]);
+
+  const handleShuffleSpotlight = useCallback(() => {
+    if (eligibleCombosForMap.length === 0) return;
+    const poolSource = eligibleCombosForMap.slice(0, Math.min(eligibleCombosForMap.length, 8));
+    const candidates =
+      poolSource.length >= 2 && selectedCombo
+        ? poolSource.filter((c) => c.id !== selectedCombo.id)
+        : poolSource;
+    const pool = candidates.length > 0 ? candidates : poolSource;
+    const next = pool[Math.floor(Math.random() * pool.length)];
+    if (!next) return;
+    userDismissedSpotlightRef.current = false;
+    lastSpotlightIdRef.current = next.id;
+    setSpotlightComboId(next.id);
+    void handlePreviewOnMap(next, false, true);
+  }, [eligibleCombosForMap, selectedCombo, handlePreviewOnMap]);
+
+  const handleMapRouteTap = useCallback(
+    (rawId: string) => {
+      const normalizedId = rawId
+        .replace(/_(origin|dest)$/, '')
+        .replace(/_stop_\d+$/, '');
+      const match = combos.find((c) => c.id === normalizedId);
+      if (!match) return;
+      userDismissedSpotlightRef.current = false;
+      setSpotlightComboId(null);
+      void handlePreviewOnMap(match, false, true);
+    },
+    [combos, handlePreviewOnMap]
   );
 
   const filteredCombos = useMemo(() => {
@@ -890,8 +976,17 @@ const ExploreMapScreen = () => {
         return b.distanceKm - a.distanceKm;
       });
     }
+
+    // Đưa cung đường đang hiển thị trên bản đồ lên đầu danh sách khi không tìm kiếm
+    if (searchTokens.length === 0 && selectedCombo) {
+      const idx = sorted.findIndex((c) => c.id === selectedCombo.id);
+      if (idx > 0) {
+        const [picked] = sorted.splice(idx, 1);
+        sorted.unshift(picked);
+      }
+    }
     return sorted;
-  }, [combos, sourceFilter, durationFilter, distanceSortFilter, searchQuery]);
+  }, [combos, sourceFilter, durationFilter, distanceSortFilter, searchQuery, selectedCombo]);
 
   // Markers hiển thị trên bản đồ phía sau
   const mapWaypoints: MapWaypoint[] = useMemo(() => {
@@ -937,8 +1032,8 @@ const ExploreMapScreen = () => {
       return pts;
     }
 
-    return filteredCombos
-      .filter((c) => c.origin && isValidExploreCoord(c.origin.lat, c.origin.lng))
+    return eligibleCombosForMap
+      .slice(0, 8)
       .map((c) => ({
         id: c.id,
         name: c.title,
@@ -947,7 +1042,7 @@ const ExploreMapScreen = () => {
         lng: c.origin!.lng,
         type: 'stop' as const,
       }));
-  }, [selectedCombo, filteredCombos]);
+  }, [selectedCombo, eligibleCombosForMap]);
 
   const activeSourceLabel =
     SOURCE_OPTIONS.find((o) => o.value === sourceFilter)?.shortLabel || 'Nguồn';
@@ -969,15 +1064,17 @@ const ExploreMapScreen = () => {
       <SharedGoongMap
         ref={mapRef}
         style={styles.map}
-        initialCenter={[106.698, 15.9]}
-        initialZoom={5.5}
+        initialCenter={[106.2, 14.5]}
+        initialZoom={5.2}
         waypoints={mapWaypoints}
         routeCoords={previewRouteCoords}
         routeColor={colors.primaryDark}
+        autoFitOnChange={false}
+        onWaypointPress={handleMapRouteTap}
         fitPadding={
           selectedCombo
             ? {
-              top: 96,
+              top: 164,
               bottom: Math.round(sheetPeekHeight + 28),
               left: 48,
               right: 48,
@@ -1018,57 +1115,117 @@ const ExploreMapScreen = () => {
         </View>
 
         {selectedCombo && !detailModalVisible ? (
-          <Animated.View style={[styles.focusedRouteBanner, { opacity: gpsBtnOpacity }]}>
-            <View style={styles.focusedDot} />
-            <View style={{ flex: 1, marginRight: 8 }}>
-              <Text style={styles.focusedRouteTitle} numberOfLines={1}>
-                {selectedCombo.title}
+          <Animated.View
+            pointerEvents={sheetLevel === 'expanded' ? 'none' : 'auto'}
+            style={[styles.spotlightCard, { opacity: gpsBtnOpacity }]}
+          >
+            <View style={styles.spotlightTopRow}>
+              <View style={styles.spotlightBadge}>
+                <Ionicons
+                  name={spotlightComboId === selectedCombo.id ? 'compass' : 'map'}
+                  size={12}
+                  color={colors.primaryDark}
+                />
+                <Text style={styles.spotlightBadgeText} numberOfLines={1} allowFontScaling={false}>
+                  {spotlightComboId === selectedCombo.id ? 'Gợi ý nổi bật' : 'Đang xem trên bản đồ'}
+                </Text>
+              </View>
+
+              <Text style={styles.spotlightMetaText} numberOfLines={1}>
+                {selectedCombo.distanceKm > 0
+                  ? `${selectedCombo.distanceKm} km, ${formatDurationBadge(selectedCombo.days, selectedCombo.nights)}`
+                  : formatDurationBadge(selectedCombo.days, selectedCombo.nights)}
               </Text>
-              <Text style={styles.focusedRouteLabel} numberOfLines={1}>
-                {selectedCombo.distanceKm > 0 ? `${selectedCombo.distanceKm} km` : 'Đang xem lộ trình'}
-              </Text>
+
+              <View style={styles.spotlightUtilRow}>
+                {eligibleCombosForMap.length >= 2 ? (
+                  <TouchableOpacity
+                    style={styles.mapUtilMiniBtn}
+                    onPress={handleShuffleSpotlight}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityLabel="Đổi gợi ý cung đường"
+                  >
+                    <Ionicons name="shuffle-outline" size={15} color={colors.heading} />
+                  </TouchableOpacity>
+                ) : null}
+                {previewRouteCoords.length >= 2 ? (
+                  <TouchableOpacity
+                    style={styles.mapUtilMiniBtn}
+                    onPress={() => {
+                      mapRef.current?.postMessage(
+                        JSON.stringify({
+                          type: 'FOCUS_BRANCH',
+                          coords: previewRouteCoords,
+                          padding: {
+                            top: 164,
+                            bottom: Math.round(sheetPeekHeight + 28),
+                            left: 48,
+                            right: 48,
+                          },
+                          maxZoom: 11.5,
+                        })
+                      );
+                    }}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityLabel="Căn giữa lộ trình"
+                  >
+                    <Ionicons name="scan-outline" size={15} color={colors.heading} />
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.spotlightCloseBtn}
+                  onPress={() => {
+                    userDismissedSpotlightRef.current = true;
+                    setSpotlightComboId(null);
+                    setSelectedCombo(null);
+                    setPreviewRouteCoords([]);
+                  }}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityLabel="Đóng gợi ý"
+                >
+                  <Ionicons name="close" size={16} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
             </View>
-            <TouchableOpacity
-              style={styles.focusedRouteBtn}
-              onPress={() => setDetailModalVisible(true)}
-            >
-              <Text style={styles.focusedRouteBtnText} numberOfLines={1} allowFontScaling={false}>
-                Chi tiết
-              </Text>
-            </TouchableOpacity>
-            {previewRouteCoords.length >= 2 ? (
-              <TouchableOpacity
-                style={styles.mapUtilMiniBtn}
-                onPress={() => {
-                  mapRef.current?.postMessage(
-                    JSON.stringify({
-                      type: 'FOCUS_BRANCH',
-                      coords: previewRouteCoords,
-                      padding: {
-                        top: 112,
-                        bottom: Math.round(sheetPeekHeight + 28),
-                        left: 48,
-                        right: 48,
-                      },
-                    })
-                  );
-                }}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                accessibilityLabel="Căn giữa lộ trình"
-              >
-                <Ionicons name="scan-outline" size={16} color={colors.heading} />
-              </TouchableOpacity>
+
+            <Text style={styles.spotlightTitle} numberOfLines={1}>
+              {selectedCombo.title}
+            </Text>
+
+            {selectedCombo.origin && selectedCombo.destination ? (
+              <View style={styles.spotlightRouteRow}>
+                <Text style={styles.spotlightEndpointText} numberOfLines={1}>
+                  {selectedCombo.origin.name}
+                </Text>
+                <Ionicons
+                  name="arrow-forward"
+                  size={12}
+                  color={colors.primary}
+                  style={styles.routeArrowIcon}
+                />
+                <Text style={styles.spotlightEndpointText} numberOfLines={1}>
+                  {selectedCombo.destination.name}
+                </Text>
+              </View>
             ) : null}
-            <TouchableOpacity
-              style={styles.focusedRouteClose}
-              onPress={() => {
-                setSelectedCombo(null);
-                setPreviewRouteCoords([]);
-              }}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Ionicons name="close" size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
+
+            <View style={styles.spotlightActionRow}>
+              <TouchableOpacity
+                style={styles.spotlightPrimaryBtn}
+                activeOpacity={0.85}
+                onPress={() => handleApplyComboToCreateTrip(selectedCombo)}
+              >
+                <Ionicons name="add-circle-outline" size={16} color={colors.textLight} />
+                <Text
+                  style={styles.spotlightPrimaryBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                >
+                  Sử dụng cung đường này
+                </Text>
+              </TouchableOpacity>
+            </View>
           </Animated.View>
         ) : null}
       </SafeAreaView>
@@ -1394,7 +1551,7 @@ const ExploreMapScreen = () => {
               <ListLoadingState message="Đang tải lộ trình gợi ý..." count={3} />
             ) : sourceFilter === 'system' ? (
               <EmptyState
-                icon="sparkles-outline"
+                icon="ribbon-outline"
                 title="Chưa có lộ trình đề xuất"
                 subtitle="Chưa có lộ trình đề xuất nào."
               />
@@ -1440,9 +1597,12 @@ const ExploreMapScreen = () => {
                   key={item.id}
                   item={item}
                   isSelected={selectedCombo?.id === item.id}
+                  isSpotlight={spotlightComboId === item.id}
                   isPreviewLoading={previewLoadingId === item.id}
                   onPressDetail={handleSelectCombo}
                   onPressPreviewMap={(c) => {
+                    userDismissedSpotlightRef.current = false;
+                    setSpotlightComboId(null);
                     void handlePreviewOnMap(c, true);
                   }}
                 />
@@ -1714,7 +1874,7 @@ const ExploreMapScreen = () => {
                       adjustsFontSizeToFit
                       allowFontScaling={false}
                     >
-                      Áp dụng tạo chuyến đi mới
+                      Sử dụng cung đường này
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1743,51 +1903,123 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
-  focusedRouteBanner: {
+  spotlightCard: {
+    backgroundColor: 'rgba(255, 253, 250, 0.97)',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    overflow: 'hidden',
+    elevation: 10,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+  },
+  spotlightTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.card,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    overflow: 'hidden',
-    elevation: 4,
-    shadowColor: colors.heading,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
+    justifyContent: 'space-between',
+    gap: 6,
+    marginBottom: 5,
   },
-  focusedRouteLabel: {
-    fontSize: 11,
+  spotlightBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.cardBg,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    flexShrink: 0,
+    overflow: 'hidden',
+  },
+  spotlightBadgeText: {
+    fontSize: 10.5,
     fontWeight: '700',
     color: colors.primaryDark,
   },
-  focusedRouteTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: colors.heading,
+  spotlightMetaText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
-  focusedRouteBtn: {
+  spotlightUtilRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  spotlightCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  spotlightTitle: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 2,
+  },
+  spotlightRouteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 9,
+  },
+  spotlightEndpointText: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  spotlightActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  spotlightPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    borderRadius: 11,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    overflow: 'hidden',
+  },
+  spotlightPrimaryBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textLight,
+  },
+  activeOnMapPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.cardBg,
     borderWidth: 1,
     borderColor: colors.primary,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginRight: 8,
-    flexShrink: 0,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginBottom: 6,
     overflow: 'hidden',
   },
-  focusedRouteBtnText: {
-    fontSize: 12,
+  activeOnMapPillText: {
+    fontSize: 10.5,
     fontWeight: '700',
     color: colors.primaryDark,
-  },
-  focusedRouteClose: {
-    padding: 4,
-    flexShrink: 0,
   },
 
   // Bottom Sheet
@@ -1986,15 +2218,14 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   mapUtilMiniBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.borderLight,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 6,
     flexShrink: 0,
     overflow: 'hidden',
   },
@@ -2091,16 +2322,16 @@ const styles = StyleSheet.create({
   },
   comboCard: {
     backgroundColor: colors.card,
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: colors.borderLight,
-    marginBottom: 12,
+    marginBottom: 13,
     overflow: 'hidden',
-    elevation: 2,
+    elevation: 3,
     shadowColor: colors.heading,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
   },
   comboCardSelected: {
     borderColor: colors.primary,

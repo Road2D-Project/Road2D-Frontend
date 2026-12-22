@@ -31,6 +31,8 @@ import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { ResilientImage } from '../../components/common/ResilientImage';
+import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
 import socialService, {
   PostAudience,
@@ -147,7 +149,6 @@ const CreatePostScreen = () => {
 
   const currentUser = useAuthStore((s) => s.user);
   const displayName = currentUser?.nickname || currentUser?.username || 'Thành viên';
-  const avatarLetter = (displayName.trim().charAt(0) || 'R').toUpperCase();
 
   const [draftBody, setDraftBody] = useState(editingPost?.body || '');
   const [draftAudience, setDraftAudience] = useState<PostAudience>(
@@ -631,13 +632,12 @@ const CreatePostScreen = () => {
           {/* Author Row + Dropdown chọn Chế độ hiển thị */}
           <View style={styles.authorSection}>
             <View style={styles.authorRow}>
-              {currentUser?.avatar ? (
-                <Image source={{ uri: currentUser.avatar }} style={styles.authorAvatarImg} />
-              ) : (
-                <View style={styles.authorAvatarFallback}>
-                  <Text style={styles.authorAvatarLetter}>{avatarLetter}</Text>
-                </View>
-              )}
+              <Avatar
+                uri={currentUser?.avatarUrl || currentUser?.avatar || null}
+                name={displayName}
+                size="md"
+                style={styles.authorAvatarImg}
+              />
 
               <View style={styles.authorInfo}>
                 <Text style={styles.authorName} numberOfLines={1}>
@@ -1104,7 +1104,17 @@ const CreatePostScreen = () => {
                       activeOpacity={0.8}
                     >
                       {t.coverImage ? (
-                        <Image source={{ uri: t.coverImage }} style={styles.tripRowCover} />
+                        <ResilientImage
+                          uri={t.coverImage}
+                          style={styles.tripRowCover}
+                          containerStyle={styles.tripRowCover}
+                          compact
+                          fallback={
+                            <View style={styles.tripRowIconBox}>
+                              <Ionicons name="map-outline" size={20} color={colors.primary} />
+                            </View>
+                          }
+                        />
                       ) : (
                         <View style={styles.tripRowIconBox}>
                           <Ionicons name="map-outline" size={20} color={colors.primary} />
@@ -1115,7 +1125,7 @@ const CreatePostScreen = () => {
                           {t.name}
                         </Text>
                         <Text style={styles.tripRowSub} numberOfLines={1}>
-                          {`${getTripStatusText(t.status)} | ${formatShortDate(t.startAt)}`}
+                          {`${getTripStatusText(t.status)}, ${formatShortDate(t.startAt)}`}
                         </Text>
                       </View>
                       {isSelected && (

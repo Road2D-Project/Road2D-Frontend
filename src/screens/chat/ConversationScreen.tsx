@@ -18,14 +18,24 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
 import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
 import { ResilientImage } from '../../components/common/ResilientImage';
+import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
-import { isSameId, isLeaderRole } from '../../utils/idUtils';
+import { useTripStore } from '../../store/useTripStore';
+import { isSameId, isLeaderRole, normalizeTripStatus } from '../../utils/idUtils';
+import {
+  encodeLocationMessage,
+  parseLocationMessage,
+  openLocationInMaps,
+  SharedLocationPayload,
+} from '../../utils/chatLocation';
+import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
 import chatService, {
   ChatMessage,
   ChatMessageAsset,
@@ -104,6 +114,14 @@ const ConversationScreen = () => {
     signature: '',
     clientMessageId: generateUuidV4(),
   });
+  const locationOpRef = useRef<{ signature: string; clientMessageId: string }>({
+    signature: '',
+    clientMessageId: generateUuidV4(),
+  });
+  const pollOpRef = useRef<{ signature: string; clientMessageId: string }>({
+    signature: '',
+    clientMessageId: generateUuidV4(),
+  });
 
   // Create Poll Modal state
   const [pollModalVisible, setPollModalVisible] = useState(false);
@@ -112,7 +130,131 @@ const ConversationScreen = () => {
   const [pollDurationHours, setPollDurationHours] = useState<number>(24);
   const [creatingPoll, setCreatingPoll] = useState(false);
 
+  // Share Location Modal state
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
+  const [locationQuery, setLocationQuery] = useState('');
+  const [locationPredictions, setLocationPredictions] = useState<PlacePrediction[]>([]);
+  const [selectedLocation, setSelectedLocation] = useState<SharedLocationPayload | null>(null);
+  const [locLoading, setLocLoading] = useState(false);
+  const [sendingLocation, setSendingLocation] = useState(false);
+  const locSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleLocationQueryChange = (text: string) => {
+    setLocationQuery(text);
+    if (locSearchTimerRef.current) clearTimeout(locSearchTimerRef.current);
+    const trimmed = text.trim();
+    if (trimmed.length < 2) {
+      setLocationPredictions([]);
+      return;
+    }
+    locSearchTimerRef.current = setTimeout(async () => {
+      setLocLoading(true);
+      try {
+        const preds = await goongMapService.searchPlaces(trimmed);
+        setLocationPredictions(preds || []);
+      } catch {
+        setLocationPredictions([]);
+      } finally {
+        setLocLoading(false);
+      }
+    }, 350);
+  };
+
+  const handleUseCurrentGpsLocation = async () => {
+    setLocLoading(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        Alert.alert('Thiếu quyền vị trí', 'Vui lòng cấp quyền truy cập vị trí để chia sẻ toạ độ hiện tại.');
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const { latitude, longitude } = pos.coords;
+      const rev = await goongMapService.reverseGeocode(latitude, longitude).catch(() => null);
+      setSelectedLocation({
+        name: rev?.name || 'Vị trí hiện tại',
+        address: rev?.address || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
+        lat: latitude,
+        lng: longitude,
+      });
+      setLocationPredictions([]);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể lấy vị trí', err, 'Vui lòng kiểm tra GPS và thử lại.');
+    } finally {
+      setLocLoading(false);
+    }
+  };
+
+  const handlePickLocationPrediction = async (pred: PlacePrediction) => {
+    setLocLoading(true);
+    try {
+      const detail = await goongMapService.getPlaceDetail(pred.place_id);
+      if (!detail) {
+        Alert.alert('Không tìm thấy toạ độ', 'Vui lòng chọn một địa điểm khác.');
+        return;
+      }
+      setSelectedLocation({
+        name: detail.name || pred.structured_formatting?.main_text || pred.description,
+        address: detail.address || pred.description,
+        lat: detail.lat,
+        lng: detail.lng,
+      });
+      setLocationPredictions([]);
+      setLocationQuery('');
+    } catch (err: unknown) {
+      showErrorAlert('Không thể tải địa điểm', err, 'Vui lòng thử lại.');
+    } finally {
+      setLocLoading(false);
+    }
+  };
+
+  const handleSendSharedLocation = async () => {
+    if (!selectedLocation || sendingLocation) return;
+    setSendingLocation(true);
+    try {
+      const text = encodeLocationMessage(selectedLocation);
+      if (locationOpRef.current.signature !== text) {
+        locationOpRef.current = { signature: text, clientMessageId: generateUuidV4() };
+      }
+      const created = await chatService.sendMessage(chatId, {
+        clientMessageId: locationOpRef.current.clientMessageId,
+        text,
+        replyToMessageId: replyingTo?.id,
+      });
+      locationOpRef.current = { signature: '', clientMessageId: generateUuidV4() };
+      setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+      setReplyingTo(null);
+      setLocationModalVisible(false);
+      setSelectedLocation(null);
+      setLocationQuery('');
+      setLocationPredictions([]);
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+    } catch (err: unknown) {
+      showErrorAlert('Không thể gửi vị trí', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setSendingLocation(false);
+    }
+  };
+
   const resolvedTripId = conversation?.tripId || initialTripId || '';
+
+  const handleOpenTripMap = useCallback(async () => {
+    if (!resolvedTripId) return;
+    let tripObj = useTripStore.getState().trips.find((t) => t.id === resolvedTripId);
+    if (!tripObj) {
+      try {
+        tripObj = await tripService.getTripById(resolvedTripId);
+      } catch {
+        // fallback bên dưới
+      }
+    }
+    const st = normalizeTripStatus(tripObj?.status);
+    if (st === 'ACTIVE' || st === 'STAY') {
+      navigation.navigate('LiveTracking', { tripId: resolvedTripId });
+    } else {
+      navigation.navigate('TripDetails', { tripId: resolvedTripId });
+    }
+  }, [navigation, resolvedTripId]);
   const displayTitle = conversation?.name || chatName || 'Nhóm chuyến đi';
   const displayMemberCount = conversation?.activeMemberCount ?? initialMemberCount ?? Object.keys(membersByUserId).length;
   const isMuted = Boolean(
@@ -469,7 +611,18 @@ const ConversationScreen = () => {
 
   const handleCreatePoll = async () => {
     const q = pollQuestion.trim();
-    const cleanedOptions = Array.from(new Set(pollOptions.map((o) => o.trim()).filter(Boolean)));
+    const rawNonEmpty = pollOptions.map((o) => o.trim().replace(/\s+/g, ' ')).filter(Boolean);
+    const seenNormalized = new Set<string>();
+    const cleanedOptions: string[] = [];
+    for (const opt of rawNonEmpty) {
+      const key = opt.toLowerCase();
+      if (seenNormalized.has(key)) {
+        Alert.alert('Trùng lặp lựa chọn', `Lựa chọn "${opt}" bị trùng lặp. Vui lòng nhập các lựa chọn khác nhau.`);
+        return;
+      }
+      seenNormalized.add(key);
+      cleanedOptions.push(opt);
+    }
     if (!q) {
       Alert.alert('Thiếu câu hỏi', 'Vui lòng nhập câu hỏi bình chọn.');
       return;
@@ -481,13 +634,18 @@ const ConversationScreen = () => {
 
     setCreatingPoll(true);
     try {
+      const pollSig = `${q.toLowerCase()}|${cleanedOptions.map((o) => o.toLowerCase()).join('||')}|${pollDurationHours}`;
+      if (pollOpRef.current.signature !== pollSig) {
+        pollOpRef.current = { signature: pollSig, clientMessageId: generateUuidV4() };
+      }
       const endsAt = new Date(Date.now() + pollDurationHours * 3600 * 1000).toISOString();
       await chatService.createPoll(chatId, {
-        clientMessageId: generateUuidV4(),
+        clientMessageId: pollOpRef.current.clientMessageId,
         question: q,
         endsAt,
         options: cleanedOptions.map((label) => ({ kind: 'text', label })),
       });
+      pollOpRef.current = { signature: '', clientMessageId: generateUuidV4() };
       setPollModalVisible(false);
       setPollQuestion('');
       setPollOptions(['', '']);
@@ -578,7 +736,10 @@ const ConversationScreen = () => {
   const activeTypingNames = useMemo(() => {
     return Object.entries(typingUsers)
       .filter(([, isTyping]) => isTyping)
-      .map(([uid]) => membersByUserId[uid]?.name || 'Thành viên');
+      .map(([uid]) => {
+        const m = membersByUserId[uid];
+        return m?.nickname || m?.name || 'Thành viên';
+      });
   }, [typingUsers, membersByUserId]);
 
   const messagesById = useMemo(() => {
@@ -731,8 +892,8 @@ const ConversationScreen = () => {
     const isMe = Boolean(msg.senderId && isSameId(msg.senderId, currentUserId));
     const isDeleted = !!msg.deletedAt;
     const senderInfo = msg.senderId ? membersByUserId[msg.senderId] : undefined;
+    const senderAvatarUri = msg.senderAvatarUrl || senderInfo?.avatar || null;
     const senderName = senderInfo?.nickname || senderInfo?.name || 'Thành viên';
-    const senderInitial = (senderName.charAt(0) || 'R').toUpperCase();
     const repliedMsg = msg.replyToMessageId ? messagesById[msg.replyToMessageId] : undefined;
     const hasMedia = !isDeleted && Array.isArray(msg.assets) && msg.assets.length > 0;
     const hasText = !isDeleted && Boolean(msg.text?.trim());
@@ -749,13 +910,12 @@ const ConversationScreen = () => {
           style={[styles.msgRow, isMe ? styles.msgRowMe : styles.msgRowThem]}
         >
           {!isMe && (
-            senderInfo?.avatar ? (
-              <Image source={{ uri: senderInfo.avatar }} style={styles.msgAvatar} />
-            ) : (
-              <View style={[styles.msgAvatar, styles.msgAvatarFallback]}>
-                <Text style={styles.msgAvatarFallbackText}>{senderInitial}</Text>
-              </View>
-            )
+            <Avatar
+              uri={senderAvatarUri}
+              name={senderName}
+              size="sm"
+              style={styles.msgAvatar}
+            />
           )}
 
           <View style={[styles.msgContentCol, isMe ? styles.msgContentColMe : styles.msgContentColThem]}>
@@ -770,12 +930,18 @@ const ConversationScreen = () => {
                 <Text style={styles.replyPreviewText} numberOfLines={2}>
                   {repliedMsg.deletedAt
                     ? 'Tin nhắn đã thu hồi'
-                    : repliedMsg.text ||
-                    (repliedMsg.poll
-                      ? repliedMsg.poll.question
-                      : repliedMsg.kind === 'media'
-                        ? 'Ảnh / Video'
-                        : 'Tin nhắn')}
+                    : (() => {
+                      const loc = parseLocationMessage(repliedMsg.text);
+                      if (loc) return `Vị trí: ${loc.name}`;
+                      return (
+                        repliedMsg.text ||
+                        (repliedMsg.poll
+                          ? repliedMsg.poll.question
+                          : repliedMsg.kind === 'media'
+                            ? 'Ảnh / Video'
+                            : 'Tin nhắn')
+                      );
+                    })()}
                 </Text>
               </View>
             ) : null}
@@ -811,13 +977,12 @@ const ConversationScreen = () => {
         style={[styles.msgRow, isMe ? styles.msgRowMe : styles.msgRowThem]}
       >
         {!isMe && (
-          senderInfo?.avatar ? (
-            <Image source={{ uri: senderInfo.avatar }} style={styles.msgAvatar} />
-          ) : (
-            <View style={[styles.msgAvatar, styles.msgAvatarFallback]}>
-              <Text style={styles.msgAvatarFallbackText}>{senderInitial}</Text>
-            </View>
-          )
+          <Avatar
+            uri={senderAvatarUri}
+            name={senderName}
+            size="sm"
+            style={styles.msgAvatar}
+          />
         )}
 
         <TouchableOpacity
@@ -836,12 +1001,18 @@ const ConversationScreen = () => {
               <Text style={[styles.replyPreviewText, isMe && { color: 'rgba(255,255,255,0.88)' }]} numberOfLines={2}>
                 {repliedMsg.deletedAt
                   ? 'Tin nhắn đã thu hồi'
-                  : repliedMsg.text ||
-                  (repliedMsg.poll
-                    ? repliedMsg.poll.question
-                    : repliedMsg.kind === 'media'
-                      ? 'Ảnh / Video'
-                      : 'Tin nhắn')}
+                  : (() => {
+                    const loc = parseLocationMessage(repliedMsg.text);
+                    if (loc) return `Vị trí: ${loc.name}`;
+                    return (
+                      repliedMsg.text ||
+                      (repliedMsg.poll
+                        ? repliedMsg.poll.question
+                        : repliedMsg.kind === 'media'
+                          ? 'Ảnh / Video'
+                          : 'Tin nhắn')
+                    );
+                  })()}
               </Text>
             </View>
           ) : null}
@@ -853,9 +1024,60 @@ const ConversationScreen = () => {
           ) : msg.kind === 'poll' && msg.poll ? (
             renderPollBubble(msg.poll)
           ) : hasText ? (
-            <Text style={[styles.msgText, isMe && styles.msgTextMe]}>
-              {msg.text}
-            </Text>
+            (() => {
+              const sharedLoc = parseLocationMessage(msg.text);
+              if (sharedLoc) {
+                return (
+                  <TouchableOpacity
+                    style={[styles.locationBubbleCard, isMe && styles.locationBubbleCardMe]}
+                    activeOpacity={0.85}
+                    onPress={() => void openLocationInMaps(sharedLoc.lat, sharedLoc.lng, sharedLoc.name)}
+                  >
+                    <View style={styles.locationBubbleHeader}>
+                      <Ionicons
+                        name="location"
+                        size={16}
+                        color={isMe ? '#FFFFFF' : colors.primary}
+                        style={{ marginRight: 6 }}
+                      />
+                      <Text
+                        style={[styles.locationBubbleTitle, isMe && { color: '#FFFFFF' }]}
+                        numberOfLines={2}
+                      >
+                        {sharedLoc.name}
+                      </Text>
+                    </View>
+                    {sharedLoc.address ? (
+                      <Text
+                        style={[styles.locationBubbleAddr, isMe && { color: 'rgba(255,255,255,0.88)' }]}
+                        numberOfLines={2}
+                      >
+                        {sharedLoc.address}
+                      </Text>
+                    ) : null}
+                    <View style={[styles.locationBubbleBtn, isMe && styles.locationBubbleBtnMe]}>
+                      <Ionicons
+                        name="map-outline"
+                        size={13}
+                        color={isMe ? '#FFFFFF' : colors.primaryDark}
+                        style={{ marginRight: 5 }}
+                      />
+                      <Text
+                        style={[styles.locationBubbleBtnText, isMe && { color: '#FFFFFF' }]}
+                        numberOfLines={1}
+                      >
+                        Mở trên bản đồ
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              }
+              return (
+                <Text style={[styles.msgText, isMe && styles.msgTextMe]}>
+                  {msg.text}
+                </Text>
+              );
+            })()
           ) : null}
 
           <Text style={[styles.msgTime, isMe && styles.msgTimeMe]}>
@@ -882,15 +1104,12 @@ const ConversationScreen = () => {
           onPress={openConversationDetails}
           activeOpacity={0.75}
         >
-          {conversation?.avt_url ? (
-            <Image source={{ uri: conversation.avt_url }} style={styles.headerAvatar} />
-          ) : (
-            <View style={[styles.headerAvatar, styles.headerAvatarFallback]}>
-              <Text style={styles.headerAvatarText}>
-                {(displayTitle.charAt(0) || 'R').toUpperCase()}
-              </Text>
-            </View>
-          )}
+          <Avatar
+            uri={conversation?.avt_url || null}
+            name={displayTitle}
+            size="sm"
+            style={styles.headerAvatar}
+          />
           <View style={styles.headerCenter}>
             <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
               {displayTitle}
@@ -965,7 +1184,44 @@ const ConversationScreen = () => {
                 subtitle="Hãy gửi lời chào hoặc tạo bình chọn cho hành trình cùng mọi người."
               />
             ) : (
-              messages.map(renderMessage)
+              messages.map((msg, idx) => {
+                const curDate = msg.createdTime ? new Date(msg.createdTime) : null;
+                const prevDate = idx > 0 && messages[idx - 1]?.createdTime ? new Date(messages[idx - 1].createdTime) : null;
+                const curDayKey =
+                  curDate && !Number.isNaN(curDate.getTime())
+                    ? `${curDate.getFullYear()}-${curDate.getMonth()}-${curDate.getDate()}`
+                    : '';
+                const prevDayKey =
+                  prevDate && !Number.isNaN(prevDate.getTime())
+                    ? `${prevDate.getFullYear()}-${prevDate.getMonth()}-${prevDate.getDate()}`
+                    : '';
+                const showDatePill = Boolean(curDayKey && curDayKey !== prevDayKey);
+                let dateLabel = '';
+                if (showDatePill && curDate) {
+                  const now = new Date();
+                  const isToday =
+                    curDate.getFullYear() === now.getFullYear() &&
+                    curDate.getMonth() === now.getMonth() &&
+                    curDate.getDate() === now.getDate();
+                  dateLabel = isToday
+                    ? 'Hôm nay'
+                    : `${String(curDate.getDate()).padStart(2, '0')}/${String(curDate.getMonth() + 1).padStart(2, '0')}/${curDate.getFullYear()}`;
+                }
+                return (
+                  <React.Fragment key={msg.id}>
+                    {showDatePill ? (
+                      <View style={styles.dateSeparatorWrap}>
+                        <View style={styles.dateSeparatorPill}>
+                          <Text style={styles.dateSeparatorText} numberOfLines={1} allowFontScaling={false}>
+                            {dateLabel}
+                          </Text>
+                        </View>
+                      </View>
+                    ) : null}
+                    {renderMessage(msg)}
+                  </React.Fragment>
+                );
+              })
             )}
           </ScrollView>
         )}
@@ -985,10 +1241,15 @@ const ConversationScreen = () => {
                 {editingMsg ? 'Đang chỉnh sửa tin nhắn' : 'Đang trả lời tin nhắn'}
               </Text>
               <Text style={styles.replyBannerText} numberOfLines={1}>
-                {editingMsg?.text ||
-                  replyingTo?.text ||
-                  replyingTo?.poll?.question ||
-                  (replyingTo?.kind === 'media' ? 'Ảnh / Video' : '')}
+                {(() => {
+                  const raw =
+                    editingMsg?.text ||
+                    replyingTo?.text ||
+                    replyingTo?.poll?.question ||
+                    (replyingTo?.kind === 'media' ? 'Ảnh / Video' : '');
+                  const loc = parseLocationMessage(raw);
+                  return loc ? `Vị trí: ${loc.name}` : raw;
+                })()}
               </Text>
             </View>
             <TouchableOpacity
@@ -1053,24 +1314,21 @@ const ConversationScreen = () => {
 
         {/* Quick Actions Bar */}
         <View style={styles.quickBar}>
-          <TouchableOpacity
-            style={styles.quickBtn}
-            onPress={() => {
-              if (resolvedTripId) {
-                navigation.navigate('LiveTracking', { tripId: resolvedTripId });
-              }
-            }}
-            disabled={!resolvedTripId}
-          >
-            <Ionicons name="navigate-outline" size={14} color={colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
-              Bản đồ đoàn
-            </Text>
-          </TouchableOpacity>
+          {resolvedTripId ? (
+            <TouchableOpacity
+              style={styles.quickBtn}
+              onPress={() => void handleOpenTripMap()}
+            >
+              <Ionicons name="navigate-outline" size={14} color={colors.primary} style={{ marginRight: 4 }} />
+              <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Bản đồ đoàn
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
           <TouchableOpacity style={styles.quickBtn} onPress={() => setPollModalVisible(true)}>
             <Ionicons name="stats-chart-outline" size={14} color={colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
+            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
               Bình chọn
             </Text>
           </TouchableOpacity>
@@ -1078,15 +1336,15 @@ const ConversationScreen = () => {
           <TouchableOpacity
             style={styles.quickBtn}
             onPress={() => {
-              Alert.alert(
-                'Gửi vị trí',
-                'Tính năng chia sẻ vị trí trực tiếp trong trò chuyện đang được phát triển.'
-              );
+              setSelectedLocation(null);
+              setLocationQuery('');
+              setLocationPredictions([]);
+              setLocationModalVisible(true);
             }}
             activeOpacity={0.8}
           >
             <Ionicons name="location-outline" size={15} color={colors.primary} style={{ marginRight: 4 }} />
-            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit>
+            <Text style={styles.quickBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
               Vị trí
             </Text>
           </TouchableOpacity>
@@ -1185,7 +1443,7 @@ const ConversationScreen = () => {
 
                 {(isSameId(actionMsg.senderId, currentUserId) ||
                   isLeaderRole(conversation?.myRole) ||
-                  conversation?.myRole === 'admin') ? (
+                  String(conversation?.myRole || '').toLowerCase() === 'admin') ? (
                   <TouchableOpacity
                     style={styles.menuRow}
                     onPress={() => handleDeleteMessage(actionMsg)}
@@ -1312,6 +1570,102 @@ const ConversationScreen = () => {
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* Modal Chia sẻ vị trí */}
+      <Modal
+        visible={locationModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLocationModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.pollModalSheet}>
+            <View style={styles.pollModalHeader}>
+              <Text style={styles.sheetTitle}>Chia sẻ vị trí</Text>
+              <TouchableOpacity onPress={() => setLocationModalVisible(false)}>
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.gpsShareBtn}
+              onPress={() => void handleUseCurrentGpsLocation()}
+              disabled={locLoading}
+              activeOpacity={0.8}
+            >
+              {locLoading ? (
+                <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 8 }} />
+              ) : (
+                <Ionicons name="locate" size={18} color={colors.primary} style={{ marginRight: 8 }} />
+              )}
+              <Text style={styles.gpsShareBtnText}>Dùng vị trí GPS hiện tại</Text>
+            </TouchableOpacity>
+
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Hoặc tìm địa điểm để gửi..."
+              placeholderTextColor={colors.textMuted}
+              value={locationQuery}
+              onChangeText={handleLocationQueryChange}
+            />
+
+            {locationPredictions.length > 0 ? (
+              <ScrollView style={{ maxHeight: 170, marginBottom: 10 }} keyboardShouldPersistTaps="handled">
+                {locationPredictions.map((pred) => (
+                  <TouchableOpacity
+                    key={pred.place_id}
+                    style={styles.locPredRow}
+                    onPress={() => void handlePickLocationPrediction(pred)}
+                  >
+                    <Ionicons name="location-outline" size={16} color={colors.primary} style={{ marginRight: 8 }} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.locPredMain} numberOfLines={1}>
+                        {pred.structured_formatting?.main_text || pred.description}
+                      </Text>
+                      <Text style={styles.locPredSub} numberOfLines={1}>
+                        {pred.structured_formatting?.secondary_text || pred.description}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            ) : null}
+
+            {selectedLocation ? (
+              <View style={styles.locPreviewCard}>
+                <Text style={styles.locPreviewTitle} numberOfLines={1}>
+                  {selectedLocation.name}
+                </Text>
+                {selectedLocation.address ? (
+                  <Text style={styles.locPreviewAddr} numberOfLines={2}>
+                    {selectedLocation.address}
+                  </Text>
+                ) : null}
+                <Text style={styles.locPreviewCoord}>
+                  {`${selectedLocation.lat.toFixed(5)}, ${selectedLocation.lng.toFixed(5)}`}
+                </Text>
+              </View>
+            ) : null}
+
+            {selectedLocation ? (
+              <TouchableOpacity
+                style={[styles.submitBtn, sendingLocation && { opacity: 0.65 }]}
+                onPress={() => void handleSendSharedLocation()}
+                disabled={sendingLocation}
+              >
+                {sendingLocation ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.submitBtnText}>Gửi vị trí này</Text>
+                )}
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
       <MediaLightboxModal
         asset={previewAsset}
         onClose={() => setPreviewAsset(null)}
@@ -1375,6 +1729,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 14,
     paddingBottom: 16,
+  },
+  dateSeparatorWrap: {
+    alignItems: 'center',
+    marginVertical: 10,
+  },
+  dateSeparatorPill: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    overflow: 'hidden',
+  },
+  dateSeparatorText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textSecondary,
   },
   loadOlderBtn: {
     alignSelf: 'center',
@@ -1803,6 +2175,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 4,
+    elevation: 3,
+    overflow: 'hidden',
   },
   sendBtnDisabled: { opacity: 0.45 },
   modalOverlay: {
@@ -1909,6 +2287,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderLight,
     alignItems: 'center',
+    overflow: 'hidden',
   },
   durationChipActive: {
     backgroundColor: colors.primary,
@@ -1934,6 +2313,112 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
+  },
+  locationBubbleCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 10,
+    minWidth: 195,
+    overflow: 'hidden',
+  },
+  locationBubbleCardMe: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  locationBubbleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  locationBubbleTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  locationBubbleAddr: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginBottom: 8,
+    lineHeight: 16,
+  },
+  locationBubbleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.cardBg,
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    overflow: 'hidden',
+  },
+  locationBubbleBtnMe: {
+    backgroundColor: 'rgba(255,255,255,0.24)',
+  },
+  locationBubbleBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  gpsShareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.cardBg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    paddingVertical: 11,
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  gpsShareBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  locPredRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  locPredMain: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  locPredSub: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+  },
+  locPreviewCard: {
+    backgroundColor: colors.cardBg,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  locPreviewTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.heading,
+    marginBottom: 2,
+  },
+  locPreviewAddr: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginBottom: 4,
+  },
+  locPreviewCoord: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.primary,
   },
 });
 

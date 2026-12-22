@@ -122,6 +122,7 @@ export const KNOWN_BACKEND_MESSAGES: Record<string, string> = {
   'sizebytes must be a positive integer':
     'Không xác định được kích thước tệp hợp lệ (sizeBytes phải > 0) khi xin quyền tải ảnh lên máy chủ.',
   'invalid image path': 'Đường dẫn ảnh tải lên không hợp lệ.',
+  'invalid invite token': 'Mã mời không hợp lệ. Vui lòng kiểm tra lại mã mời (định dạng UUID).',
   'invalid storage object path': 'Đường dẫn tệp lưu trữ không hợp lệ.',
   'r2 storage is not configured':
     'Kho lưu trữ ảnh (R2) phía máy chủ chưa được cấu hình. Vui lòng bổ sung đủ 4 biến R2_* vào file .env của Backend rồi khởi động lại server.',
@@ -149,6 +150,12 @@ export const KNOWN_BACKEND_MESSAGES: Record<string, string> = {
   'invalid_media': 'Tệp ảnh hoặc video không hợp lệ hoặc vượt quá giới hạn hệ thống.',
   'post media integration is not available':
     'Không thể tải ảnh/video đính kèm vì kho lưu trữ (R2) phía máy chủ chưa sẵn sàng hoặc chưa được cấu hình trong .env của Backend.',
+  'profile images temporarily unavailable':
+    'Không thể tải ảnh đại diện lúc này vì kho lưu trữ ảnh (R2) phía máy chủ chưa sẵn sàng hoặc chưa cấu hình biến R2_* trong .env.',
+  'invalid trip preferences': 'Tuỳ chọn hiển thị chuyến đi không hợp lệ.',
+  'hidden must be true or false': 'Giá trị ẩn/hiện chuyến đi không hợp lệ.',
+  'could not update or list personal trips':
+    'Không thể cập nhật hoặc tải danh sách chuyến đi cá nhân lúc này.',
   'social temporarily unavailable':
     'Dịch vụ cộng đồng tạm thời gặp sự cố khi truy vấn dữ liệu từ máy chủ.',
   'chat temporarily unavailable':
@@ -220,9 +227,9 @@ function buildCleanPathAndQuery(config?: HttpConfigLike): string {
     fullPath = `${basePath}${fullPath}`;
   }
 
-  // Che token trong path reset-password/<token> hoặc join/<token> dài
+  // Che token trong path reset-password/<token> hoặc user/reset-password/<token>
   fullPath = fullPath.replace(
-    /(\/auth\/reset-password\/)([^/?#]+)/i,
+    /(\/auth\/(?:user\/)?reset-password\/)([^/?#]+)/i,
     '$1<hidden>'
   );
 

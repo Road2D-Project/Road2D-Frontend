@@ -12,6 +12,7 @@ export interface User {
   email?: string;
   avatar?: string;
   avatarUrl?: string;
+  coverUrl?: string;
   nickname?: string;
   bio?: string;
   vehicle?: string;
@@ -36,6 +37,7 @@ export interface BackendUser {
   email?: string;
   numberPhone?: string;
   avatarUrl?: string;
+  coverUrl?: string;
   followerCount?: number;
   followingCount?: number;
   viewerIsFollowing?: boolean;

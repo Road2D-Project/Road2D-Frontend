@@ -46,8 +46,8 @@ export const Input = ({
   const containerBorderColor = error
     ? colors.error
     : isFocused
-    ? colors.primary
-    : colors.border;
+      ? colors.primary
+      : colors.border;
 
   return (
     <View style={styles.container}>
@@ -67,7 +67,7 @@ export const Input = ({
           value={value}
           maxLength={maxLength}
           secureTextEntry={secureTextEntry && !isPasswordVisible}
-          placeholderTextColor={colors.textSecondary}
+          placeholderTextColor={colors.textMuted}
           {...props}
         />
 
@@ -136,13 +136,14 @@ const styles = StyleSheet.create({
   },
   label: {
     marginBottom: 8,
+    color: colors.heading,
   },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 12,
-    backgroundColor: colors.textLight,
+    backgroundColor: colors.card,
     paddingHorizontal: 12,
     minHeight: 48,
     overflow: 'hidden',
@@ -150,7 +151,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     color: colors.textPrimary,
-    fontSize: 16,
+    fontSize: 14.5,
     paddingVertical: 12,
   },
   leftIcon: {
@@ -164,7 +165,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginTop: 4,
-    minHeight: 20,
   },
   errorContainer: {
     flex: 1,
@@ -178,7 +178,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 6,
-    backgroundColor: '#FAF5EE',
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     overflow: 'hidden',

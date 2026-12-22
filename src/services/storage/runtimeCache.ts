@@ -81,10 +81,6 @@ export function setCachedPolylineCoords(tripId: string, coords: [number, number]
 // Tập hợp ID các chuyến đi đã bấm tạo chuyến về trong phiên chạy
 export const runtimeCreatedReturnTripIds = new Set<string>();
 
-// Tập hợp ID các chuyến đi tạm ẩn hoặc lưu trữ trong phiên chạy
-export const runtimeHiddenTripIds = new Set<string>();
-export const runtimeArchivedTripIds = new Set<string>();
-
 // Bộ nhớ đệm token mời theo phiên làm việc
 export const runtimeInviteLinkCache = new Map<string, string>();
 
@@ -93,7 +89,5 @@ export function clearRuntimeCache(): void {
   runtimeTripBranchesCache.clear();
   runtimeTripRouteCache.clear();
   runtimeCreatedReturnTripIds.clear();
-  runtimeHiddenTripIds.clear();
-  runtimeArchivedTripIds.clear();
   runtimeInviteLinkCache.clear();
 }

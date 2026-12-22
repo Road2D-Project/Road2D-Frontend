@@ -22,7 +22,7 @@ import tripService, {
   BackendStopResponse,
 } from '../../services/api/tripService';
 import planningService from '../../services/api/planningService';
-import { isInvalidGoongPlaceId, isLeaderRole } from '../../utils/idUtils';
+import { isInvalidGoongPlaceId, isLeaderRole, isSameId } from '../../utils/idUtils';
 import { goongMapService, PlacePrediction, decodePolyline } from '../../services/api/goongMapService';
 import {
   runtimeTripBranchesCache,
@@ -30,6 +30,7 @@ import {
   setCachedPolylineCoords,
 } from '../../services/storage/runtimeCache';
 import { SharedGoongMap, MapWaypoint, MapBranchRoute } from '../../components/map/SharedGoongMap';
+import { Avatar } from '../../components/ui/Avatar';
 import type { Trip } from '../../types';
 import { showTripErrorAlert } from '../../utils/tripError';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
@@ -224,7 +225,7 @@ export default function CreateBranchScreen() {
                   lng: destStop.lng,
                 },
                 mergeStopId: b.mergeToDestinationId || b.stops[Math.min(2, b.stops.length - 1)]?.destinationId || '',
-                memberIds: (members || []).filter((m) => m.assignedBranchId === b.id).map((m) => m.userId || (m as any).id),
+                memberIds: (members || []).filter((m) => isSameId(m.assignedBranchId, b.id)).map((m) => m.userId || (m as any).id),
                 routeCoords: coords,
               });
             }
@@ -735,12 +736,15 @@ export default function CreateBranchScreen() {
               : BRANCH_PALETTES[(i - 1) % BRANCH_PALETTES.length].hex;
             try {
               await tripService.updateBranchMetadata(tripId, backendBranch.id, {
-                label: frontendBranch.name,
                 description: frontendBranch.purpose,
                 color: validColor,
               });
-            } catch {
-              // Bỏ qua nếu cập nhật metadata nhánh phụ chưa hoàn tất
+            } catch (metaErr: unknown) {
+              showTripErrorAlert(
+                'Lưu ý thông tin nhánh',
+                metaErr,
+                'Đã lưu tuyến đường nhưng chưa thể cập nhật mô tả hoặc màu nhánh.'
+              );
             }
 
             // Gán thành viên cho từng nhánh
@@ -785,7 +789,7 @@ export default function CreateBranchScreen() {
             color: b.color || BRANCH_PALETTES[idx % BRANCH_PALETTES.length].hex,
             purpose: b.description || `Khám phá cung đường nhánh ${idx + 1}`,
             memberIds: (latestMembers || [])
-              .filter((m) => m.assignedBranchId === b.id)
+              .filter((m) => isSameId(m.assignedBranchId, b.id))
               .map((m) => m.userId || (m as any).id),
             coords,
             splitFromDestinationId: b.splitFromDestinationId,
@@ -1187,7 +1191,7 @@ export default function CreateBranchScreen() {
                       {idx + 1}. {b.name}
                     </Text>
                     <Text style={styles.savedBranchSub} numberOfLines={1}>
-                      Tới: {b.destination.name} — {b.memberIds.length} thành viên
+                      Tới: {b.destination.name}, {b.memberIds.length} thành viên
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -1501,14 +1505,10 @@ export default function CreateBranchScreen() {
                         onPress={() => handleToggleMember(uId, m.nickname || m.username)}
                         activeOpacity={isAssignedToOther ? 0.9 : 0.75}
                       >
-                        <Image
-                          source={{
-                            uri:
-                              m.avatar ||
-                              `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                                m.nickname || m.username || 'User'
-                              )}&background=5C3A21&color=fff`,
-                          }}
+                        <Avatar
+                          uri={m.avatar || null}
+                          name={m.nickname || m.username || 'User'}
+                          size="sm"
                           style={[styles.memberItemAvatar, isAssignedToOther && { opacity: 0.5 }]}
                         />
                         <View style={{ flex: 1, marginHorizontal: 8 }}>
@@ -1566,7 +1566,7 @@ export default function CreateBranchScreen() {
                   {isPreviewingBranch
                     ? 'Đang tính toán lộ trình...'
                     : branchPreviewMetrics
-                      ? `Quãng đường: ~${(branchPreviewMetrics.distanceM / 1000).toFixed(1)} km — Dự kiến: ${Math.max(1, Math.round(branchPreviewMetrics.durationS / 60))} phút`
+                      ? `Quãng đường: ~${(branchPreviewMetrics.distanceM / 1000).toFixed(1)} km, Dự kiến: ${Math.max(1, Math.round(branchPreviewMetrics.durationS / 60))} phút`
                       : 'Chọn điểm tách đoàn và địa điểm rẽ nhánh để tính trước cự ly'}
                 </Text>
               </View>

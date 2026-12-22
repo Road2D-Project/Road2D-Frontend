@@ -33,6 +33,7 @@ import {
 } from '../../services/storage/runtimeCache';
 import { goongMapService, PlacePrediction, decodePolyline } from '../../services/api/goongMapService';
 import { isLeaderRole } from '../../utils/idUtils';
+import { Avatar } from '../../components/ui/Avatar';
 import chatService from '../../services/api/chatService';
 import { BRANCH_PALETTES } from '../trip/CreateBranchScreen';
 
@@ -243,12 +244,10 @@ const MemberRow = ({
       ]}
     >
       <View style={styles.memberAvatarWrap}>
-        <Image
-          source={{
-            uri:
-              member.avatar ||
-              `https://ui-avatars.com/api/?name=${encodeURIComponent(member.name)}&background=CD853F&color=fff`,
-          }}
+        <Avatar
+          uri={member.avatar || null}
+          name={member.name || 'Thành viên'}
+          size="md"
           style={styles.memberAvatar}
         />
         {isLeaderRole(member.role) && (
@@ -979,9 +978,9 @@ const LiveTrackingScreen = () => {
       const tripTitle = realTrip?.name || 'Chuyến đi Road2D';
       const coordLines = pos
         ? [
-            `Tọa độ GPS: ${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)}`,
-            `Bản đồ: https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`,
-          ]
+          `Tọa độ GPS: ${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)}`,
+          `Bản đồ: https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`,
+        ]
         : ['Tọa độ GPS: Chưa xác định được vị trí hiện tại'];
       const noteLine = sosNote.trim() ? [`Ghi chú: ${sosNote.trim()}`] : [];
       const shareMessage = [
@@ -1151,7 +1150,7 @@ const LiveTrackingScreen = () => {
           setTripLoadError(
             getTripErrorMessage(
               err,
-              'Không tìm thấy dữ liệu hành trình trên máy chủ hoặc bạn chưa tham gia vào chuyến đi này.'
+              'Không tìm thấy dữ liệu hành trình hoặc bạn chưa tham gia vào chuyến đi này.'
             )
           );
         }
@@ -1343,7 +1342,19 @@ const LiveTrackingScreen = () => {
   }, []);
 
   useEffect(() => {
-    if (!tripId || loadingTrip || activatingTrip) return;
+    const rtStatus = String(realTrip?.status || '').toUpperCase();
+    const canJoinTrackingRoom = rtStatus === 'ACTIVE' || rtStatus === 'STAY';
+    if (!tripId || loadingTrip || activatingTrip || !realTrip || !canJoinTrackingRoom) {
+      if (!loadingTrip && !activatingTrip && realTrip && !canJoinTrackingRoom) {
+        setWsStatus('disconnected');
+        setWsError(
+          rtStatus === 'COMPLETED'
+            ? 'Chuyến đi đã hoàn thành.'
+            : 'Chuyến đi chưa bắt đầu.'
+        );
+      }
+      return;
+    }
     let activeSocket: WebSocket | null = null;
     let isCancelled = false;
 
@@ -1366,7 +1377,7 @@ const LiveTrackingScreen = () => {
       const attemptIndex = reconnectAttemptRef.current;
       if (attemptIndex >= WS_RECONNECT_DELAYS_MS.length) {
         setWsStatus('disconnected');
-        setWsError(`Mất kết nối máy chủ Realtime (mã: ${closeCode})`);
+        setWsError(`Mất kết nối đồng bộ trực tiếp (mã: ${closeCode})`);
         if (!hasTriggeredDisconnectedRef.current) {
           hasTriggeredDisconnectedRef.current = true;
           setShowWeakSignalModal(false);
@@ -1556,18 +1567,18 @@ const LiveTrackingScreen = () => {
                     const idx = updated.findIndex((m) => isSameUserId(m.id, p.userId));
                     const distToLeaderKm =
                       leaderMember &&
-                      isValidLngLat(leaderMember.lngLat) &&
-                      !isSameUserId(leaderMember.id, p.userId)
+                        isValidLngLat(leaderMember.lngLat) &&
+                        !isSameUserId(leaderMember.id, p.userId)
                         ? Number(
-                            (
-                              getDistanceMeters(
-                                p.lat,
-                                p.lng,
-                                leaderMember.lngLat[1],
-                                leaderMember.lngLat[0]
-                              ) / 1000
-                            ).toFixed(2)
-                          )
+                          (
+                            getDistanceMeters(
+                              p.lat,
+                              p.lng,
+                              leaderMember.lngLat[1],
+                              leaderMember.lngLat[0]
+                            ) / 1000
+                          ).toFixed(2)
+                        )
                         : 0;
 
                     if (idx >= 0) {
@@ -2087,7 +2098,7 @@ const LiveTrackingScreen = () => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       Alert.alert(
         'Chưa có kết nối trực tuyến',
-        'Không thể chuyển chế độ nghỉ chân khi chưa kết nối tới phòng Realtime.'
+        'Không thể chuyển chế độ nghỉ chân khi chưa có kết nối đồng bộ trực tiếp.'
       );
       return;
     }
@@ -2143,7 +2154,7 @@ const LiveTrackingScreen = () => {
     return () => {
       clearInterval(heartbeatTimer);
     };
-  }, [tripId, loadingTrip, activatingTrip, hasCompleted]);
+  }, [tripId, loadingTrip, activatingTrip, hasCompleted, realTrip?.status]);
 
   // Yêu cầu lại quyền GPS từ banner cảnh báo
   const handleRequestGpsPermission = useCallback(async () => {
@@ -2615,7 +2626,7 @@ const LiveTrackingScreen = () => {
   if (!realTrip) {
     const displayedLoadError =
       tripLoadError ||
-      'Không tìm thấy dữ liệu hành trình trên máy chủ hoặc bạn chưa tham gia vào chuyến đi này.';
+      'Không tìm thấy dữ liệu hành trình hoặc bạn chưa tham gia vào chuyến đi này.';
     return (
       <SafeAreaView style={[styles.container, styles.errorScreenContainer]}>
         <StatusBar barStyle="dark-content" />
@@ -2772,7 +2783,7 @@ const LiveTrackingScreen = () => {
                 style={{ marginRight: 6 }}
               />
               <Text style={styles.connectionErrorText} numberOfLines={2}>
-                Chưa cấp quyền vị trí — Vị trí của bạn KHÔNG được chia sẻ với đoàn.
+                Chưa cấp quyền vị trí. Vị trí của bạn không được chia sẻ với đoàn.
               </Text>
               <TouchableOpacity
                 style={styles.retryConnectionBtn}
@@ -2793,7 +2804,7 @@ const LiveTrackingScreen = () => {
                 color={colors.textLight}
                 style={{ marginRight: 6 }}
               />
-              <Text style={styles.offlineBannerText}>Mất kết nối máy chủ, đang định vị GPS cục bộ</Text>
+              <Text style={styles.offlineBannerText}>Mất kết nối, đang định vị bằng GPS trên thiết bị</Text>
             </View>
           )}
 
@@ -3050,7 +3061,7 @@ const LiveTrackingScreen = () => {
                   </Text>
                   {searchedPlaceDistance ? (
                     <Text style={styles.searchedRouteSubText} numberOfLines={1}>
-                      ~{searchedPlaceDistance} — {searchedPlaceDuration}
+                      ~{searchedPlaceDistance}, {searchedPlaceDuration}
                       {draftSavedStatus === 'saving' ? ', đang lưu nháp...' : ''}
                       {draftSavedStatus === 'saved' ? ', đã lưu nháp' : ''}
                     </Text>
@@ -3108,7 +3119,7 @@ const LiveTrackingScreen = () => {
                 <Text style={styles.emptyRouteOverlayTitle}>Chưa có lộ trình</Text>
               </View>
               <Text style={styles.emptyRouteOverlaySub}>
-                Chuyến đi chưa có dữ liệu lộ trình hoặc điểm dừng trên máy chủ.
+                Chuyến đi chưa có dữ liệu lộ trình hoặc điểm dừng.
               </Text>
               <View style={styles.emptyRouteOverlayActions}>
                 <TouchableOpacity
@@ -3389,7 +3400,7 @@ const LiveTrackingScreen = () => {
             </View>
             <Text style={styles.customModalTitle}>Tín hiệu mạng yếu</Text>
             <Text style={styles.customModalMessage}>
-              Tín hiệu mạng đang yếu hoặc không ổn định. Lộ trình hiện tại và định vị GPS cục bộ trên thiết bị vẫn được giữ để bạn tiếp tục theo dõi.
+              Tín hiệu mạng đang yếu hoặc không ổn định. Lộ trình hiện tại và định vị GPS trên thiết bị vẫn được giữ để bạn tiếp tục theo dõi.
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
@@ -3422,9 +3433,9 @@ const LiveTrackingScreen = () => {
             <View style={[styles.customModalIconWrap, { backgroundColor: colors.dangerBg }]}>
               <MaterialCommunityIcons name="cloud-off-outline" size={38} color={colors.danger} />
             </View>
-            <Text style={styles.customModalTitle}>Đã mất kết nối máy chủ</Text>
+            <Text style={styles.customModalTitle}>Đã mất kết nối mạng</Text>
             <Text style={styles.customModalMessage}>
-              Hệ thống không thể kết nối tới máy chủ (do mất sóng, thiết bị ngoại tuyến hoặc gián đoạn mạng). Bạn có muốn chuyển sang theo dõi bằng GPS cục bộ trên thiết bị không?
+              Không thể đồng bộ vị trí trực tuyến lúc này (do mất sóng, thiết bị ngoại tuyến hoặc gián đoạn mạng). Bạn có muốn tiếp tục theo dõi bằng GPS trên thiết bị không?
             </Text>
             <View style={styles.customModalBtnColumn}>
               <TouchableOpacity
@@ -3438,7 +3449,7 @@ const LiveTrackingScreen = () => {
                   color={colors.textLight}
                   style={{ marginRight: 6 }}
                 />
-                <Text style={styles.customModalPrimaryBtnText}>Tiếp tục với GPS cục bộ</Text>
+                <Text style={styles.customModalPrimaryBtnText}>Tiếp tục bằng GPS thiết bị</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.customModalSecondaryBtn}
@@ -3641,9 +3652,9 @@ const LiveTrackingScreen = () => {
               styles.customModalBox,
               isKeyboardVisible
                 ? {
-                    maxHeight: Math.max(240, SCREEN_HEIGHT - keyboardHeight - 40),
-                    padding: 16,
-                  }
+                  maxHeight: Math.max(240, SCREEN_HEIGHT - keyboardHeight - 40),
+                  padding: 16,
+                }
                 : { maxHeight: SCREEN_HEIGHT * 0.84 },
             ]}
           >
@@ -3683,7 +3694,7 @@ const LiveTrackingScreen = () => {
                       style={styles.sosNoticeIcon}
                     />
                     <Text style={styles.sosNoticeText}>
-                      Tính năng phát cảnh báo SOS trực tiếp qua máy chủ nội bộ hiện chưa được Backend hỗ trợ; bạn có thể gọi khẩn cấp hoặc chia sẻ tọa độ GPS ngay.
+                      Bạn có thể gọi khẩn cấp hoặc chia sẻ toạ độ GPS hiện tại ngay lập tức tới người thân và cả đoàn.
                     </Text>
                   </View>
                 </>

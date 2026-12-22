@@ -6,7 +6,6 @@ import {
   ScrollView,
   TextInput,
   TouchableOpacity,
-  Image,
   StatusBar,
   ActivityIndicator,
   RefreshControl,
@@ -18,8 +17,9 @@ import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { ResilientImage } from '../../components/common/ResilientImage';
 import { useTripStore } from '../../store/useTripStore';
-import { runtimeHiddenTripIds } from '../../services/storage/runtimeCache';
+import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
 
 function formatTripDate(isoString?: string): string {
@@ -52,15 +52,18 @@ const TripHistoryScreen = () => {
   const [search, setSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
-  const [cacheVersion, setCacheVersion] = useState(0);
+  const [busyHideId, setBusyHideId] = useState<string | null>(null);
 
-  const toggleHideTrip = (id: string) => {
-    if (runtimeHiddenTripIds.has(id)) {
-      runtimeHiddenTripIds.delete(id);
-    } else {
-      runtimeHiddenTripIds.add(id);
+  const toggleHideTrip = async (tripId: string, currentlyHidden: boolean) => {
+    if (busyHideId) return;
+    setBusyHideId(tripId);
+    try {
+      await useTripStore.getState().setTripHidden(tripId, !currentlyHidden);
+    } catch (err: unknown) {
+      showTripErrorAlert('Không thể cập nhật hiển thị', err, 'Vui lòng thử lại sau.');
+    } finally {
+      setBusyHideId(null);
     }
-    setCacheVersion((v) => v + 1);
   };
 
   useFocusEffect(
@@ -84,13 +87,13 @@ const TripHistoryScreen = () => {
   const pastTrips = useMemo(() => {
     return trips.filter((t) => {
       const s = (t.status || '').toString().toUpperCase();
-      return s === 'COMPLETED' && !runtimeHiddenTripIds.has(t.id);
+      return s === 'COMPLETED' && !t.hidden;
     });
-  }, [trips, cacheVersion]);
+  }, [trips]);
 
   const hiddenTrips = useMemo(() => {
-    return trips.filter((t) => runtimeHiddenTripIds.has(t.id));
-  }, [trips, cacheVersion]);
+    return trips.filter((t) => Boolean(t.hidden));
+  }, [trips]);
 
   const activeList = useMemo(() => {
     const base = activeTab === 'completed' ? pastTrips : hiddenTrips;
@@ -226,7 +229,7 @@ const TripHistoryScreen = () => {
         ) : activeList.length === 0 ? (
           activeTab === 'hidden' ? (
             <View style={styles.emptyBox}>
-              <View style={[styles.emptyIconWrap, { backgroundColor: '#F3EFEA' }]}>
+              <View style={[styles.emptyIconWrap, { backgroundColor: colors.surface }]}>
                 <Ionicons name="eye-off-outline" size={38} color={colors.primary} />
               </View>
               <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào bị ẩn</Text>
@@ -254,95 +257,119 @@ const TripHistoryScreen = () => {
           )
         ) : (
           <>
-            {paginatedList.map((trip) => (
-              <TouchableOpacity
-                key={trip.id}
-                style={styles.tripCard}
-                activeOpacity={0.88}
-                onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
-              >
-                {trip.coverImage ? (
-                  <>
-                    <Image
-                      source={{ uri: trip.coverImage }}
+            {paginatedList.map((trip) => {
+              const knownMemberCount =
+                trip.members && trip.members.length > 0
+                  ? trip.members.length
+                  : trip.currentMembers && trip.currentMembers > 0
+                    ? trip.currentMembers
+                    : undefined;
+              return (
+                <TouchableOpacity
+                  key={trip.id}
+                  style={styles.tripCard}
+                  activeOpacity={0.88}
+                  onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
+                >
+                  {trip.coverImage ? (
+                    <ResilientImage
+                      uri={trip.coverImage}
                       style={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
-                    />
-                    <CardScrimGradient id={`histScrim_${trip.id}`} opacityTop={0.22} opacityMid={0.44} opacityBottom={0.82} />
-                  </>
-                ) : (
-                  <TerracottaCoverGradient variant="hero" id={`histGrad_${trip.id}`} />
-                )}
-
-                <View style={styles.tripTopRow}>
-                  <View style={styles.tripInfoLeft}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                      <View style={styles.completedTag}>
-                        <Ionicons
-                          name="checkmark-done"
-                          size={12}
-                          color="#FFF"
-                          style={{ marginRight: 3 }}
+                      containerStyle={[StyleSheet.absoluteFill, { borderRadius: 14 }]}
+                      overlay={
+                        <CardScrimGradient
+                          id={`histScrim_${trip.id}`}
+                          opacityTop={0.22}
+                          opacityMid={0.44}
+                          opacityBottom={0.82}
                         />
-                        <Text style={styles.completedTagText}>
-                          {activeTab === 'hidden'
-                            ? 'Đã ẩn'
-                            : 'Hoàn thành'}
-                        </Text>
-                      </View>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <TouchableOpacity
-                          style={{
-                            backgroundColor: 'rgba(0,0,0,0.45)',
-                            paddingHorizontal: 8,
-                            paddingVertical: 4,
-                            borderRadius: 8,
-                          }}
-                          onPress={() => toggleHideTrip(trip.id)}
-                        >
-                          <Ionicons
-                            name={runtimeHiddenTripIds.has(trip.id) ? 'eye-outline' : 'eye-off-outline'}
-                            size={14}
-                            color="#FFF"
-                          />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                    <Text style={styles.tripTitle} numberOfLines={1}>
-                      {trip.name}
-                    </Text>
-                    <View style={styles.dateRow}>
-                      <Feather name="calendar" size={13} color="#EAEAEA" />
-                      <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
-                    </View>
-                  </View>
-                </View>
-
-                <View style={styles.tripBottomRow}>
-                  <View style={styles.bottomMetaRow}>
-                    <Feather name="users" size={13} color="#EAEAEA" style={{ marginRight: 4 }} />
-                    <Text style={styles.bottomMetaText} numberOfLines={1}>
-                      {trip.members?.length ?? trip.currentMembers ?? 1}/{trip.maxMembers}
-                    </Text>
-                    <MaterialCommunityIcons
-                      name="motorbike"
-                      size={14}
-                      color="#EAEAEA"
-                      style={{ marginLeft: 10, marginRight: 4 }}
+                      }
+                      fallback={<TerracottaCoverGradient variant="hero" id={`histGrad_${trip.id}`} />}
                     />
-                    <Text style={styles.bottomMetaText} numberOfLines={1}>
-                      {trip.vehicle || 'Xe máy'}
-                    </Text>
+                  ) : (
+                    <TerracottaCoverGradient variant="hero" id={`histGrad_${trip.id}`} />
+                  )}
+
+                  <View style={styles.tripTopRow}>
+                    <View style={styles.tripInfoLeft}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <View style={styles.completedTag}>
+                          <Ionicons
+                            name={activeTab === 'hidden' ? 'eye-off-outline' : 'checkmark-done'}
+                            size={12}
+                            color="#FFF"
+                            style={{ marginRight: 3 }}
+                          />
+                          <Text style={styles.completedTagText}>
+                            {activeTab === 'hidden'
+                              ? 'Đã ẩn'
+                              : 'Hoàn thành'}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor: 'rgba(0,0,0,0.45)',
+                              paddingHorizontal: 8,
+                              paddingVertical: 4,
+                              borderRadius: 8,
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityLabel={trip.hidden ? 'Hiện lại chuyến đi' : 'Ẩn chuyến đi'}
+                            disabled={busyHideId === trip.id}
+                            onPress={() => void toggleHideTrip(trip.id, Boolean(trip.hidden))}
+                          >
+                            {busyHideId === trip.id ? (
+                              <ActivityIndicator size="small" color="#FFF" />
+                            ) : (
+                              <Ionicons
+                                name={trip.hidden ? 'eye-outline' : 'eye-off-outline'}
+                                size={14}
+                                color="#FFF"
+                              />
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                      <Text style={styles.tripTitle} numberOfLines={1}>
+                        {trip.name}
+                      </Text>
+                      <View style={styles.dateRow}>
+                        <Feather name="calendar" size={13} color="#EAEAEA" />
+                        <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                      </View>
+                    </View>
                   </View>
 
-                  <View style={styles.distanceRow}>
-                    <MaterialCommunityIcons name="map-marker-path" size={15} color="#EAEAEA" />
-                    <Text style={styles.distanceText}>
-                      {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
-                    </Text>
+                  <View style={styles.tripBottomRow}>
+                    <View style={styles.bottomMetaRow}>
+                      <Feather name="users" size={13} color="#EAEAEA" style={{ marginRight: 4 }} />
+                      <Text style={styles.bottomMetaText} numberOfLines={1}>
+                        {knownMemberCount !== undefined
+                          ? `${knownMemberCount}/${trip.maxMembers || 15}`
+                          : `Tối đa ${trip.maxMembers || 15}`}
+                      </Text>
+                      <MaterialCommunityIcons
+                        name="motorbike"
+                        size={14}
+                        color="#EAEAEA"
+                        style={{ marginLeft: 10, marginRight: 4 }}
+                      />
+                      <Text style={styles.bottomMetaText} numberOfLines={1}>
+                        {trip.vehicle || 'Xe máy'}
+                      </Text>
+                    </View>
+
+                    <View style={styles.distanceRow}>
+                      <MaterialCommunityIcons name="map-marker-path" size={15} color="#EAEAEA" />
+                      <Text style={styles.distanceText}>
+                        {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-              </TouchableOpacity>
-            ))}
+                </TouchableOpacity>
+              );
+            })}
             <PaginationBar
               currentPage={safePage}
               totalItems={activeList.length}

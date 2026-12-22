@@ -39,6 +39,8 @@ import planningService from '../../services/api/planningService';
 import tripService, { generateUUID } from '../../services/api/tripService';
 import goongMapService from '../../services/api/goongMapService';
 import { useAuthStore } from '../../store/useAuthStore';
+import { ResilientImage } from '../../components/common/ResilientImage';
+import { isSameId } from '../../utils/idUtils';
 import {
   getTripErrorMessage,
   isIdempotencyConflictError,
@@ -47,6 +49,7 @@ import {
 import { copyOrShareErrorReport, getApiErrorMessage } from '../../utils/apiError';
 import { runtimeTripRouteCache } from '../../services/storage/runtimeCache';
 import CustomDateTimePickerModal from '../../components/common/CustomDateTimePickerModal';
+import { Avatar } from '../../components/ui/Avatar';
 import { colors } from '../../theme/colors';
 
 function formatTripDate(isoString?: string): string {
@@ -201,7 +204,7 @@ const CreateTripScreen = () => {
           username: String(m.username || m.name || 'Thành viên'),
           avatar: m.avatar,
         }))
-        .filter((m: FriendItem) => UUID_REGEX.test(m.userId) && m.userId !== currentUserId);
+        .filter((m: FriendItem) => UUID_REGEX.test(m.userId) && !isSameId(m.userId, currentUserId));
 
       if (normalizedIncoming.length > 0) {
         setFriends((prev) => {
@@ -300,6 +303,7 @@ const CreateTripScreen = () => {
         if (Array.isArray(mainStops) && mainStops.length >= 2) {
           graphStops = mainStops.map((s) => ({
             id: s.destinationId,
+            locationId: (s as { locationId?: string }).locationId,
             name: s.name,
             lat: s.lat,
             lng: s.lng,
@@ -314,6 +318,7 @@ const CreateTripScreen = () => {
     if (graphStops.length >= 2) {
       originDetail = {
         place_id: graphStops[0].place_id || graphStops[0].id || 'origin_' + t.id,
+        locationId: graphStops[0].locationId,
         name: graphStops[0].name || 'Điểm xuất phát',
         address: graphStops[0].name || '',
         lat: graphStops[0].lat,
@@ -324,6 +329,7 @@ const CreateTripScreen = () => {
           graphStops[graphStops.length - 1].place_id ||
           graphStops[graphStops.length - 1].id ||
           'dest_' + t.id,
+        locationId: graphStops[graphStops.length - 1].locationId,
         name: graphStops[graphStops.length - 1].name || 'Điểm đến',
         address: graphStops[graphStops.length - 1].name || '',
         lat: graphStops[graphStops.length - 1].lat,
@@ -332,6 +338,7 @@ const CreateTripScreen = () => {
       if (graphStops.length > 2) {
         stopWaypoints = graphStops.slice(1, -1).map((w: any, idx: number) => ({
           place_id: w.place_id || w.id || `stop_${idx}`,
+          locationId: w.locationId,
           name: w.name || `Trạm dừng ${idx + 1}`,
           address: w.name || '',
           lat: w.lat,
@@ -375,7 +382,7 @@ const CreateTripScreen = () => {
   const formatDepartureDisplay = (d: Date) => {
     const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
     const dayName = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'][d.getDay()];
-    return `${pad(d.getHours())}:${pad(d.getMinutes())} — ${dayName}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}, ${dayName}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
   };
 
   // Step 2 state (Mời bạn bè)
@@ -414,7 +421,7 @@ const CreateTripScreen = () => {
         .filter(
           (m: FriendItem) =>
             UUID_REGEX.test(m.userId) &&
-            m.userId !== currentUserId &&
+            !isSameId(m.userId, currentUserId) &&
             !acceptedFriendIdsRef.current.has(m.userId)
         );
 
@@ -863,9 +870,13 @@ const CreateTripScreen = () => {
                   onPress={() => handleSelectPastTripToCreateRoute(t)}
                 >
                   {t.coverImage ? (
-                    <Image
-                      source={{ uri: t.coverImage }}
+                    <ResilientImage
+                      uri={t.coverImage}
                       style={styles.routeCardImage}
+                      containerStyle={styles.routeCardImage}
+                      fallback={
+                        <View style={[styles.routeCardImage, { backgroundColor: '#5D3A29' }]} />
+                      }
                     />
                   ) : (
                     <View style={[styles.routeCardImage, { backgroundColor: '#5D3A29' }]} />
@@ -1265,14 +1276,13 @@ const CreateTripScreen = () => {
             {selectedFriends.map((id) => {
               const f = friends.find((fr) => fr.userId === id);
               if (!f) return null;
-              const avatarUri = f.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(f.username)}&background=CD8554&color=fff`;
               return (
                 <TouchableOpacity
                   key={id}
                   style={styles.selectedChip}
                   onPress={() => toggleFriend(id)}
                 >
-                  <Image source={{ uri: avatarUri }} style={styles.chipAvatar} />
+                  <Avatar uri={f.avatar || null} name={f.username} size="xs" style={styles.chipAvatar} />
                   <Text style={styles.chipName}>@{f.username}</Text>
                   <Ionicons name="close" size={12} color={colors.textSecondary} />
                 </TouchableOpacity>
@@ -1331,7 +1341,6 @@ const CreateTripScreen = () => {
         ) : (
           filteredFriends.map((friend) => {
             const selected = selectedFriends.includes(friend.userId);
-            const avatarUri = friend.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(friend.username)}&background=CD8554&color=fff`;
             return (
               <TouchableOpacity
                 key={friend.userId}
@@ -1339,7 +1348,7 @@ const CreateTripScreen = () => {
                 activeOpacity={0.75}
                 onPress={() => toggleFriend(friend.userId)}
               >
-                <Image source={{ uri: avatarUri }} style={styles.friendAvatar} />
+                <Avatar uri={friend.avatar || null} name={friend.username} size="md" style={styles.friendAvatar} />
                 <View style={styles.friendInfo}>
                   <Text style={styles.friendName}>@{friend.username}</Text>
                   <Text style={styles.friendUsername}>
@@ -1373,7 +1382,7 @@ const CreateTripScreen = () => {
           </View>
           <Text style={styles.successTitle}>Tạo chuyến đi thành công!</Text>
           <Text style={styles.successSub}>
-            {tripName.trim() || selectedRoute?.name || 'Chuyến đi'} — {selectedRoute?.distance || 'Chưa tính km'}
+            {tripName.trim() || selectedRoute?.name || 'Chuyến đi'}, {selectedRoute?.distance || 'Chưa tính km'}
           </Text>
         </View>
 
@@ -1424,41 +1433,21 @@ const CreateTripScreen = () => {
         {invitedFriends.length > 0 && (
           <View style={styles.invitedSection}>
             <Text style={styles.invitedTitle}>Đã mời ({invitedFriends.length} người)</Text>
-            {invitedFriends.map((f) => {
-              const avatarUri = f.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(f.username)}&background=CD8554&color=fff`;
-              return (
-                <View key={f.userId} style={styles.invitedRow}>
-                  <Image source={{ uri: avatarUri }} style={styles.invitedAvatar} />
-                  <Text style={styles.invitedName}>@{f.username}</Text>
-                  <View style={styles.invitedStatus}>
-                    <Text style={styles.invitedStatusText}>Đang chờ xác nhận</Text>
-                  </View>
+            {invitedFriends.map((f) => (
+              <View key={f.userId} style={styles.invitedRow}>
+                <Avatar uri={f.avatar || null} name={f.username} size="sm" style={styles.invitedAvatar} />
+                <Text style={styles.invitedName}>@{f.username}</Text>
+                <View style={styles.invitedStatus}>
+                  <Text style={styles.invitedStatusText}>Đang chờ xác nhận</Text>
                 </View>
-              );
-            })}
+              </View>
+            ))}
           </View>
         )}
 
-        {/* Xem chi tiết chuyến đi */}
-        <TouchableOpacity
-          style={[styles.rosterBtn, { backgroundColor: colors.primary, borderColor: colors.primary, marginBottom: 10 }]}
-          onPress={() => {
-            if (currentTripId) {
-              navigation.replace('TripDetails', { tripId: currentTripId });
-            } else {
-              navigation.navigate('Home');
-            }
-          }}
-        >
-          <Text style={[styles.rosterBtnText, { color: '#FFF' }]} numberOfLines={1}>
-            Xem chi tiết chuyến đi
-          </Text>
-          <Feather name="arrow-right" size={16} color="#FFF" />
-        </TouchableOpacity>
-
         {/* Go to team roster */}
         <TouchableOpacity
-          style={styles.rosterBtn}
+          style={[styles.rosterBtn, { marginBottom: 10 }]}
           onPress={() => {
             if (currentTripId) {
               navigation.replace('TeamRoster', { tripId: currentTripId });
@@ -1471,6 +1460,17 @@ const CreateTripScreen = () => {
             Xem danh sách thành viên
           </Text>
           <Feather name="users" size={16} color={colors.primary} />
+        </TouchableOpacity>
+
+        {/* Secondary link back Home (tránh 2 nút nâu đặc gần nhau) */}
+        <TouchableOpacity
+          style={styles.rosterBtn}
+          onPress={() => navigation.navigate('Home')}
+        >
+          <Text style={styles.rosterBtnText} numberOfLines={1}>
+            Về trang chủ
+          </Text>
+          <Feather name="home" size={16} color={colors.primary} />
         </TouchableOpacity>
 
         {/* Modal xem mã QR lớn */}
@@ -1531,7 +1531,7 @@ const CreateTripScreen = () => {
     if (step === 0) return selectedRoute ? 'Tiếp tục' : 'Chọn lộ trình để tiếp tục';
     if (step === 1) return 'Tiếp tục';
     if (step === 2) return 'Tạo chuyến đi';
-    return 'Về trang chủ';
+    return 'Xem chi tiết chuyến đi';
   };
 
   const handleCta = () => {
@@ -1549,7 +1549,14 @@ const CreateTripScreen = () => {
       if (!isCreating) handleCreate();
       return;
     }
-    if (step === 3) { navigation.navigate('Home'); return; }
+    if (step === 3) {
+      if (currentTripId) {
+        navigation.replace('TripDetails', { tripId: currentTripId });
+      } else {
+        navigation.navigate('Home');
+      }
+      return;
+    }
     goNext();
   };
 
@@ -1669,10 +1676,10 @@ const CreateTripScreen = () => {
                 const q = allTripsSearch.trim().toLowerCase();
                 const filtered = q
                   ? trips.filter((t: any) =>
-                      String(t.name || '').toLowerCase().includes(q) ||
-                      String(t.routeName || '').toLowerCase().includes(q) ||
-                      String(t.note || '').toLowerCase().includes(q)
-                    )
+                    String(t.name || '').toLowerCase().includes(q) ||
+                    String(t.routeName || '').toLowerCase().includes(q) ||
+                    String(t.note || '').toLowerCase().includes(q)
+                  )
                   : trips;
                 if (filtered.length === 0) {
                   return (
@@ -1699,7 +1706,7 @@ const CreateTripScreen = () => {
                       <View style={{ flex: 1 }}>
                         <Text style={styles.modalTripName}>{t.name || t.routeName}</Text>
                         <Text style={styles.modalTripMeta}>
-                          {t.distanceKm || 0} km — {formatTripDate(t.startAt)}
+                          {t.distanceKm || 0} km, {formatTripDate(t.startAt)}
                         </Text>
                       </View>
                       {isSelected && (

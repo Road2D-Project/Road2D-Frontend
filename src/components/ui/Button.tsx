@@ -10,7 +10,6 @@ import {
   View,
 } from 'react-native';
 import { colors } from '../../theme/colors';
-import { typography } from '../../theme/typography';
 
 type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
 type ButtonSize = 'sm' | 'md' | 'lg';
@@ -125,6 +124,11 @@ const styles = StyleSheet.create({
   // Variants
   primaryVariant: {
     backgroundColor: colors.primary,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 4,
+    elevation: 2,
   },
   secondaryVariant: {
     backgroundColor: colors.secondary,
@@ -147,13 +151,13 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   smText: {
-    fontSize: 14,
+    fontSize: 13,
   },
   mdText: {
-    fontSize: 16,
+    fontSize: 14.5,
   },
   lgText: {
-    fontSize: 18,
+    fontSize: 15.5,
   },
   primaryText: {
     color: colors.textLight,

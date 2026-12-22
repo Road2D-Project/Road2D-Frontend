@@ -1,9 +1,8 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Modal,
   View,
   Text,
-  Image,
   TouchableOpacity,
   StyleSheet,
   Platform,
@@ -21,7 +20,9 @@ export interface LightboxMediaAsset {
 }
 
 interface MediaLightboxModalProps {
-  asset: LightboxMediaAsset | null;
+  asset?: LightboxMediaAsset | null;
+  assets?: LightboxMediaAsset[];
+  initialIndex?: number;
   onClose: () => void;
 }
 
@@ -35,14 +36,29 @@ const escapeHtmlAttr = (raw: string): string =>
 /**
  * Modal xem toàn màn hình Ảnh / Video / Âm thanh dùng chung cho Cộng đồng và Chat.
  */
-export const MediaLightboxModal = ({ asset, onClose }: MediaLightboxModalProps) => {
-  const isVideo = Boolean(asset?.contentType?.startsWith('video/'));
-  const isAudio = Boolean(asset?.contentType?.startsWith('audio/'));
-  const safeSrc = asset?.url ? escapeHtmlAttr(asset.url) : '';
+export const MediaLightboxModal = ({
+  asset,
+  assets,
+  initialIndex = 0,
+  onClose,
+}: MediaLightboxModalProps) => {
+  const gallery = assets && assets.length > 0 ? assets : asset ? [asset] : [];
+  const [activeIndex, setActiveIndex] = useState(initialIndex);
+
+  useEffect(() => {
+    setActiveIndex(Math.max(0, Math.min(initialIndex, Math.max(0, gallery.length - 1))));
+  }, [initialIndex, gallery.length]);
+
+  const currentAsset = gallery[activeIndex] ?? null;
+  const isVideo = Boolean(currentAsset?.contentType?.startsWith('video/'));
+  const isAudio = Boolean(currentAsset?.contentType?.startsWith('audio/'));
+  const safeSrc = currentAsset?.url ? escapeHtmlAttr(currentAsset.url) : '';
+  const hasPrev = activeIndex > 0;
+  const hasNext = activeIndex < gallery.length - 1;
 
   return (
     <Modal
-      visible={!!asset}
+      visible={gallery.length > 0}
       transparent
       animationType="fade"
       onRequestClose={onClose}
@@ -56,10 +72,19 @@ export const MediaLightboxModal = ({ asset, onClose }: MediaLightboxModalProps) 
           <Ionicons name="close" size={26} color="#FFFFFF" />
         </TouchableOpacity>
 
-        {asset ? (
+        {gallery.length > 1 ? (
+          <View style={styles.counterPill}>
+            <Text style={styles.counterText} numberOfLines={1} allowFontScaling={false}>
+              {activeIndex + 1} / {gallery.length}
+            </Text>
+          </View>
+        ) : null}
+
+        {currentAsset ? (
           isVideo ? (
             <View style={styles.videoWrap}>
               <MediaWebView
+                key={`vid_${currentAsset.assetId || activeIndex}`}
                 source={{
                   html: `<!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;"><video controls autoplay playsinline style="max-width:100%;max-height:100%;" src="${safeSrc}"></video></body></html>`,
                 }}
@@ -71,6 +96,7 @@ export const MediaLightboxModal = ({ asset, onClose }: MediaLightboxModalProps) 
             <View style={styles.audioWrap}>
               <Ionicons name="musical-notes-outline" size={40} color="#FFFFFF" style={{ marginBottom: 12 }} />
               <MediaWebView
+                key={`aud_${currentAsset.assetId || activeIndex}`}
                 source={{
                   html: `<!DOCTYPE html><html><body style="margin:0;background:#1E140F;display:flex;align-items:center;justify-content:center;height:100vh;"><audio controls autoplay style="width:92%;" src="${safeSrc}"></audio></body></html>`,
                 }}
@@ -79,8 +105,9 @@ export const MediaLightboxModal = ({ asset, onClose }: MediaLightboxModalProps) 
             </View>
           ) : (
             <ResilientImage
-              uri={asset.url}
-              assetId={asset.assetId}
+              key={`img_${currentAsset.assetId || activeIndex}`}
+              uri={currentAsset.url}
+              assetId={currentAsset.assetId}
               style={styles.image}
               resizeMode="contain"
               showRetry
@@ -88,16 +115,35 @@ export const MediaLightboxModal = ({ asset, onClose }: MediaLightboxModalProps) 
           )
         ) : null}
 
-        {(asset?.assetName || asset?.subtitle) ? (
+        {gallery.length > 1 ? (
+          <View style={styles.navRow} pointerEvents="box-none">
+            <TouchableOpacity
+              style={[styles.navArrowBtn, !hasPrev && styles.navArrowBtnDisabled]}
+              disabled={!hasPrev}
+              onPress={() => hasPrev && setActiveIndex((i) => i - 1)}
+            >
+              <Ionicons name="chevron-back" size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.navArrowBtn, !hasNext && styles.navArrowBtnDisabled]}
+              disabled={!hasNext}
+              onPress={() => hasNext && setActiveIndex((i) => i + 1)}
+            >
+              <Ionicons name="chevron-forward" size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {(currentAsset?.assetName || currentAsset?.subtitle) ? (
           <View style={styles.footer}>
-            {asset?.assetName ? (
+            {currentAsset?.assetName ? (
               <Text style={styles.title} numberOfLines={1}>
-                {asset.assetName}
+                {currentAsset.assetName}
               </Text>
             ) : null}
-            {asset?.subtitle ? (
+            {currentAsset?.subtitle ? (
               <Text style={styles.subtitle} numberOfLines={1}>
-                {asset.subtitle}
+                {currentAsset.subtitle}
               </Text>
             ) : null}
           </View>
@@ -168,6 +214,43 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     marginBottom: 2,
+  },
+  counterPill: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 58 : 42,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    zIndex: 10,
+    overflow: 'hidden',
+  },
+  counterText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  navRow: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    top: '48%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    zIndex: 10,
+  },
+  navArrowBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  navArrowBtnDisabled: {
+    opacity: 0.25,
   },
   subtitle: {
     color: 'rgba(255,255,255,0.72)',

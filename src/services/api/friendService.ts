@@ -15,6 +15,7 @@ export interface FriendItem {
   userId: string;
   username: string;
   avatar?: string;
+  avatarUrl?: string;
 }
 
 export interface FriendListResponse {
@@ -29,6 +30,7 @@ export interface FriendSearchHit {
   username: string;
   relation: FriendRelation;
   avatar?: string;
+  avatarUrl?: string;
 }
 
 export interface FriendSearchResponse {
@@ -42,15 +44,12 @@ export interface FriendRequestItem {
   username: string;
   status: FriendStatus;
   avatar?: string;
+  avatarUrl?: string;
 }
 
 export interface FriendRequestListResponse {
   count?: number;
   requests: FriendRequestItem[];
-}
-
-function buildAvatarFallback(username?: string): string {
-  return `https://ui-avatars.com/api/?name=${encodeURIComponent(username || 'User')}&background=CD8554&color=fff`;
 }
 
 // ─── Service ─────────────────────────────────────────────────────────────────
@@ -70,7 +69,7 @@ const friendService = {
         : [];
     const friends = rawFriends.map((f) => ({
       ...f,
-      avatar: f.avatar || buildAvatarFallback(f.username),
+      avatar: f.avatarUrl || f.avatar || undefined,
     }));
     return {
       count: res.data?.count ?? friends.length,
@@ -97,7 +96,7 @@ const friendService = {
     return {
       users: rawUsers.map((u) => ({
         ...u,
-        avatar: u.avatar || buildAvatarFallback(u.username),
+        avatar: u.avatarUrl || u.avatar || undefined,
       })),
     };
   },
@@ -117,7 +116,7 @@ const friendService = {
         : [];
     const requests = rawReqs.map((r) => ({
       ...r,
-      avatar: r.avatar || buildAvatarFallback(r.username),
+      avatar: r.avatarUrl || r.avatar || undefined,
     }));
     return {
       count: requests.length,
