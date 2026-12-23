@@ -170,6 +170,33 @@ const planningService = {
   },
 
   /**
+   * Tạo điểm dừng tuỳ chỉnh từ tên và toạ độ GPS (không cần catalog locationId)
+   * POST /v1/planning/destination
+   */
+  createCustomDestination: async (data: {
+    tripId: string;
+    name: string;
+    lat: number;
+    lng: number;
+    stayOverTime?: number;
+    arriveTime?: string;
+  }): Promise<{ destinationId: string }> => {
+    const cleanName = (data.name || '').trim().slice(0, 255) || 'Điểm dừng';
+    const payload: Record<string, string | number> = {
+      tripId: data.tripId,
+      name: cleanName,
+      lat: data.lat,
+      lng: data.lng,
+      stayOverTime: Math.max(0, Math.round(data.stayOverTime ?? 0)),
+    };
+    if (data.arriveTime) {
+      payload.arriveTime = data.arriveTime;
+    }
+    const res = await apiClient.post<{ destinationId: string }>('/planning/destination', payload);
+    return res.data;
+  },
+
+  /**
    * Xoá một destination pin
    * DELETE /v1/planning/destination/:destinationId
    */

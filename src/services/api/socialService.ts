@@ -200,16 +200,19 @@ function normalizePostItem(raw: Partial<PostItem> & Record<string, any>): PostIt
 }
 
 const socialService = {
-  /** GET /v1/feed?mode=home|explore&cursor=...&limit=...&type=... */
+  /** GET /v1/feed?mode=home|explore&cursor=...&limit=...&type=...&q=... */
   getFeed: async (
     mode: 'home' | 'explore' = 'explore',
     cursor?: string,
     limit = 20,
-    type?: PostType
+    type?: PostType,
+    q?: string
   ): Promise<SocialPage<PostItem>> => {
     const params: Record<string, string | number> = { mode, limit };
     if (cursor) params.cursor = cursor;
     if (type) params.type = type;
+    const trimmedQ = typeof q === 'string' ? q.trim().slice(0, 256) : '';
+    if (trimmedQ) params.q = trimmedQ;
     const res = await apiClient.get<SocialPage<PostItem>>('/feed', { params });
     return {
       items: Array.isArray(res.data?.items) ? res.data.items.map(normalizePostItem) : [],
@@ -228,6 +231,7 @@ const socialService = {
     type?: PostType;
     recruitmentType?: PostRecruitmentType;
     archived?: boolean;
+    q?: string;
   } = {}): Promise<SocialPage<PostItem>> => {
     const params: Record<string, string | number | boolean> = {};
     if (query.cursor) params.cursor = query.cursor;
@@ -238,6 +242,8 @@ const socialService = {
     if (query.type) params.type = query.type;
     if (query.recruitmentType) params.recruitmentType = query.recruitmentType;
     if (typeof query.archived === 'boolean') params.archived = query.archived;
+    const trimmedQ = typeof query.q === 'string' ? query.q.trim().slice(0, 256) : '';
+    if (trimmedQ) params.q = trimmedQ;
     const res = await apiClient.get<SocialPage<PostItem>>('/posts', { params });
     return {
       items: Array.isArray(res.data?.items) ? res.data.items.map(normalizePostItem) : [],

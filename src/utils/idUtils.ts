@@ -15,6 +15,11 @@ export function isLeaderRole(role?: string | null): boolean {
   return String(role || '').trim().toLowerCase() === 'leader';
 }
 
+export function isLeaderOrAdminRole(role?: string | null): boolean {
+  const r = String(role || '').trim().toLowerCase();
+  return r === 'leader' || r === 'admin';
+}
+
 export function normalizeTripStatus(status?: string | null): string {
   return String(status || '').trim().toUpperCase();
 }

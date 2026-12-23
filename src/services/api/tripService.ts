@@ -123,9 +123,8 @@ export async function assignUnassignedMembersToBranch(
 export function resolveTripDistance(b: RawBackendTrip): number {
   const rawDist = Number(b.totalDistance) || 0;
   if (rawDist > 0) {
-    return rawDist > 500
-      ? Math.round((rawDist / 1000) * 10) / 10
-      : Math.round(rawDist * 10) / 10;
+    // Backend route.LoadDistances always returns meters.
+    return Math.round((rawDist / 1000) * 10) / 10;
   }
 
   if (b.note) {
@@ -389,10 +388,12 @@ const tripService = {
     return res.data;
   },
 
-  /** GET /v1/trips/public */
-  getPublicTrips: async (): Promise<Trip[]> => {
+  /** GET /v1/trips/public?q=... */
+  getPublicTrips: async (q?: string): Promise<Trip[]> => {
+    const trimmedQ = typeof q === 'string' ? q.trim().slice(0, 256) : '';
     const res = await apiClient.get<{ trips?: RawBackendTrip[] } | RawBackendTrip[]>(
-      '/trips/public'
+      '/trips/public',
+      trimmedQ ? { params: { q: trimmedQ } } : undefined
     );
     const list = Array.isArray(res.data) ? res.data : (res.data?.trips ?? []);
     return list.map(mapBackendTripToFrontend);
@@ -1107,10 +1108,68 @@ export interface BackendBranchResponse {
   label: string;
   description?: string;
   color?: string;
+  isDraft?: boolean;
   splitFromDestinationId?: string;
   mergeToDestinationId?: string;
   stops: BackendStopResponse[];
   travels?: Array<BackendTravelResponse | null>;
+}
+
+export interface PartitionedTripBranches {
+  mainBranch: BackendBranchResponse | null;
+  mainIndex: number;
+  subBranches: Array<{ branch: BackendBranchResponse; originalIndex: number }>;
+}
+
+/**
+ * Separates the real main branch from real sub-branches, ignoring draft branches
+ * and 0-stop ghost rows emitted by Backend GORM bug (GraphBranches.go + no ORDER BY).
+ */
+export function partitionTripGraphBranches(
+  branches?: BackendBranchResponse[] | null
+): PartitionedTripBranches {
+  const list = Array.isArray(branches) ? branches : [];
+  if (list.length === 0) {
+    return { mainBranch: null, mainIndex: -1, subBranches: [] };
+  }
+
+  const isNonDraft = (b: BackendBranchResponse) => !b.isDraft;
+  const isMainCandidate = (b: BackendBranchResponse) =>
+    isNonDraft(b) &&
+    !normalizeOptionalUuid(b.splitFromDestinationId) &&
+    !normalizeOptionalUuid(b.mergeToDestinationId);
+
+  let mainIndex = list.findIndex(
+    (b) => isMainCandidate(b) && Array.isArray(b.stops) && b.stops.length >= 2
+  );
+  if (mainIndex < 0) {
+    mainIndex = list.findIndex(
+      (b) => isMainCandidate(b) && Array.isArray(b.stops) && b.stops.length > 0
+    );
+  }
+  if (mainIndex < 0) {
+    mainIndex = list.findIndex(
+      (b) => isNonDraft(b) && Array.isArray(b.stops) && b.stops.length >= 2
+    );
+  }
+  if (mainIndex < 0) {
+    mainIndex = 0;
+  }
+
+  const mainBranch = list[mainIndex] ?? null;
+  const subBranches: Array<{ branch: BackendBranchResponse; originalIndex: number }> = [];
+
+  list.forEach((b, originalIndex) => {
+    if (originalIndex === mainIndex) return;
+    if (mainBranch?.id && b.id && isSameId(b.id, mainBranch.id)) return;
+    if (!isNonDraft(b)) return;
+    const hasStops = Array.isArray(b.stops) && b.stops.length >= 2;
+    const hasTravels = Array.isArray(b.travels) && b.travels.some(Boolean);
+    if (!hasStops && !hasTravels) return;
+    subBranches.push({ branch: b, originalIndex });
+  });
+
+  return { mainBranch, mainIndex, subBranches };
 }
 
 export interface TripDetailResponse {

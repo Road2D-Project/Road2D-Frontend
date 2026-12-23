@@ -83,6 +83,9 @@ export const EmptyState = ({
               color={colors.primary}
               weight="700"
               style={styles.copyDiagBtnText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
             >
               Sao chép chi tiết lỗi
             </Typography>
@@ -116,12 +119,18 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   title: {
+    fontSize: 17,
+    lineHeight: 23,
     marginBottom: 8,
   },
   message: {
+    fontSize: 13.5,
+    lineHeight: 20,
     marginBottom: 24,
   },
   messageCompact: {
+    fontSize: 13.5,
+    lineHeight: 20,
     marginBottom: 12,
   },
   diagnosticBox: {

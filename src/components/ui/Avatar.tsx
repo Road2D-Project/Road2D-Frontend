@@ -38,11 +38,27 @@ export const Avatar = ({
     setImgFailed(false);
   }, [uri]);
 
-  const containerStyle = [
-    styles.container,
+  const outerStyle = [
+    styles.outerContainer,
     { width: sizeValue, height: sizeValue, borderRadius: radius },
     style,
   ];
+
+  const innerStyle = [
+    styles.innerCircle,
+    { borderRadius: radius },
+  ];
+
+  const initialsStyle =
+    size === 'xs'
+      ? styles.initialsXs
+      : size === 'sm'
+        ? styles.initialsSm
+        : size === 'md'
+          ? styles.initialsMd
+          : size === 'lg'
+            ? styles.initialsLg
+            : styles.initialsXl;
 
   const getInitials = (fullName?: string) => {
     if (!fullName) return '?';
@@ -53,26 +69,31 @@ export const Avatar = ({
   };
 
   return (
-    <View style={containerStyle}>
-      {uri && !imgFailed ? (
-        <Image
-          source={{ uri }}
-          style={styles.image}
-          resizeMode="cover"
-          onError={() => setImgFailed(true)}
-        />
-      ) : (
-        <View style={styles.placeholder}>
-          <Typography
-            variant={size === 'xs' || size === 'sm' ? 'caption' : 'h3'}
-            color="light"
-            weight="600"
-            style={size === 'xs' ? styles.initialsXs : size === 'sm' ? styles.initialsSm : undefined}
-          >
-            {getInitials(name)}
-          </Typography>
-        </View>
-      )}
+    <View style={outerStyle}>
+      <View style={innerStyle}>
+        {uri && !imgFailed ? (
+          <Image
+            source={{ uri }}
+            style={styles.image}
+            resizeMode="cover"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <View style={styles.placeholder}>
+            <Typography
+              variant={size === 'xs' || size === 'sm' ? 'caption' : 'h3'}
+              color="light"
+              weight="600"
+              style={initialsStyle}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+            >
+              {getInitials(name)}
+            </Typography>
+          </View>
+        )}
+      </View>
 
       {showOnlineBadge && (
         <View
@@ -83,8 +104,8 @@ export const Avatar = ({
               width: sizeValue * 0.25,
               height: sizeValue * 0.25,
               borderRadius: (sizeValue * 0.25) / 2,
-              bottom: sizeValue * 0.05,
-              right: sizeValue * 0.05,
+              bottom: 0,
+              right: 0,
             },
           ]}
         />
@@ -94,7 +115,14 @@ export const Avatar = ({
 };
 
 const styles = StyleSheet.create({
-  container: {
+  outerContainer: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  innerCircle: {
+    width: '100%',
+    height: '100%',
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: colors.border,
@@ -102,11 +130,28 @@ const styles = StyleSheet.create({
   },
   initialsXs: {
     fontSize: 9.5,
-    lineHeight: 12,
+    lineHeight: 15,
+    includeFontPadding: false,
   },
   initialsSm: {
     fontSize: 11,
-    lineHeight: 14,
+    lineHeight: 16,
+    includeFontPadding: false,
+  },
+  initialsMd: {
+    fontSize: 16,
+    lineHeight: 22,
+    includeFontPadding: false,
+  },
+  initialsLg: {
+    fontSize: 22,
+    lineHeight: 28,
+    includeFontPadding: false,
+  },
+  initialsXl: {
+    fontSize: 32,
+    lineHeight: 38,
+    includeFontPadding: false,
   },
   image: {
     width: '100%',
@@ -122,6 +167,6 @@ const styles = StyleSheet.create({
   badge: {
     position: 'absolute',
     borderWidth: 2,
-    borderColor: colors.textLight, // Assuming white border for the badge
+    borderColor: colors.textLight,
   },
 });

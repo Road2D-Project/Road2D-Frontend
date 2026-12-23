@@ -1249,7 +1249,13 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
     const branchesKey = useMemo(() => {
       if (!branchRoutes || branchRoutes.length === 0) return '';
       return branchRoutes
-        .map((b) => `${b.id || ''}:${b.color || ''}:${b.coords?.length || 0}`)
+        .map((b) => {
+          const pts = b.coords || [];
+          const f = pts[0];
+          const m = pts[Math.floor(pts.length / 2)];
+          const l = pts[pts.length - 1];
+          return `${b.id || ''}:${b.color || ''}:${pts.length}:${f ? `${f[0].toFixed(4)},${f[1].toFixed(4)}` : ''}:${m ? `${m[0].toFixed(4)},${m[1].toFixed(4)}` : ''}:${l ? `${l[0].toFixed(4)},${l[1].toFixed(4)}` : ''}`;
+        })
         .join('|');
     }, [branchRoutes]);
 

@@ -15,10 +15,13 @@ import { useNavigation, useRoute, useFocusEffect, RouteProp } from '@react-navig
 import type { TripHistoryScreenNavigationProp, RootStackParamList } from '../../types/navigation';
 import { Feather, MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
 import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { useTripStore } from '../../store/useTripStore';
+import tripService from '../../services/api/tripService';
+import type { Trip } from '../../types';
 import { showToast } from '../../store/useToastStore';
 import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
@@ -47,19 +50,31 @@ const TripHistoryScreen = () => {
   const trips = useTripStore((s) => s.trips);
   const fetchTrips = useTripStore((s) => s.fetchTrips);
   const loading = useTripStore((s) => s.loading);
+  const error = useTripStore((s) => s.error);
 
   const [activeTab, setActiveTab] = useState<HistoryTab>(route.params?.initialTab || 'completed');
   const lastInitialTabRef = useRef<HistoryTab | undefined>(route.params?.initialTab);
+  const [serverHiddenTrips, setServerHiddenTrips] = useState<Trip[] | null>(null);
   const [search, setSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
   const [busyHideId, setBusyHideId] = useState<string | null>(null);
+
+  const loadHiddenTripsFromServer = useCallback(async () => {
+    try {
+      const list = await tripService.getTrips({ hidden: 'only' });
+      setServerHiddenTrips(list);
+    } catch {
+      // Giữ danh sách fallback nếu lỗi mạng tạm thời
+    }
+  }, []);
 
   const toggleHideTrip = async (tripId: string, currentlyHidden: boolean) => {
     if (busyHideId) return;
     setBusyHideId(tripId);
     try {
       await useTripStore.getState().setTripHidden(tripId, !currentlyHidden);
+      await loadHiddenTripsFromServer();
       showToast(!currentlyHidden ? 'Đã ẩn chuyến đi' : 'Đã hiện lại chuyến đi');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể cập nhật hiển thị', err, 'Vui lòng thử lại sau.');
@@ -71,19 +86,20 @@ const TripHistoryScreen = () => {
   useFocusEffect(
     useCallback(() => {
       fetchTrips();
+      void loadHiddenTripsFromServer();
       const paramTab = route.params?.initialTab;
       if (paramTab && paramTab !== lastInitialTabRef.current) {
         lastInitialTabRef.current = paramTab;
         setActiveTab(paramTab);
       }
-    }, [fetchTrips, route.params?.initialTab])
+    }, [fetchTrips, loadHiddenTripsFromServer, route.params?.initialTab])
   );
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await fetchTrips();
+    await Promise.all([fetchTrips(), loadHiddenTripsFromServer()]);
     setRefreshing(false);
-  }, [fetchTrips]);
+  }, [fetchTrips, loadHiddenTripsFromServer]);
 
   // Các chuyến đi đã đi (hoàn thành) lấy trực tiếp từ Backend
   const pastTrips = useMemo(() => {
@@ -94,8 +110,9 @@ const TripHistoryScreen = () => {
   }, [trips]);
 
   const hiddenTrips = useMemo(() => {
+    if (serverHiddenTrips !== null) return serverHiddenTrips;
     return trips.filter((t) => Boolean(t.hidden));
-  }, [trips]);
+  }, [serverHiddenTrips, trips]);
 
   const activeList = useMemo(() => {
     const base = activeTab === 'completed' ? pastTrips : hiddenTrips;
@@ -128,14 +145,10 @@ const TripHistoryScreen = () => {
         >
           <Feather name="arrow-left" size={22} color={colors.heading} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>
+        <Text style={styles.headerTitle} numberOfLines={1}>
           {activeTab === 'completed' ? 'Chuyến đi đã đi' : 'Chuyến đi đã ẩn'}
         </Text>
-        <View style={styles.countBadge}>
-          <Text style={styles.countBadgeText}>
-            {activeTab === 'completed' ? pastTrips.length : hiddenTrips.length}
-          </Text>
-        </View>
+        <View style={styles.headerRightSpacer} />
       </View>
 
       {/* ── 2 Tabs lựa chọn (Đã đi, Đã ẩn) ── */}
@@ -195,7 +208,7 @@ const TripHistoryScreen = () => {
         <TextInput
           style={styles.searchInput}
           placeholder="Tìm kiếm chuyến đi trong danh sách..."
-          placeholderTextColor="#A0938C"
+          placeholderTextColor={colors.textMuted}
           value={search}
           onChangeText={(text) => {
             setSearch(text);
@@ -211,7 +224,7 @@ const TripHistoryScreen = () => {
             }}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Ionicons name="close-circle" size={18} color="#A0938C" />
+            <Ionicons name="close-circle" size={18} color={colors.textMuted} />
           </TouchableOpacity>
         )}
       </View>
@@ -223,39 +236,45 @@ const TripHistoryScreen = () => {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
         }
       >
         {loading && trips.length === 0 ? (
           <ListLoadingState message="Đang tải lịch sử chuyến đi..." count={3} />
+        ) : error && trips.length === 0 ? (
+          <EmptyState
+            icon="alert-circle-outline"
+            title="Không thể tải lịch sử chuyến đi"
+            message={error}
+            actionLabel="Thử lại"
+            onAction={() => {
+              void fetchTrips();
+            }}
+          />
         ) : activeList.length === 0 ? (
-          activeTab === 'hidden' ? (
-            <View style={styles.emptyBox}>
-              <View style={[styles.emptyIconWrap, { backgroundColor: colors.surface }]}>
-                <Ionicons name="eye-off-outline" size={38} color={colors.primary} />
-              </View>
-              <Text style={styles.emptyTitle}>Bạn chưa có chuyến đi nào bị ẩn</Text>
-              <Text style={styles.emptySub}>
-                Khi bạn tạm ẩn các chuyến đi khỏi danh sách hiển thị chính, chúng sẽ xuất hiện tại đây để bạn có thể khôi phục bất cứ lúc nào.
-              </Text>
-            </View>
-          ) : (<View style={styles.emptyBox}>
-            <View style={styles.emptyIconWrap}>
-              <MaterialCommunityIcons
-                name={search.trim() ? 'magnify' : 'flag-checkered'}
-                size={34}
-                color={colors.primary}
-              />
-            </View>
-            <Text style={styles.emptyTitle}>
-              {search.trim() ? 'Không tìm thấy chuyến đi' : 'Chưa có chuyến đi nào trong lịch sử'}
-            </Text>
-            <Text style={styles.emptySub}>
-              {search.trim()
-                ? `Không có chuyến đi nào trong lịch sử phù hợp với từ khóa "${search}".`
-                : 'Khi bạn hoàn thành hành trình hoặc dừng chuyến đi, các chuyến đi đó sẽ xuất hiện tại đây.'}
-            </Text>
-          </View>
+          search.trim() ? (
+            <EmptyState
+              icon="search-outline"
+              title="Không tìm thấy chuyến đi"
+              message={`Không có chuyến đi nào phù hợp với từ khóa "${search.trim()}".`}
+            />
+          ) : activeTab === 'hidden' ? (
+            <EmptyState
+              icon="eye-off-outline"
+              title="Bạn chưa có chuyến đi nào bị ẩn"
+              message="Khi bạn tạm ẩn các chuyến đi khỏi danh sách hiển thị chính, chúng sẽ xuất hiện tại đây để bạn có thể khôi phục bất cứ lúc nào."
+            />
+          ) : (
+            <EmptyState
+              icon="flag-outline"
+              title="Chưa có chuyến đi nào trong lịch sử"
+              message="Khi bạn hoàn thành hành trình hoặc dừng chuyến đi, các chuyến đi đó sẽ xuất hiện tại đây."
+            />
           )
         ) : (
           <>
@@ -310,12 +329,7 @@ const TripHistoryScreen = () => {
                         </View>
                         <View style={{ flexDirection: 'row', gap: 8 }}>
                           <TouchableOpacity
-                            style={{
-                              backgroundColor: 'rgba(0,0,0,0.45)',
-                              paddingHorizontal: 8,
-                              paddingVertical: 4,
-                              borderRadius: 8,
-                            }}
+                            style={styles.hideToggleBtn}
                             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                             accessibilityLabel={trip.hidden ? 'Hiện lại chuyến đi' : 'Ẩn chuyến đi'}
                             disabled={busyHideId === trip.id}
@@ -337,15 +351,15 @@ const TripHistoryScreen = () => {
                         {trip.name}
                       </Text>
                       <View style={styles.dateRow}>
-                        <Feather name="calendar" size={13} color="#EAEAEA" />
-                        <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                        <Feather name="calendar" size={13} color="rgba(255,255,255,0.88)" />
+                        <Text style={styles.dateText} numberOfLines={1}>{formatTripDate(trip.startAt)}</Text>
                       </View>
                     </View>
                   </View>
 
                   <View style={styles.tripBottomRow}>
                     <View style={styles.bottomMetaRow}>
-                      <Feather name="users" size={13} color="#EAEAEA" style={{ marginRight: 4 }} />
+                      <Feather name="users" size={13} color="rgba(255,255,255,0.88)" style={{ marginRight: 4 }} />
                       <Text style={styles.bottomMetaText} numberOfLines={1}>
                         {knownMemberCount !== undefined
                           ? `${knownMemberCount}/${trip.maxMembers || 15}`
@@ -354,7 +368,7 @@ const TripHistoryScreen = () => {
                       <MaterialCommunityIcons
                         name="motorbike"
                         size={14}
-                        color="#EAEAEA"
+                        color="rgba(255,255,255,0.88)"
                         style={{ marginLeft: 10, marginRight: 4 }}
                       />
                       <Text style={styles.bottomMetaText} numberOfLines={1}>
@@ -363,8 +377,8 @@ const TripHistoryScreen = () => {
                     </View>
 
                     <View style={styles.distanceRow}>
-                      <MaterialCommunityIcons name="map-marker-path" size={15} color="#EAEAEA" />
-                      <Text style={styles.distanceText}>
+                      <MaterialCommunityIcons name="map-marker-path" size={15} color="rgba(255,255,255,0.88)" />
+                      <Text style={styles.distanceText} numberOfLines={1}>
                         {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
                       </Text>
                     </View>
@@ -416,19 +430,11 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     color: colors.heading,
+    flexShrink: 1,
+    marginHorizontal: 8,
   },
-  countBadge: {
-    backgroundColor: '#FAF5EE',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-  },
-  countBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.primaryDark,
+  headerRightSpacer: {
+    width: 36,
   },
   tabsRow: {
     flexDirection: 'row',
@@ -493,48 +499,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 8,
     paddingBottom: 24,
+    flexGrow: 1,
   },
-  centerBox: {
-    paddingVertical: 40,
-    alignItems: 'center',
-  },
-  loadingText: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    marginTop: 10,
-  },
-  emptyBox: {
-    backgroundColor: colors.card,
-    borderRadius: 14,
-    padding: 28,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    marginTop: 20,
-    overflow: 'hidden',
-  },
-  emptyIconWrap: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#FAF5EE',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: colors.heading,
-    marginBottom: 6,
-    textAlign: 'center',
-  },
-  emptySub: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    lineHeight: 18,
+  hideToggleBtn: {
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    minWidth: 32,
+    minHeight: 28,
     paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
   tripCard: {
     borderRadius: 14,
@@ -588,7 +564,7 @@ const styles = StyleSheet.create({
   },
   dateText: {
     fontSize: 12,
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
     fontWeight: '500',
   },
   tripBottomRow: {
@@ -605,7 +581,7 @@ const styles = StyleSheet.create({
   },
   bottomMetaText: {
     fontSize: 12,
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
     fontWeight: '600',
     flexShrink: 1,
   },
@@ -620,7 +596,7 @@ const styles = StyleSheet.create({
   },
   distanceText: {
     fontSize: 12,
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
     fontWeight: '700',
   },
 });

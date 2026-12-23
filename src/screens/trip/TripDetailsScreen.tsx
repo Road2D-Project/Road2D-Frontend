@@ -5,7 +5,6 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Image,
   Platform,
   StatusBar,
   ActivityIndicator,
@@ -31,6 +30,7 @@ import tripService, {
   BackendTravelResponse,
   BackendStopResponse,
   assignUnassignedMembersToBranch,
+  partitionTripGraphBranches,
 } from '../../services/api/tripService';
 import planningService from '../../services/api/planningService';
 import chatService from '../../services/api/chatService';
@@ -38,12 +38,13 @@ import { decodePolyline } from '../../services/api/goongMapService';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { useTripStore } from '../../store/useTripStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { getTripErrorMessage, showTripErrorAlert } from '../../utils/tripError';
 import { copyOrShareErrorReport } from '../../utils/apiError';
-import { isSameId, normalizeTripStatus } from '../../utils/idUtils';
+import { isLeaderOrAdminRole, isLeaderRole, isSameId, normalizeTripStatus } from '../../utils/idUtils';
 import { runtimeTripBranchesCache, runtimeCreatedReturnTripIds } from '../../services/storage/runtimeCache';
 import { SharedGoongMap, MapWaypoint } from '../../components/map/SharedGoongMap';
 import { BRANCH_PALETTES } from './CreateBranchScreen';
@@ -189,8 +190,67 @@ const TripDetailsScreen = () => {
   const [isSavingStop, setIsSavingStop] = useState(false);
   const [showMainStopsList, setShowMainStopsList] = useState(true);
   const [graphLoading, setGraphLoading] = useState(true);
+  const [graphError, setGraphError] = useState<string | null>(null);
+  const [selectedBranchDetail, setSelectedBranchDetail] = useState<TripBranch | null>(null);
+  const [editingBranchMeta, setEditingBranchMeta] = useState<TripBranch | null>(null);
+  const [editBranchDescription, setEditBranchDescription] = useState('');
+  const [editBranchColor, setEditBranchColor] = useState<string>(BRANCH_COLOR_PALETTE[0].color);
+  const [isSavingBranchMeta, setIsSavingBranchMeta] = useState(false);
+  const [profileModalState, setProfileModalState] = useState<{
+    visible: boolean;
+    userId: string | null;
+    username?: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
+  const reopenModalRef = useRef<'notice' | 'branch' | null>(null);
+  const modalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [graphRefreshKey, setGraphRefreshKey] = useState(0);
   const mapRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+    };
+  }, []);
+
+  const openMemberProfileFromTrip = (
+    target: { userId?: string; username?: string; nickname?: string; name?: string; avatar?: string; avatarUrl?: string },
+    sourceModal?: 'notice' | 'branch'
+  ) => {
+    if (!target.userId) return;
+    if (sourceModal === 'notice') {
+      reopenModalRef.current = 'notice';
+      setShowNoticeModal(false);
+    } else if (sourceModal === 'branch') {
+      reopenModalRef.current = 'branch';
+      setSelectedBranchDetail(null);
+    } else {
+      reopenModalRef.current = null;
+    }
+    const delay = sourceModal && Platform.OS === 'ios' ? 220 : 0;
+    if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+    modalTimerRef.current = setTimeout(() => {
+      setProfileModalState({
+        visible: true,
+        userId: target.userId || null,
+        username: target.username,
+        displayName: target.nickname || target.name || target.username,
+        avatarUrl: target.avatarUrl || target.avatar || null,
+      });
+    }, delay);
+  };
+
+  const closeMemberProfileModal = (opts?: { navigating?: boolean }) => {
+    const reopen = reopenModalRef.current;
+    reopenModalRef.current = null;
+    setProfileModalState({ visible: false, userId: null });
+    if (!opts?.navigating && reopen === 'notice') {
+      const delay = Platform.OS === 'ios' ? 220 : 0;
+      if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+      modalTimerRef.current = setTimeout(() => setShowNoticeModal(true), delay);
+    }
+  };
 
   // Tự động fetch đồ thị nhánh thực tế từ backend mỗi khi màn hình được focus
   useFocusEffect(
@@ -234,29 +294,47 @@ const TripDetailsScreen = () => {
           return;
         }
         setGraphLoading(true);
+        setGraphError(null);
         try {
-          const [graph, storedTravels] = await Promise.all([
-            tripService.getTripGraph(trip.id).catch(() => null),
-            tripService.getStoredTravels(trip.id).catch(() => ({ branches: [] })),
+          const [graphRes, storedRes] = await Promise.allSettled([
+            tripService.getTripGraph(trip.id),
+            tripService.getStoredTravels(trip.id),
           ]);
           if (!isMounted) return;
 
+          if (graphRes.status === 'rejected') {
+            setGraphError(
+              getTripErrorMessage(graphRes.reason, 'Không thể tải lộ trình chuyến đi.')
+            );
+          }
+
+          const graph = graphRes.status === 'fulfilled' ? graphRes.value : null;
+          const storedTravels =
+            storedRes.status === 'fulfilled' ? storedRes.value : { branches: [] };
           const storedBranches = Array.isArray(storedTravels?.branches)
             ? storedTravels.branches
             : [];
-          const mainStoredLegs = storedBranches[0] || [];
-          const mainStoredMetrics = sumTravelsMetrics(mainStoredLegs);
 
           if (graph && Array.isArray(graph.branches) && graph.branches.length > 0) {
-            // Nhánh index 0 là tuyến chính
-            const mainBranch = graph.branches[0];
+            const { mainBranch, mainIndex, subBranches } = partitionTripGraphBranches(
+              graph.branches
+            );
+            const mainStoredLegs =
+              storedBranches.length === graph.branches.length && mainIndex >= 0
+                ? storedBranches[mainIndex] || []
+                : [];
+            const mainStoredMetrics = sumTravelsMetrics(mainStoredLegs);
+
             if (mainBranch) {
               const effectiveMainTravels =
-                mainStoredLegs.length > 0 ? mainStoredLegs : mainBranch.travels || [];
+                Array.isArray(mainBranch.travels) && mainBranch.travels.some(Boolean)
+                  ? mainBranch.travels
+                  : mainStoredLegs;
               const mainMetrics =
-                mainStoredMetrics.distanceM > 0 || mainStoredMetrics.durationS > 0
-                  ? mainStoredMetrics
-                  : sumTravelsMetrics(mainBranch.travels);
+                sumTravelsMetrics(effectiveMainTravels).distanceM > 0 ||
+                  sumTravelsMetrics(effectiveMainTravels).durationS > 0
+                  ? sumTravelsMetrics(effectiveMainTravels)
+                  : mainStoredMetrics;
               setStoredMainDistanceM(mainMetrics.distanceM);
               setStoredMainDurationS(mainMetrics.durationS);
 
@@ -297,22 +375,16 @@ const TripDetailsScreen = () => {
               }
             }
 
-            // Các nhánh từ index 1 trở đi là nhánh phụ (lọc bỏ các nhánh rác không có điểm dừng)
-            const subBranchesWithIndex = graph.branches
-              .slice(1)
-              .map((b, i) => ({ branch: b, originalIndex: i + 1 }))
-              .filter(({ branch }) => {
-                return (
-                  (branch.stops && branch.stops.length >= 2) ||
-                  (branch.travels && branch.travels.length > 0)
-                );
-              });
-
-            const formatted: TripBranch[] = subBranchesWithIndex
+            const formatted: TripBranch[] = subBranches
               .map(({ branch: b, originalIndex }, idx) => {
-                const storedSubLegs = storedBranches[originalIndex] || [];
+                const storedSubLegs =
+                  storedBranches.length === graph.branches.length
+                    ? storedBranches[originalIndex] || []
+                    : [];
                 const effectiveSubTravels =
-                  storedSubLegs.length > 0 ? storedSubLegs : b.travels || [];
+                  Array.isArray(b.travels) && b.travels.some(Boolean)
+                    ? b.travels
+                    : storedSubLegs;
                 const subMetrics = sumTravelsMetrics(effectiveSubTravels);
 
                 const coords: [number, number][] = [];
@@ -338,14 +410,16 @@ const TripDetailsScreen = () => {
 
                 return {
                   id: b.id,
-                  name: b.label || `Nhánh ${idx + 1}`,
+                  name: b.description || b.label || `Nhánh ${idx + 1}`,
                   purpose: b.description || (b as any).purpose || `Khám phá cung đường nhánh ${idx + 1}`,
                   color: palColor,
                   memberIds: assignedMembers.map((m: any) => m.userId || m.id),
                   coords,
                   splitFromDestinationId: b.splitFromDestinationId,
                   mergeToDestinationId: b.mergeToDestinationId,
-                  stops: b.stops,
+                  stops: Array.isArray(b.stops)
+                    ? [...b.stops].sort((a, c) => (a.orderInBranch ?? 0) - (c.orderInBranch ?? 0))
+                    : [],
                   distanceM: subMetrics.distanceM,
                   durationS: subMetrics.durationS,
                 };
@@ -355,9 +429,11 @@ const TripDetailsScreen = () => {
             setBranches(formatted);
             runtimeTripBranchesCache.set(trip.id, formatted);
           } else {
-            if (mainStoredMetrics.distanceM > 0 || mainStoredMetrics.durationS > 0) {
-              setStoredMainDistanceM(mainStoredMetrics.distanceM);
-              setStoredMainDurationS(mainStoredMetrics.durationS);
+            const fallbackMain = storedBranches[0] || [];
+            const fallbackMetrics = sumTravelsMetrics(fallbackMain);
+            if (fallbackMetrics.distanceM > 0 || fallbackMetrics.durationS > 0) {
+              setStoredMainDistanceM(fallbackMetrics.distanceM);
+              setStoredMainDurationS(fallbackMetrics.durationS);
             }
             setMainBranchId('');
             setMainStops([]);
@@ -403,7 +479,7 @@ const TripDetailsScreen = () => {
 
   const fetchTripDetail = useCallback(async () => {
     if (!tripId) {
-      setError('Thiếu mã định danh chuyến đi.');
+      setError('Không tìm thấy thông tin chuyến đi.');
       setLoading(false);
       return;
     }
@@ -443,10 +519,9 @@ const TripDetailsScreen = () => {
   }, [tripId]);
 
   const isLeader = Boolean(
-    (trip?.leaderId &&
-      currentUserId &&
-      trip.leaderId.trim().toLowerCase() === currentUserId.trim().toLowerCase()) ||
-    trip?.myRole === 'leader'
+    isSameId(trip?.leaderId, currentUserId) ||
+    isLeaderRole(trip?.myRole) ||
+    (trip?.members ?? []).some((m) => isSameId(m.userId, currentUserId) && isLeaderRole(m.role))
   );
   const isActiveMember = Boolean(
     trip?.myRole || trip?.myMembershipStatus === 'active' || isLeader
@@ -458,6 +533,15 @@ const TripDetailsScreen = () => {
     (trip?.status as string) === 'stay';
   const isTripCompleted = trip?.status === 'COMPLETED' || (trip?.status as string) === 'completed';
   const isTripPlanning = normalizeTripStatus(trip?.status) === 'PLANNING';
+  const isTripLocked = normalizeTripStatus(trip?.status) === 'LOCKED';
+  const canEditBranchMetadata = Boolean(
+    !isTripCompleted &&
+    (isLeader ||
+      isLeaderOrAdminRole(trip?.myRole) ||
+      (trip?.members ?? []).some(
+        (m) => isSameId(m.userId, currentUserId) && isLeaderOrAdminRole(m.role)
+      ))
+  );
   const [togglingHidden, setTogglingHidden] = useState(false);
 
   const handleToggleTripHidden = async () => {
@@ -778,6 +862,68 @@ const TripDetailsScreen = () => {
     }
   };
 
+  const openEditBranchMetaModal = (branch: TripBranch, fromDetailModal = false) => {
+    const startOpen = () => {
+      setEditBranchDescription(branch.purpose || '');
+      const rawColor = String(branch.color || '').trim();
+      setEditBranchColor(
+        /^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$/.test(rawColor)
+          ? rawColor
+          : BRANCH_COLOR_PALETTE[0].color
+      );
+      setEditingBranchMeta(branch);
+    };
+
+    if (fromDetailModal) {
+      setSelectedBranchDetail(null);
+      if (Platform.OS === 'ios') {
+        if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+        modalTimerRef.current = setTimeout(startOpen, 220);
+        return;
+      }
+    }
+    startOpen();
+  };
+
+  const handleSaveBranchMeta = async () => {
+    if (!trip?.id || !editingBranchMeta?.id || isSavingBranchMeta) return;
+    const trimmedDesc = editBranchDescription.trim();
+    const nextColor = editBranchColor;
+    const targetBranchId = editingBranchMeta.id;
+    setIsSavingBranchMeta(true);
+    try {
+      await tripService.updateBranchMetadata(trip.id, targetBranchId, {
+        description: trimmedDesc,
+        color: nextColor,
+      });
+      setBranches((prev) => {
+        const updated = prev.map((b) =>
+          isSameId(b.id, targetBranchId)
+            ? {
+                ...b,
+                purpose: trimmedDesc,
+                color: nextColor,
+                name: trimmedDesc || b.name,
+              }
+            : b
+        );
+        runtimeTripBranchesCache.set(trip.id, updated);
+        return updated;
+      });
+      setEditingBranchMeta(null);
+      setGraphRefreshKey((k) => k + 1);
+      showToast('Đã cập nhật thông tin nhánh');
+    } catch (err: unknown) {
+      showTripErrorAlert(
+        'Không thể cập nhật nhánh',
+        err,
+        'Không thể lưu mô tả và màu nhánh lúc này.'
+      );
+    } finally {
+      setIsSavingBranchMeta(false);
+    }
+  };
+
   const handleOpenEditStop = (stop: BackendStopResponse) => {
     setEditingStop(stop);
     setEditStopName(stop.name || '');
@@ -867,7 +1013,17 @@ const TripDetailsScreen = () => {
   };
 
   const triggerCompleteConfirm = () => {
-    if (!trip || !isLeader || !isTripActive) return;
+    if (!trip || !isTripActive) return;
+    if (!isLeader) {
+      setConfirmModal({
+        visible: true,
+        type: 'error',
+        title: 'Quyền hạn hạn chế',
+        message: 'Chỉ Trưởng đoàn mới có quyền hoàn thành chuyến đi.',
+        confirmText: 'Đã hiểu',
+      });
+      return;
+    }
     setShowMenuModal(false);
     setConfirmModal({
       visible: true,
@@ -980,8 +1136,8 @@ const TripDetailsScreen = () => {
     }
 
     const returnTripName = trip.name
-      ? (trip.name.includes('→')
-        ? trip.name.split('→').map((p) => p.trim()).reverse().join(' → ')
+      ? (/\u2192|\s-\s/.test(trip.name)
+        ? trip.name.split(/\u2192|\s-\s/).map((p) => p.trim()).reverse().join(' - ')
         : `${trip.name} (Chiều về)`)
       : 'Chuyến đi về';
 
@@ -1015,15 +1171,16 @@ const TripDetailsScreen = () => {
 
     // RÀNG BUỘC: Mỗi thời điểm chỉ được phép CÓ DUY NHẤT 1 chuyến đi đang hoạt động
     const allTrips = useTripStore.getState().trips;
-    const existingActiveTrip = allTrips.find(
-      (t) => (t.status === 'ACTIVE' || (t.status as string) === 'active' || (t.status as string) === 'STAY' || (t.status as string) === 'stay') && t.id !== trip.id
-    );
+    const existingActiveTrip = allTrips.find((t) => {
+      const s = normalizeTripStatus(t.status);
+      return (s === 'ACTIVE' || s === 'STAY') && !isSameId(t.id, trip.id);
+    });
     if (existingActiveTrip) {
       setConfirmModal({
         visible: true,
         type: 'error',
         title: 'Đang có chuyến đi hoạt động',
-        message: `Bạn đang có chuyến đi "${existingActiveTrip.name}" đang diễn ra. Mỗi thời điểm chỉ được phép có 1 chuyến đi trực tiếp. Vui lòng hoàn thành chuyến đi hiện tại trước khi bắt đầu chuyến mới!`,
+        message: `Bạn đang có chuyến đi "${existingActiveTrip.name}" đang diễn ra. Mỗi thời điểm chỉ được phép có 1 chuyến đi trực tiếp. Vui lòng hoàn thành chuyến đi hiện tại trước khi bắt đầu chuyến mới.`,
         confirmText: 'Đã hiểu',
       });
       return;
@@ -1034,7 +1191,7 @@ const TripDetailsScreen = () => {
         visible: true,
         type: 'error',
         title: 'Quyền hạn hạn chế',
-        message: 'Chỉ Trưởng đoàn mới có quyền xuất phát chuyến đi trước thời gian khởi hành!',
+        message: 'Chỉ Trưởng đoàn mới có quyền xuất phát chuyến đi trước thời gian khởi hành.',
         confirmText: 'Đã hiểu',
       });
       return;
@@ -1052,7 +1209,8 @@ const TripDetailsScreen = () => {
           // Pre-flight check bắt buộc trước khi kích hoạt chuyến (vì Backend khoá route & roster sau khi ACTIVE)
           let graph = await tripService.getTripGraph(trip.id);
           const freshMembers = await tripService.getTripMembers(trip.id);
-          const mainBranch = graph?.branches?.[0];
+          const initialPartition = partitionTripGraphBranches(graph?.branches);
+          const mainBranch = initialPartition.mainBranch;
           if (!graph || !mainBranch || !Array.isArray(mainBranch.stops) || mainBranch.stops.length < 2) {
             setConfirmModal({
               visible: true,
@@ -1065,8 +1223,11 @@ const TripDetailsScreen = () => {
             return;
           }
 
-          // Kiểm tra xem mọi chặng trên các nhánh có đủ polyline đã tính chưa; nếu thiếu thì tự động tính trước khi start
-          const branchesList = graph.branches;
+          // Kiểm tra xem mọi chặng trên các nhánh thật có đủ polyline đã tính chưa; nếu thiếu thì tự động tính trước khi start
+          const branchesList = [
+            mainBranch,
+            ...initialPartition.subBranches.map((item) => item.branch),
+          ].filter((b) => !b.isDraft && Array.isArray(b.stops) && b.stops.length >= 2);
           const needsCompute = branchesList.some((b) => {
             const stopCount = Array.isArray(b.stops) ? b.stops.length : 0;
             if (stopCount < 2) return false;
@@ -1087,8 +1248,17 @@ const TripDetailsScreen = () => {
           }
 
           // Tự động gán toàn bộ thành viên chưa có nhánh (hoặc trỏ vào UUID cũ) về nhánh chính trước khi khoá roster
-          const targetMainBranchId = graph?.branches?.[0]?.id || mainBranch.id;
-          const validBranchIds = new Set((graph?.branches || branchesList).map((b) => b.id).filter(Boolean));
+          const finalPartition = partitionTripGraphBranches(graph?.branches);
+          const targetMainBranchId = finalPartition.mainBranch?.id || mainBranch.id;
+          const realRouteBranchIds = [
+            finalPartition.mainBranch?.id,
+            ...finalPartition.subBranches.map((item) => item.branch.id),
+          ].filter((id): id is string => Boolean(id));
+          const validBranchIds = new Set(
+            realRouteBranchIds.length > 0
+              ? realRouteBranchIds
+              : branchesList.map((b) => b.id).filter(Boolean)
+          );
           await assignUnassignedMembersToBranch(
             trip.id,
             targetMainBranchId,
@@ -1164,7 +1334,7 @@ const TripDetailsScreen = () => {
       visible: true,
       type: 'delete',
       title: 'Huỷ chuyến đi',
-      message: 'Hành động này sẽ xoá hoàn toàn chuyến đi khỏi hệ thống và không thể khôi phục. Bạn có chắc chắn muốn huỷ chuyến?',
+      message: 'Hành động này sẽ xoá hoàn toàn chuyến đi và không thể khôi phục. Bạn có chắc chắn muốn huỷ chuyến?',
       confirmText: 'Huỷ chuyến',
       onConfirm: async () => {
         if (!trip) return;
@@ -1200,7 +1370,7 @@ const TripDetailsScreen = () => {
   // ── Render Loading State ──────────────────────────────────────────────────
   if (loading && !trip) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <StatusBar barStyle="dark-content" />
         <LoadingScreen message="Đang tải chi tiết chuyến đi..." />
       </SafeAreaView>
@@ -1210,7 +1380,7 @@ const TripDetailsScreen = () => {
   // ── Render Error State ────────────────────────────────────────────────────
   if (error && !trip) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.header}>
           <TouchableOpacity style={styles.headerBtn} onPress={() => navigation.goBack()}>
             <Feather name="arrow-left" size={24} color={colors.heading} />
@@ -1266,7 +1436,7 @@ const TripDetailsScreen = () => {
         : `Tối đa ${trip.maxMembers}`;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <StatusBar barStyle="dark-content" />
 
       {/* Header Bar */}
@@ -1385,7 +1555,7 @@ const TripDetailsScreen = () => {
 
           {/* Hero Bottom Info */}
           <View style={styles.heroBottomInfo}>
-            <Text style={styles.heroTitle}>{trip.name}</Text>
+            <Text style={styles.heroTitle} numberOfLines={2}>{trip.name}</Text>
             <View style={styles.heroMetaRow}>
               <View style={[styles.heroMetaItem, { marginRight: 14 }]}>
                 <Feather name={trip.isPublic ? 'globe' : 'lock'} size={12} color="#FFF" />
@@ -1404,8 +1574,8 @@ const TripDetailsScreen = () => {
           {/* Quãng đường */}
           <View style={styles.metricItem}>
             <MaterialCommunityIcons name="map-marker-distance" size={20} color={colors.primary} />
-            <Text style={styles.metricVal}>
-              {displayDistanceKm > 0 ? `${displayDistanceKm} km` : '-- km'}
+            <Text style={styles.metricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+              {displayDistanceKm > 0 ? `${displayDistanceKm} km` : 'Chưa có'}
             </Text>
             <Text style={styles.metricLbl}>Quãng đường</Text>
           </View>
@@ -1415,7 +1585,7 @@ const TripDetailsScreen = () => {
           {/* Thời gian */}
           <View style={styles.metricItem}>
             <Feather name="calendar" size={18} color={colors.primary} />
-            <Text style={styles.metricVal} numberOfLines={1} adjustsFontSizeToFit>
+            <Text style={styles.metricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
               {formatTripDate(trip.startAt).includes(',')
                 ? formatTripDate(trip.startAt).split(',')[1]?.trim()
                 : formatTripDate(trip.startAt)}
@@ -1428,7 +1598,9 @@ const TripDetailsScreen = () => {
           {/* Thành viên */}
           <View style={styles.metricItem}>
             <Feather name="users" size={18} color={colors.primary} />
-            <Text style={styles.metricVal}>{memberCountDisplay}</Text>
+            <Text style={styles.metricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+              {memberCountDisplay}
+            </Text>
             <Text style={styles.metricLbl}>Thành viên</Text>
           </View>
 
@@ -1437,7 +1609,9 @@ const TripDetailsScreen = () => {
           {/* Phương tiện */}
           <View style={styles.metricItem}>
             <MaterialCommunityIcons name="motorbike" size={20} color={colors.primary} />
-            <Text style={styles.metricVal}>{trip.vehicle || 'Xe máy'}</Text>
+            <Text style={styles.metricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+              {trip.vehicle || 'Xe máy'}
+            </Text>
             <Text style={styles.metricLbl}>Phương tiện</Text>
           </View>
         </View>
@@ -1478,8 +1652,8 @@ const TripDetailsScreen = () => {
                       }).catch(() => { });
                     }}
                   >
-                    <Feather name="copy" size={13} color={colors.primary} style={{ marginRight: 6 }} />
-                    <Text style={styles.copyPillText}>Sao chép</Text>
+                    <Feather name="share-2" size={13} color={colors.primary} style={{ marginRight: 6 }} />
+                    <Text style={styles.copyPillText}>Chia sẻ</Text>
                   </TouchableOpacity>
                   {isLeader && (
                     <TouchableOpacity
@@ -1787,7 +1961,7 @@ const TripDetailsScreen = () => {
                           style={[
                             styles.mainStopOrderBadge,
                             stIdx === 0 && { backgroundColor: colors.success },
-                            stIdx === mainStops.length - 1 && stIdx > 0 && { backgroundColor: '#D84315' },
+                            stIdx === mainStops.length - 1 && stIdx > 0 && { backgroundColor: colors.primaryDark },
                           ]}
                         >
                           <Text style={styles.mainStopOrderText}>{stIdx + 1}</Text>
@@ -1842,6 +2016,23 @@ const TripDetailsScreen = () => {
             );
           })()}
 
+          {/* Thông báo nếu không tải được đồ thị lộ trình */}
+          {graphError ? (
+            <View style={styles.graphErrorBanner}>
+              <Text selectable style={styles.graphErrorText}>
+                {graphError}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setGraphRefreshKey((k) => k + 1)}
+                style={styles.graphRetryBtn}
+              >
+                <Text style={styles.graphRetryText} numberOfLines={1}>
+                  Thử lại
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           {/* Danh sách các nhánh rẽ */}
           {branches.length === 0 ? (
             <View style={styles.emptyBranchBox}>
@@ -1858,7 +2049,12 @@ const TripDetailsScreen = () => {
                   b.memberIds.some((mid) => isSameId(mid, m.userId || (m as any).id))
                 );
                 return (
-                  <View key={b.id || idx} style={styles.branchCardItem}>
+                  <TouchableOpacity
+                    key={b.id || idx}
+                    style={styles.branchCardItem}
+                    activeOpacity={0.85}
+                    onPress={() => setSelectedBranchDetail(b)}
+                  >
                     <View style={styles.branchCardHeader}>
                       <View style={styles.branchCardHeaderLeft}>
                         <View style={[styles.branchColorIndicator, { backgroundColor: b.color }]} />
@@ -1867,10 +2063,21 @@ const TripDetailsScreen = () => {
                         </Text>
                       </View>
                       <View style={styles.branchCardHeaderActions}>
+                        {canEditBranchMetadata && b.id ? (
+                          <TouchableOpacity
+                            style={styles.branchMiniActionBtn}
+                            onPress={() => openEditBranchMetaModal(b, false)}
+                            activeOpacity={0.7}
+                            accessibilityLabel="Sửa mô tả và màu nhánh"
+                          >
+                            <Feather name="edit-2" size={14} color={colors.primary} />
+                          </TouchableOpacity>
+                        ) : null}
                         <TouchableOpacity
                           style={styles.branchMiniActionBtn}
                           onPress={() => handleFocusBranch(b)}
                           activeOpacity={0.7}
+                          accessibilityLabel="Xem nhánh trên bản đồ"
                         >
                           <Ionicons name="eye-outline" size={16} color={colors.primary} />
                         </TouchableOpacity>
@@ -1895,7 +2102,7 @@ const TripDetailsScreen = () => {
                       <View style={styles.branchColorBadgePill}>
                         <View style={[styles.branchColorDot, { backgroundColor: b.color }]} />
                         <Text style={styles.branchColorBadgeText}>
-                          {BRANCH_COLOR_PALETTE.find((c) => c.color.toLowerCase() === b.color.toLowerCase())?.label || b.color}
+                          {BRANCH_COLOR_PALETTE.find((c) => c.color.toLowerCase() === b.color.toLowerCase())?.label || 'Màu tuỳ chỉnh'}
                         </Text>
                       </View>
 
@@ -1906,16 +2113,19 @@ const TripDetailsScreen = () => {
                         </Text>
                         <View style={styles.branchAvatarCluster}>
                           {assignedMembers.slice(0, 3).map((m, mIdx) => (
-                            <Avatar
+                            <TouchableOpacity
                               key={m.userId || mIdx}
-                              uri={m.avatar || null}
-                              name={m.name || 'R'}
-                              size="xs"
-                              style={[
-                                styles.branchMiniAvatar,
-                                { marginLeft: mIdx > 0 ? -8 : 0 },
-                              ]}
-                            />
+                              activeOpacity={0.78}
+                              onPress={() => openMemberProfileFromTrip(m)}
+                              style={{ marginLeft: mIdx > 0 ? -8 : 0 }}
+                            >
+                              <Avatar
+                                uri={m.avatar || null}
+                                name={m.name || 'R'}
+                                size="xs"
+                                style={styles.branchMiniAvatar}
+                              />
+                            </TouchableOpacity>
                           ))}
                         </View>
                       </View>
@@ -1952,14 +2162,14 @@ const TripDetailsScreen = () => {
                         </View>
                       );
                     })()}
-                  </View>
+                  </TouchableOpacity>
                 );
               })}
             </View>
           )}
 
           {/* Button Dài Thêm Đa Nhánh (Chỉ cho phép Trưởng đoàn khi chuyến đi đang ở trạng thái PLANNING) */}
-          {isLeader && isTripPlanning && (
+          {isLeader && isTripPlanning ? (
             <TouchableOpacity
               style={styles.addBranchFullBtn}
               onPress={() => navigation.navigate('CreateBranch', { tripId: trip.id })}
@@ -1968,7 +2178,20 @@ const TripDetailsScreen = () => {
               <MaterialCommunityIcons name="source-branch" size={20} color="#FFF" style={{ marginRight: 8 }} />
               <Text style={styles.addBranchFullBtnText}>Thiết lập đa nhánh hành trình</Text>
             </TouchableOpacity>
-          )}
+          ) : !isTripPlanning ? (
+            <View style={styles.lockedNoticeBox}>
+              <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} style={{ marginRight: 7, marginTop: 1 }} />
+              <Text style={styles.lockedNoticeText}>
+                {isTripActive
+                  ? canEditBranchMetadata
+                    ? 'Chuyến đi đang diễn ra nên không thể thay đổi điểm dừng hoặc tạo, chỉnh sửa cấu trúc đa nhánh. Bạn vẫn có thể sửa mô tả và màu sắc từng nhánh.'
+                    : 'Chuyến đi đang diễn ra nên lộ trình, điểm dừng và phân nhánh đã được cố định.'
+                  : isTripLocked
+                    ? 'Chuyến đi đang ở trạng thái khoá nên không thể thay đổi điểm dừng hoặc thiết lập lộ trình đa nhánh.'
+                    : 'Chuyến đi đã hoàn thành nên lộ trình và đa nhánh chỉ ở chế độ xem.'}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {/* Thành viên: Hiện số lượng; chỉ active member mới mở TeamRoster & Phòng chat */}
@@ -2035,6 +2258,18 @@ const TripDetailsScreen = () => {
               Tham gia chuyến đi để xem danh sách thành viên chi tiết và trò chuyện cùng đoàn.
             </Text>
           )}
+          {isActiveMember && !isTripPlanning ? (
+            <View style={styles.lockedNoticeBox}>
+              <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} style={{ marginRight: 7, marginTop: 1 }} />
+              <Text style={styles.lockedNoticeText}>
+                {isTripActive
+                  ? 'Chuyến đi đang diễn ra nên không thể thêm, mời, xoá thành viên, đổi biệt danh hay rời đoàn.'
+                  : isTripLocked
+                    ? 'Chuyến đi đang bị khoá nên danh sách thành viên hiện không thể thay đổi.'
+                    : 'Chuyến đi đã hoàn thành nên danh sách thành viên được lưu cố định.'}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={{ height: 100 }} />
@@ -2051,7 +2286,9 @@ const TripDetailsScreen = () => {
                 color="#FFF"
                 style={{ marginRight: 8 }}
               />
-              <Text style={styles.primaryBtnText}>Yêu cầu tham gia đang chờ duyệt</Text>
+              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Yêu cầu tham gia đang chờ duyệt
+              </Text>
             </View>
           ) : trip.myMembershipStatus === 'invited' ? (
             <TouchableOpacity
@@ -2069,7 +2306,9 @@ const TripDetailsScreen = () => {
                     color="#FFF"
                     style={{ marginRight: 8 }}
                   />
-                  <Text style={styles.primaryBtnText}>Chấp nhận lời mời tham gia</Text>
+                  <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                    Chấp nhận lời mời tham gia
+                  </Text>
                 </>
               )}
             </TouchableOpacity>
@@ -2085,7 +2324,9 @@ const TripDetailsScreen = () => {
                 color="#FFF"
                 style={{ marginRight: 8 }}
               />
-              <Text style={styles.primaryBtnText}>Xin tham gia chuyến đi</Text>
+              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Xin tham gia chuyến đi
+              </Text>
             </TouchableOpacity>
           ) : (
             <View style={[styles.primaryBtn, { backgroundColor: colors.textSecondary }]}>
@@ -2095,7 +2336,9 @@ const TripDetailsScreen = () => {
                 color="#FFF"
                 style={{ marginRight: 8 }}
               />
-              <Text style={styles.primaryBtnText}>Chuyến đi hiện không nhận thêm người</Text>
+              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Chuyến đi hiện không nhận thêm người
+              </Text>
             </View>
           )
         ) : isTripCompleted ? (
@@ -2110,7 +2353,9 @@ const TripDetailsScreen = () => {
                 color="#FFF"
                 style={{ marginRight: 8 }}
               />
-              <Text style={styles.primaryBtnText}>Hành trình đã kết thúc</Text>
+              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Hành trình đã kết thúc
+              </Text>
             </TouchableOpacity>
           ) : (
             <View style={{ width: '100%', gap: 8 }}>
@@ -2125,7 +2370,9 @@ const TripDetailsScreen = () => {
                   color="#FFF"
                   style={{ marginRight: 8 }}
                 />
-                <Text style={styles.primaryBtnText}>Tạo chuyến đi về</Text>
+                <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                  Tạo chuyến đi về
+                </Text>
               </TouchableOpacity>
             </View>
           )
@@ -2146,6 +2393,7 @@ const TripDetailsScreen = () => {
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.85}
+                allowFontScaling={false}
               >
                 Theo dõi trực tiếp
               </Text>
@@ -2177,6 +2425,7 @@ const TripDetailsScreen = () => {
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.85}
+              allowFontScaling={false}
             >
               Vào theo dõi hành trình
             </Text>
@@ -2197,6 +2446,7 @@ const TripDetailsScreen = () => {
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.85}
+              allowFontScaling={false}
             >
               Xuất phát ngay
             </Text>
@@ -2214,6 +2464,7 @@ const TripDetailsScreen = () => {
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.85}
+              allowFontScaling={false}
             >
               Chờ Trưởng đoàn xuất phát
             </Text>
@@ -2293,6 +2544,19 @@ const TripDetailsScreen = () => {
                 <Feather name="trash-2" size={18} color={colors.danger} style={{ marginRight: 12 }} />
                 <Text style={[styles.menuModalItemText, { color: colors.danger }]}>Huỷ chuyến đi (Trưởng đoàn)</Text>
               </TouchableOpacity>
+            )}
+
+            {!isTripPlanning && (
+              <View style={[styles.lockedNoticeBox, { marginHorizontal: 16, marginTop: 8, marginBottom: 4 }]}>
+                <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} style={{ marginRight: 7, marginTop: 1 }} />
+                <Text style={styles.lockedNoticeText}>
+                  {isTripActive
+                    ? 'Chuyến đi đang diễn ra nên không thể rời chuyến đi hoặc huỷ chuyến.'
+                    : isTripLocked
+                      ? 'Chuyến đi đang bị khoá nên không thể rời chuyến đi hoặc huỷ chuyến.'
+                      : 'Chuyến đi đã hoàn thành nên không thể chỉnh sửa thông tin, rời hay huỷ chuyến.'}
+                </Text>
+              </View>
             )}
 
             <TouchableOpacity
@@ -2426,15 +2690,29 @@ const TripDetailsScreen = () => {
               <ScrollView style={{ maxHeight: 320 }}>
                 {joinRequests.map((req) => (
                   <View key={req.userId} style={styles.requestItemRow}>
-                    <View style={{ flex: 1, marginRight: 10 }}>
-                      <Text style={styles.requestItemName}>{req.nickname || req.username || 'Thành viên'}</Text>
-                      <Text style={styles.requestItemSub}>Yêu cầu tham gia đoàn</Text>
-                      {req.message?.trim() ? (
-                        <Text style={styles.requestIntroQuote}>
-                          {`Lời nhắn: "${req.message.trim()}"`}
+                    <TouchableOpacity
+                      style={styles.requestUserTap}
+                      activeOpacity={0.75}
+                      onPress={() => openMemberProfileFromTrip(req, 'notice')}
+                    >
+                      <Avatar
+                        uri={req.avatarUrl || null}
+                        name={req.nickname || req.username || 'R'}
+                        size="sm"
+                        style={styles.requestItemAvatar}
+                      />
+                      <View style={{ flex: 1, marginRight: 8 }}>
+                        <Text style={styles.requestItemName} numberOfLines={1}>
+                          {req.nickname || req.username || 'Thành viên'}
                         </Text>
-                      ) : null}
-                    </View>
+                        <Text style={styles.requestItemSub}>Yêu cầu tham gia đoàn</Text>
+                        {req.message?.trim() ? (
+                          <Text style={styles.requestIntroQuote}>
+                            {`Lời nhắn: "${req.message.trim()}"`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </TouchableOpacity>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       <TouchableOpacity
                         style={[styles.requestApproveBtn, isActionLoading && { opacity: 0.6 }]}
@@ -2517,7 +2795,6 @@ const TripDetailsScreen = () => {
                 placeholder="Ví dụ: Mình đi Wave, có kinh nghiệm đi đèo, mong được tham gia cùng đoàn..."
                 placeholderTextColor={colors.textMuted}
               />
-              <Text style={styles.joinIntroCounter}>{joinIntroInput.length}/500</Text>
 
               <TouchableOpacity
                 style={[
@@ -2649,7 +2926,7 @@ const TripDetailsScreen = () => {
               <Ionicons name="close" size={24} color={colors.textSecondary} />
             </TouchableOpacity>
 
-            <Text style={styles.modalTitle}>Mã QR Chuyến Đi</Text>
+            <Text style={styles.modalTitle}>Mã QR chuyến đi</Text>
             <Text style={styles.modalSub} numberOfLines={2}>
               {trip.name}
             </Text>
@@ -2778,11 +3055,402 @@ const TripDetailsScreen = () => {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* ── Modal Chỉnh sửa mô tả & màu nhánh (PATCH độc lập, không đụng graph) ── */}
+      <Modal
+        visible={Boolean(editingBranchMeta)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isSavingBranchMeta) setEditingBranchMeta(null);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.customModalOverlay}
+        >
+          <View style={[styles.noticeModalBox, { maxHeight: '90%' }]}>
+            <View style={styles.noticeModalHeader}>
+              <Text style={styles.noticeModalTitle}>Chỉnh sửa thông tin nhánh</Text>
+              <TouchableOpacity
+                onPress={() => !isSavingBranchMeta && setEditingBranchMeta(null)}
+                disabled={isSavingBranchMeta}
+              >
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+            >
+              <Text style={[styles.modalFieldLabel, { marginTop: 14 }]}>
+                Mô tả / mục đích phân nhánh
+              </Text>
+              <TextInput
+                style={[styles.stopEditInput, styles.branchMetaDescInput]}
+                value={editBranchDescription}
+                onChangeText={setEditBranchDescription}
+                placeholder="Nhập mô tả hoặc mục đích của nhánh này..."
+                placeholderTextColor={colors.textMuted}
+                multiline
+                maxLength={2000}
+                textAlignVertical="top"
+              />
+
+              <Text style={[styles.modalFieldLabel, { marginTop: 14 }]}>
+                Màu sắc hiển thị trên bản đồ
+              </Text>
+              <View style={styles.branchColorGrid}>
+                {BRANCH_COLOR_PALETTE.map((pal) => {
+                  const isSelected = editBranchColor.toLowerCase() === pal.color.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={pal.color}
+                      style={[
+                        styles.branchColorGridItem,
+                        isSelected && styles.branchColorGridItemActive,
+                      ]}
+                      onPress={() => setEditBranchColor(pal.color)}
+                      activeOpacity={0.75}
+                    >
+                      <View style={[styles.branchColorGridDot, { backgroundColor: pal.color }]} />
+                      <Text
+                        style={[
+                          styles.branchColorGridLabel,
+                          isSelected && styles.branchColorGridLabelActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {pal.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
+                <TouchableOpacity
+                  style={[styles.customModalSecondaryBtn, { flex: 1 }]}
+                  onPress={() => setEditingBranchMeta(null)}
+                  disabled={isSavingBranchMeta}
+                >
+                  <Text style={styles.customModalSecondaryBtnText}>Huỷ</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.customModalPrimaryBtn,
+                    { flex: 1, backgroundColor: colors.primary },
+                    isSavingBranchMeta && { opacity: 0.65 },
+                  ]}
+                  onPress={handleSaveBranchMeta}
+                  disabled={isSavingBranchMeta}
+                >
+                  {isSavingBranchMeta ? (
+                    <ActivityIndicator size="small" color={colors.textLight} />
+                  ) : (
+                    <Text style={styles.customModalPrimaryBtnText}>Lưu thay đổi</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ── Modal Xem Chi Tiết Nhánh (mọi thành viên đều xem được) ── */}
+      <Modal
+        visible={Boolean(selectedBranchDetail)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedBranchDetail(null)}
+      >
+        <View style={styles.customModalOverlay}>
+          <View style={[styles.noticeModalBox, { maxHeight: '82%' }]}>
+            <View style={styles.noticeModalHeader}>
+              <View style={styles.branchDetailTitleRow}>
+                <View
+                  style={[
+                    styles.branchColorIndicator,
+                    { backgroundColor: selectedBranchDetail?.color || colors.primary },
+                  ]}
+                />
+                <Text style={styles.noticeModalTitle} numberOfLines={1}>
+                  {selectedBranchDetail?.name || 'Chi tiết nhánh'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedBranchDetail(null)}>
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {selectedBranchDetail ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={styles.branchDetailPurpose}>{selectedBranchDetail.purpose}</Text>
+
+                {!selectedBranchDetail.mergeToDestinationId ? (
+                  <View style={styles.branchOpenTailInfoPill}>
+                    <Ionicons
+                      name="git-branch-outline"
+                      size={13}
+                      color={colors.primary}
+                      style={{ marginRight: 5 }}
+                    />
+                    <Text style={styles.branchOpenTailInfoText}>
+                      Nhánh kết thúc riêng (không nhập lại tuyến chính)
+                    </Text>
+                  </View>
+                ) : null}
+
+                {(selectedBranchDetail.distanceM ?? 0) > 0 || (selectedBranchDetail.durationS ?? 0) > 0 ? (
+                  <Text style={styles.branchDetailMetric}>
+                    Quãng đường: {((selectedBranchDetail.distanceM ?? 0) / 1000).toFixed(1)} km
+                    {(selectedBranchDetail.durationS ?? 0) > 0
+                      ? `, ${formatDurationVietnamese(selectedBranchDetail.durationS ?? 0)}`
+                      : ''}
+                  </Text>
+                ) : null}
+
+                <Text style={styles.branchDetailSectionTitle}>
+                  Các điểm dừng ({selectedBranchDetail.stops?.length || 0})
+                </Text>
+                {(selectedBranchDetail.stops || []).map((st: any, idx: number) => (
+                  <View key={st.destinationId || idx} style={styles.branchDetailStopRow}>
+                    <View
+                      style={[
+                        styles.branchDetailStopBadge,
+                        { backgroundColor: selectedBranchDetail.color || colors.primary },
+                      ]}
+                    >
+                      <Text style={styles.branchDetailStopBadgeText}>{idx + 1}</Text>
+                    </View>
+                    <Text style={styles.branchDetailStopName} numberOfLines={1}>
+                      {st.name || 'Điểm dừng'}
+                    </Text>
+                  </View>
+                ))}
+
+                <Text style={[styles.branchDetailSectionTitle, { marginTop: 14 }]}>
+                  Thành viên nhánh ({selectedBranchDetail.memberIds.length})
+                </Text>
+                {(() => {
+                  const assigned = (trip?.members || []).filter((m) =>
+                    selectedBranchDetail.memberIds.some((mid) => isSameId(mid, m.userId))
+                  );
+                  if (assigned.length === 0) {
+                    return (
+                      <Text style={styles.branchDetailEmptyText}>
+                        Chưa có thành viên nào được phân vào nhánh này.
+                      </Text>
+                    );
+                  }
+                  return assigned.map((m) => (
+                    <TouchableOpacity
+                      key={m.userId}
+                      style={styles.branchDetailMemberRow}
+                      activeOpacity={0.75}
+                      onPress={() => openMemberProfileFromTrip(m, 'branch')}
+                    >
+                      <Avatar uri={m.avatar || null} name={m.name || 'R'} size="sm" />
+                      <Text style={styles.branchDetailMemberName} numberOfLines={1}>
+                        {m.nickname || m.name || m.username || 'Thành viên'}
+                      </Text>
+                      <Ionicons name="chevron-forward" size={15} color={colors.textMuted} />
+                    </TouchableOpacity>
+                  ));
+                })()}
+
+                {!isTripPlanning ? (
+                  <View style={styles.lockedNoticeBox}>
+                    <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} style={{ marginRight: 7, marginTop: 1 }} />
+                    <Text style={styles.lockedNoticeText}>
+                      {isTripActive
+                        ? 'Chuyến đi đang diễn ra nên không thể thay đổi cấu trúc nhánh.'
+                        : isTripLocked
+                          ? 'Chuyến đi đang ở trạng thái khoá nên không thể thay đổi cấu trúc nhánh.'
+                          : 'Chuyến đi đã hoàn thành nên không thể chỉnh sửa nhánh.'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {canEditBranchMetadata && selectedBranchDetail.id ? (
+                  <TouchableOpacity
+                    style={[
+                      isLeader && isTripPlanning
+                        ? styles.branchMetaSecondaryBtn
+                        : styles.addBranchFullBtn,
+                      { marginTop: 16 },
+                    ]}
+                    onPress={() => openEditBranchMetaModal(selectedBranchDetail, true)}
+                    activeOpacity={0.85}
+                  >
+                    <Feather
+                      name="edit-2"
+                      size={15}
+                      color={isLeader && isTripPlanning ? colors.primary : colors.textLight}
+                      style={{ marginRight: 6 }}
+                    />
+                    <Text
+                      style={
+                        isLeader && isTripPlanning
+                          ? styles.branchMetaSecondaryBtnText
+                          : styles.addBranchFullBtnText
+                      }
+                      numberOfLines={1}
+                    >
+                      Sửa mô tả & màu nhánh
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {isLeader && isTripPlanning && trip ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.addBranchFullBtn,
+                      { marginTop: canEditBranchMetadata && selectedBranchDetail.id ? 10 : 16 },
+                    ]}
+                    onPress={() => {
+                      const id = trip.id;
+                      setSelectedBranchDetail(null);
+                      navigation.navigate('CreateBranch', { tripId: id });
+                    }}
+                  >
+                    <MaterialCommunityIcons name="source-branch" size={18} color={colors.textLight} style={{ marginRight: 6 }} />
+                    <Text style={styles.addBranchFullBtnText}>Chỉnh sửa đa nhánh</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      <UserProfileModal
+        visible={profileModalState.visible}
+        userId={profileModalState.userId}
+        fallbackUsername={profileModalState.username}
+        fallbackDisplayName={profileModalState.displayName}
+        fallbackAvatarUrl={profileModalState.avatarUrl}
+        onClose={closeMemberProfileModal}
+      />
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
+  graphErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: colors.dangerBg,
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  graphErrorText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: colors.danger,
+    lineHeight: 18,
+  },
+  graphRetryBtn: {
+    backgroundColor: colors.card,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  graphRetryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  requestUserTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 8,
+    minWidth: 0,
+  },
+  requestItemAvatar: {
+    marginRight: 10,
+    flexShrink: 0,
+  },
+  branchDetailTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 10,
+    minWidth: 0,
+  },
+  branchDetailPurpose: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  branchDetailMetric: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.primaryDark,
+    marginBottom: 12,
+  },
+  branchDetailSectionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 8,
+  },
+  branchDetailStopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  branchDetailStopBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  branchDetailStopBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.textLight,
+  },
+  branchDetailStopName: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  branchDetailEmptyText: {
+    fontSize: 12.5,
+    color: colors.textMuted,
+    paddingVertical: 6,
+  },
+  branchDetailMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  branchDetailMemberName: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.heading,
+  },
   safeArea: {
     flex: 1,
     backgroundColor: colors.background,
@@ -2890,10 +3558,6 @@ const styles = StyleSheet.create({
   heroImage: {
     ...StyleSheet.absoluteFill,
   },
-  heroOverlay: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.42)',
-  },
   heroBadgeRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2926,7 +3590,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.5)',
-    marginRight: 6,
   },
   durationBadgeText: {
     fontSize: 11,
@@ -3020,11 +3683,6 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     fontWeight: '600',
   },
-  heroMetaDot: {
-    color: '#FFF',
-    marginHorizontal: 8,
-    fontSize: 12,
-  },
 
   // Metric Strip
   metricCard: {
@@ -3094,13 +3752,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flex: 1,
     marginRight: 8,
-  },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: colors.heading,
-    marginLeft: 8,
-    letterSpacing: 0.5,
   },
   sectionTitleNoIcon: {
     fontSize: 13,
@@ -3599,7 +4250,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     textAlign: 'center',
-    lineHeight: 16,
+    lineHeight: 18,
   },
 
   // ── Đa Nhánh Hành Trình Styles ──
@@ -4031,11 +4682,99 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     overflow: 'hidden',
   },
-  joinIntroCounter: {
-    alignSelf: 'flex-end',
-    fontSize: 11,
-    color: colors.textMuted,
-    marginTop: 4,
+  branchOpenTailInfoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginBottom: 10,
+  },
+  branchOpenTailInfoText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  branchMetaSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+  },
+  branchMetaSecondaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  branchMetaDescInput: {
+    minHeight: 86,
+    textAlignVertical: 'top',
+  },
+  branchColorGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 8,
+  },
+  branchColorGridItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minWidth: '47%',
+    flexGrow: 1,
+  },
+  branchColorGridItemActive: {
+    backgroundColor: '#FFFFFF',
+    borderColor: colors.primary,
+    borderWidth: 1.5,
+  },
+  branchColorGridDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    marginRight: 8,
+  },
+  branchColorGridLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    flex: 1,
+  },
+  branchColorGridLabelActive: {
+    color: colors.heading,
+    fontWeight: '700',
+  },
+  lockedNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginTop: 12,
+  },
+  lockedNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+    fontWeight: '500',
   },
 });
 

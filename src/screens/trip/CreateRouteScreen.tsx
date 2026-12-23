@@ -25,9 +25,7 @@ import {
   Alert,
   BackHandler,
   KeyboardAvoidingView,
-  Animated,
   Dimensions,
-  Easing,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -52,12 +50,10 @@ import { colors } from '../../theme/colors';
 import { showToast } from '../../store/useToastStore';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
-// Chiều cao map khi bàn phím đóng: mở rộng bản đồ chiếm trọn không gian, ôm sát cụm ô nhập bên dưới
-const NORMAL_MAP_HEIGHT = Math.max(Math.round(SCREEN_HEIGHT * 0.62), SCREEN_HEIGHT - 280);
 // Chiều cao map khi bàn phím mở: co lại 120px để panel trồi lên trên bàn phím
 const KEYBOARD_MAP_HEIGHT = 120;
 
-const MAP_BG = '#241810';
+const MAP_BG = colors.surface;
 const MAP_DARK = '#1A110B';
 
 type Waypoint = PlaceDetail;
@@ -420,7 +416,6 @@ export const CreateRouteScreen: React.FC = () => {
     normalizeIncomingStops(route.params?.initialStops)
   );
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
-  const mapHeightAnim = useRef(new Animated.Value(NORMAL_MAP_HEIGHT)).current;
 
   // Lắng nghe dữ liệu ban đầu khi được điều hướng từ chuyến đi cũ hoặc combo
   useEffect(() => {
@@ -455,22 +450,10 @@ export const CreateRouteScreen: React.FC = () => {
 
     const showSub = Keyboard.addListener(showEvent, () => {
       setIsKeyboardVisible(true);
-      Animated.timing(mapHeightAnim, {
-        toValue: KEYBOARD_MAP_HEIGHT,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      }).start();
     });
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
       setIsKeyboardVisible(false);
-      Animated.timing(mapHeightAnim, {
-        toValue: NORMAL_MAP_HEIGHT,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      }).start();
     });
 
     return () => {
@@ -631,14 +614,6 @@ export const CreateRouteScreen: React.FC = () => {
     try {
       const place = await goongMapService.reverseGeocode(coord.lat, coord.lng);
       if (!place) return;
-
-      if (isSyntheticPlaceId(place.place_id)) {
-        Alert.alert(
-          'Chưa xác định được địa chỉ hợp lệ',
-          'Hệ thống chưa lấy được mã địa điểm tại vị trí này để lưu lên máy chủ. Vui lòng giữ gần đường lớn/địa danh hoặc tìm kiếm theo tên địa điểm.'
-        );
-        return;
-      }
 
       if (phase === 0) {
         if (!origin) {
@@ -822,7 +797,7 @@ export const CreateRouteScreen: React.FC = () => {
     if (allWaypoints.length < 10) {
       Alert.alert(
         'Cần tối thiểu 10 điểm để tối ưu',
-        `Thuật toán tối ưu thứ tự trạm dừng (GET /v1/goong/trips) yêu cầu tổng cộng ít nhất 10 điểm trên tuyến (hiện có ${allWaypoints.length}/10 điểm gồm điểm đầu, các trạm dừng và điểm cuối).`
+        `Tính năng tối ưu thứ tự trạm dừng cần ít nhất 10 điểm trên tuyến (hiện có ${allWaypoints.length} điểm).`
       );
       return;
     }
@@ -913,15 +888,6 @@ export const CreateRouteScreen: React.FC = () => {
       }
     }
 
-    const pinOnlyWp = pts.find((wp) => String(wp.place_id || '').startsWith('pin_'));
-    if (pinOnlyWp) {
-      Alert.alert(
-        'Địa điểm chưa có mã bản đồ',
-        `"${pinOnlyWp.name || 'Vị trí ghim tay'}" chưa có mã địa điểm hợp lệ để lưu lên máy chủ. Vui lòng chọn lại địa điểm này từ ô tìm kiếm.`
-      );
-      return;
-    }
-
     isFinishingRef.current = true;
     const attachToTripId = route.params?.attachToTripId;
 
@@ -932,6 +898,13 @@ export const CreateRouteScreen: React.FC = () => {
         for (let idx = 0; idx < allWaypoints.length; idx++) {
           const wp = allWaypoints[idx];
           const isEndpoint = idx === 0 || idx === allWaypoints.length - 1;
+          const fallbackName =
+            wp.name ||
+            (idx === 0
+              ? 'Điểm xuất phát'
+              : idx === allWaypoints.length - 1
+                ? 'Điểm đến'
+                : 'Điểm dừng');
           const resolved = await planningService.resolveWaypointLocationId({
             locationId: (wp as { locationId?: string }).locationId,
             place_id: wp.place_id,
@@ -939,14 +912,28 @@ export const CreateRouteScreen: React.FC = () => {
             lat: wp.lat,
             lng: wp.lng,
           });
-          if (!resolved?.locationId) {
-            throw new Error(`Không thể xác định địa điểm "${wp.name || 'Điểm dừng'}".`);
+          if (resolved?.locationId) {
+            const forked = await planningService.forkLocation(resolved.locationId, {
+              name: fallbackName,
+              stayOverTime: isEndpoint ? 0 : ((wp as { stayMinutes?: number }).stayMinutes ?? 15),
+            });
+            destIds.push(forked.destinationId);
+          } else if (
+            Number.isFinite(Number(wp.lat)) &&
+            Number.isFinite(Number(wp.lng)) &&
+            !(Number(wp.lat) === 0 && Number(wp.lng) === 0)
+          ) {
+            const created = await planningService.createCustomDestination({
+              tripId: attachToTripId,
+              name: fallbackName,
+              lat: Number(wp.lat),
+              lng: Number(wp.lng),
+              stayOverTime: isEndpoint ? 0 : ((wp as { stayMinutes?: number }).stayMinutes ?? 15),
+            });
+            destIds.push(created.destinationId);
+          } else {
+            throw new Error(`Không thể xác định địa điểm "${fallbackName}".`);
           }
-          const forked = await planningService.forkLocation(resolved.locationId, {
-            name: wp.name || (idx === 0 ? 'Điểm xuất phát' : idx === allWaypoints.length - 1 ? 'Điểm đến' : 'Điểm dừng'),
-            stayOverTime: isEndpoint ? 0 : ((wp as { stayMinutes?: number }).stayMinutes ?? 15),
-          });
-          destIds.push(forked.destinationId);
         }
         const savedGraph = await tripService.setTripGraph(attachToTripId, [destIds], [false]);
         await tripService.computeStoredTravels(attachToTripId);
@@ -1092,7 +1079,7 @@ export const CreateRouteScreen: React.FC = () => {
     if (hasError) {
       Alert.alert(
         'Lưu ý lộ trình',
-        'Có chặng đường chưa tải được điều hướng chi tiết. Hệ thống sẽ kết nối đường thẳng trên bản đồ.'
+        'Có chặng đường chưa tải được điều hướng chi tiết. Các điểm sẽ được nối bằng đường thẳng trên bản đồ.'
       );
     }
 
@@ -1103,7 +1090,7 @@ export const CreateRouteScreen: React.FC = () => {
 
     const customRoute = {
       id: 'route_' + Date.now(),
-      name: route.params?.initialTripName || `${origin?.name} → ${destination?.name}`,
+      name: route.params?.initialTripName || `${origin?.name} - ${destination?.name}`,
       distance: fmtDistance(totalDist),
       distanceM: totalDist,
       travelDurationS,
@@ -1214,7 +1201,7 @@ export const CreateRouteScreen: React.FC = () => {
         <View style={[styles.chip, { backgroundColor: '#FFEBEE' }]}>
           <View style={[styles.chipDot, { backgroundColor: colors.danger }]} />
           <Text
-            style={[styles.chipText, { color: '#C62828' }]}
+            style={[styles.chipText, { color: colors.danger }]}
             numberOfLines={1}
             ellipsizeMode="tail"
           >
@@ -1312,6 +1299,8 @@ export const CreateRouteScreen: React.FC = () => {
                 <TextInput
                   style={styles.stayInput}
                   value={String(s.stayMinutes ?? 15)}
+                  placeholder="0"
+                  placeholderTextColor={colors.textMuted}
                   onChangeText={(val) => {
                     const num = parseInt(val.replace(/[^0-9]/g, '')) || 0;
                     updateStopStay(i, num);
@@ -1399,12 +1388,12 @@ export const CreateRouteScreen: React.FC = () => {
   );
 
   const PHASE_TITLES: Record<Phase, string> = {
-    0: '1/2 - Chọn lộ trình',
-    1: '2/2 - Thêm điểm dừng',
+    0: 'Chọn lộ trình',
+    1: 'Thêm điểm dừng',
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <StatusBar barStyle="dark-content" />
 
       {/* Header */}
@@ -1437,7 +1426,7 @@ export const CreateRouteScreen: React.FC = () => {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         {/* Bản đồ: Ở Phase 0 & Phase 1 khi mở bàn phím đều co lại để chừa chỗ cho ô nhập và gợi ý */}
-        <Animated.View
+        <View
           style={[
             styles.mapWrap,
             phase === 0
@@ -1475,7 +1464,7 @@ export const CreateRouteScreen: React.FC = () => {
                       {previewSummary?.distanceFormatted ||
                         (legs.length > 0
                           ? fmtDistance(legs.reduce((sum, l) => sum + (l.distanceM || 0), 0))
-                          : '--')}
+                          : 'Đang tính')}
                     </Text>
                   </View>
                   <View style={styles.floatingMetricDivider} />
@@ -1485,7 +1474,7 @@ export const CreateRouteScreen: React.FC = () => {
                       {previewSummary?.durationFormatted ||
                         (legs.length > 0
                           ? fmtDuration(legs.reduce((sum, l) => sum + (l.durationS || 0), 0))
-                          : '--')}
+                          : 'Đang tính')}
                     </Text>
                   </View>
                 </View>
@@ -1493,7 +1482,7 @@ export const CreateRouteScreen: React.FC = () => {
             </View>
           ) : !isKeyboardVisible ? (
             <View style={styles.mapBadge} pointerEvents="none">
-              <Text style={styles.mapBadgeText}>
+              <Text style={styles.mapBadgeText} numberOfLines={2}>
                 {phase === 0
                   ? 'Tìm kiếm hoặc giữ khoảng 2 giây trên bản đồ để chọn điểm'
                   : routeLoading
@@ -1508,7 +1497,7 @@ export const CreateRouteScreen: React.FC = () => {
               <Text style={styles.routeLoaderText}>Đang tính toán lộ trình...</Text>
             </View>
           )}
-        </Animated.View>
+        </View>
 
         {/* Bottom panel: Luôn hiển thị đầy đủ, mượt mà bám sát dưới bản đồ, không có khoảng trống thừa */}
         {phase === 0 ? (
@@ -1643,6 +1632,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 10,
     alignSelf: 'center',
+    marginHorizontal: 56,
+    maxWidth: '72%',
     backgroundColor: 'rgba(36,24,16,0.85)',
     borderRadius: 16,
     paddingHorizontal: 12,
@@ -1654,6 +1645,7 @@ const styles = StyleSheet.create({
     color: '#FDFBF7',
     fontSize: 11,
     fontWeight: '600',
+    textAlign: 'center',
   },
   floatingMetricCard: {
     position: 'absolute',
@@ -1740,7 +1732,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     marginBottom: 8,
-    lineHeight: 16,
+    lineHeight: 18,
   },
   swapDividerRow: {
     flexDirection: 'row',
@@ -1919,17 +1911,10 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
     flexShrink: 0,
   },
-  optimizeStopsBtnMuted: {
-    backgroundColor: '#F5EFE9',
-    borderColor: colors.border,
-  },
   optimizeStopsBtnText: {
     fontSize: 11.5,
     fontWeight: '700',
     color: colors.primary,
-  },
-  optimizeStopsBtnTextMuted: {
-    color: colors.textSecondary,
   },
   stopBadgeText: {
     color: '#FFF',

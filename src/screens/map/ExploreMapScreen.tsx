@@ -30,6 +30,7 @@ import { CardScrimGradient, TerracottaCoverGradient } from '../../components/com
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { EmptyState } from '../../components/common/EmptyState';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { goongMapService } from '../../services/api/goongMapService';
 import exploreService, {
   ExploreComboSource,
@@ -39,10 +40,6 @@ import exploreService, {
 import { getTripErrorMessage } from '../../utils/tripError';
 
 type SheetLevel = 'hidden' | 'peek' | 'expanded';
-type SourceFilter = 'all' | 'community' | 'system';
-type DurationFilter = 'all' | '1day' | '2to3days' | '4plus';
-type DistanceSortFilter = 'top_rated' | 'dist_asc' | 'dist_desc' | 'under_200' | 'over_200';
-type DropdownKey = 'source' | 'duration' | 'sort' | null;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const { height: INITIAL_SCREEN_HEIGHT } = Dimensions.get('window');
@@ -51,42 +48,6 @@ const SHEET_HIDDEN_HEIGHT = 66;
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
-
-const SOURCE_OPTIONS: Array<{
-  value: SourceFilter;
-  label: string;
-  shortLabel: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}> = [
-    { value: 'all', label: 'Tất cả nguồn', shortLabel: 'Tất cả nguồn', icon: 'apps-outline' },
-    { value: 'community', label: 'Cộng đồng', shortLabel: 'Cộng đồng', icon: 'people-outline' },
-    { value: 'system', label: 'Đề xuất', shortLabel: 'Đề xuất', icon: 'ribbon-outline' },
-  ];
-
-const DURATION_OPTIONS: Array<{
-  value: DurationFilter;
-  label: string;
-  shortLabel: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}> = [
-    { value: 'all', label: 'Tất cả thời gian', shortLabel: 'Thời gian', icon: 'calendar-outline' },
-    { value: '1day', label: 'Trong ngày (1 ngày)', shortLabel: 'Trong ngày', icon: 'sunny-outline' },
-    { value: '2to3days', label: '2 - 3 ngày', shortLabel: '2 - 3 ngày', icon: 'time-outline' },
-    { value: '4plus', label: 'Từ 4 ngày trở lên', shortLabel: 'Từ 4 ngày', icon: 'trail-sign-outline' },
-  ];
-
-const SORT_DISTANCE_OPTIONS: Array<{
-  value: DistanceSortFilter;
-  label: string;
-  shortLabel: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}> = [
-    { value: 'top_rated', label: 'Đánh giá cao nhất', shortLabel: 'Đánh giá cao', icon: 'star-outline' },
-    { value: 'dist_asc', label: 'Quãng đường tăng dần', shortLabel: 'Km tăng dần', icon: 'arrow-up-outline' },
-    { value: 'dist_desc', label: 'Quãng đường giảm dần', shortLabel: 'Km giảm dần', icon: 'arrow-down-outline' },
-    { value: 'under_200', label: 'Dưới 200 km', shortLabel: 'Dưới 200 km', icon: 'navigate-outline' },
-    { value: 'over_200', label: 'Từ 200 km trở lên', shortLabel: 'Từ 200 km', icon: 'compass-outline' },
-  ];
 
 function getSourceBadgeMeta(source: ExploreComboSource): {
   label: string;
@@ -104,30 +65,6 @@ function formatDurationBadge(days: number, nights: number): string {
   return `${days}N${nights}Đ`;
 }
 
-function normalizeSearchText(input: string): string {
-  return input
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .trim();
-}
-
-function getComboSearchHaystack(combo: ExploreComboTrip): string {
-  return normalizeSearchText(
-    [
-      combo.title,
-      combo.origin?.name,
-      combo.destination?.name,
-      ...combo.stops.map((s) => s.name),
-      combo.authorName,
-      combo.note,
-    ]
-      .filter(Boolean)
-      .join(' ')
-  );
-}
-
 interface ComboCardProps {
   item: ExploreComboTrip;
   isSelected: boolean;
@@ -140,7 +77,7 @@ interface ComboCardProps {
 const ComboCard = React.memo(
   ({ item, isSelected, isSpotlight, isPreviewLoading, onPressDetail, onPressPreviewMap }: ComboCardProps) => {
     const durationLabel = formatDurationBadge(item.days, item.nights);
-    const distanceLabel = item.distanceKm > 0 ? `${item.distanceKm} km` : 'Chưa tính km';
+    const distanceLabel = item.distanceKm > 0 ? `${item.distanceKm} km` : 'Chưa có';
     const hasEndpoints = Boolean(item.origin && item.destination);
     const sourceMeta = getSourceBadgeMeta(item.source);
 
@@ -381,6 +318,13 @@ const ExploreMapScreen = () => {
   const isMountedRef = useRef(true);
   const previewRequestSeqRef = useRef(0);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const [containerHeight, setContainerHeight] = useState(
     Math.max(520, INITIAL_SCREEN_HEIGHT - 85)
   );
@@ -454,12 +398,6 @@ const ExploreMapScreen = () => {
     }
   }, []);
 
-  const toggleDropdownSmooth = useCallback((key: Exclude<DropdownKey, null>) => {
-    Keyboard.dismiss();
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setOpenDropdown((prev) => (prev === key ? null : key));
-  }, []);
-
   const snapSheetTo = useCallback(
     (level: SheetLevel) => {
       currentSheetLevelRef.current = level;
@@ -530,29 +468,52 @@ const ExploreMapScreen = () => {
     })
   ).current;
 
-  // Data state
+  // Data state (100% server-driven from GET /v1/feed?mode=explore&type=trip)
   const [combos, setCombos] = useState<ExploreComboTrip[]>([]);
   const [loadingCombos, setLoadingCombos] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadErrorMsg, setLoadErrorMsg] = useState('');
+  const [hasMoreCombos, setHasMoreCombos] = useState(false);
+  const [nextCombosCursor, setNextCombosCursor] = useState<string | undefined>(undefined);
+  const [loadingMoreCombos, setLoadingMoreCombos] = useState(false);
 
-  // Filters & Dropdowns
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
-  const [durationFilter, setDurationFilter] = useState<DurationFilter>('all');
-  const [distanceSortFilter, setDistanceSortFilter] = useState<DistanceSortFilter>('top_rated');
-  const [openDropdown, setOpenDropdown] = useState<DropdownKey>(null);
-
-  // Search routes
+  // Search routes (server-side phrase search via GET /v1/feed?mode=explore&type=trip&q=...)
   const [searchQuery, setSearchQuery] = useState('');
+  const searchQueryRef = useRef('');
+  searchQueryRef.current = searchQuery;
+  const [serverSearchQuery, setServerSearchQuery] = useState('');
+  const [isSearchingServer, setIsSearchingServer] = useState(false);
+  const searchReqSeqRef = useRef(0);
+  const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const didInitSearchRef = useRef(false);
 
   // Selected Combo, Route Preview & Detail Modal
   const [selectedCombo, setSelectedCombo] = useState<ExploreComboTrip | null>(null);
   const [spotlightComboId, setSpotlightComboId] = useState<string | null>(null);
   const [previewRouteCoords, setPreviewRouteCoords] = useState<[number, number][]>([]);
   const [previewRouteComboId, setPreviewRouteComboId] = useState<string | null>(null);
+  const previewRouteComboIdRef = useRef<string | null>(null);
+  previewRouteComboIdRef.current = previewRouteComboId;
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Author Profile Modal (iOS-safe close/reopen around Detail Modal)
+  const [authorModalState, setAuthorModalState] = useState<{
+    visible: boolean;
+    userId: string | null;
+    username?: string;
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
+  const reopenDetailAfterAuthorRef = useRef(false);
+  const authorModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceTimerRef.current) clearTimeout(searchDebounceTimerRef.current);
+      if (authorModalTimerRef.current) clearTimeout(authorModalTimerRef.current);
+    };
+  }, []);
 
   const didAutoSpotlightThisFocusRef = useRef(false);
   const userDismissedSpotlightRef = useRef(false);
@@ -600,52 +561,107 @@ const ExploreMapScreen = () => {
     };
   }, []);
 
-  const loadExploreData = useCallback(async (isRefresh = false) => {
+  const loadExploreData = useCallback(async (isRefresh = false, queryOverride?: string) => {
+    const effectiveQuery =
+      typeof queryOverride === 'string' ? queryOverride.trim() : searchQueryRef.current.trim();
+    const reqSeq = ++searchReqSeqRef.current;
+
     if (isRefresh) setRefreshing(true);
+    else if (effectiveQuery) setIsSearchingServer(true);
     else if (combosCountRef.current === 0) setLoadingCombos(true);
     setLoadErrorMsg('');
 
     try {
-      const result = await exploreService.fetchExploreCombos();
-      if (!isMountedRef.current) return;
-      const pinned = pinnedIncomingComboRef.current;
-      setCombos(mergePinnedIncomingCombo(result.items, pinned));
+      const result = await exploreService.fetchExploreCombos(effectiveQuery || undefined);
+      if (!isMountedRef.current || reqSeq !== searchReqSeqRef.current) return;
+      const pinned = effectiveQuery ? null : pinnedIncomingComboRef.current;
+      const merged = mergePinnedIncomingCombo(result.items, pinned);
+      setServerSearchQuery(effectiveQuery);
+      setCombos(merged);
+      setHasMoreCombos(result.hasMore);
+      setNextCombosCursor(result.nextCursor);
+
+      // Khi kết quả search mới không còn chứa cung đường đang chọn cũ thì xoá highlight/polyline cũ
+      if (effectiveQuery) {
+        setSelectedCombo((prev) => {
+          if (prev && merged.some((m) => m.id === prev.id)) return prev;
+          setPreviewRouteCoords([]);
+          setPreviewRouteComboId(null);
+          setSpotlightComboId(null);
+          return null;
+        });
+      }
+
       setLoadingCombos(false);
       setRefreshing(false);
-
-      // Tải bổ sung điểm đầu/cuối & trạm dừng cho TOÀN BỘ lộ trình còn thiếu theo từng batch 6 item
-      if (result.items.length > 0) {
-        void exploreService
-          .enrichAllMissingCombos(result.items, (batchMap) => {
-            if (!isMountedRef.current) return;
-            const currentPinnedId = pinnedIncomingComboRef.current?.id;
-            setCombos((prev) =>
-              prev.map((item) => {
-                if (currentPinnedId && item.id === currentPinnedId) return item;
-                return batchMap.get(item.id) ?? item;
-              })
-            );
-          })
-          .catch(() => {
-            // Giữ nguyên danh sách đã hiển thị
-          });
-      }
+      setIsSearchingServer(false);
     } catch (err: unknown) {
-      if (!isMountedRef.current) return;
-      if (combosCountRef.current === 0) {
-        setCombos(pinnedIncomingComboRef.current ? [pinnedIncomingComboRef.current] : []);
+      if (!isMountedRef.current || reqSeq !== searchReqSeqRef.current) return;
+      if (combosCountRef.current === 0 || effectiveQuery) {
+        setCombos(
+          !effectiveQuery && pinnedIncomingComboRef.current
+            ? [pinnedIncomingComboRef.current]
+            : []
+        );
+        setHasMoreCombos(false);
+        setNextCombosCursor(undefined);
         setLoadErrorMsg(
           getTripErrorMessage(err, 'Không thể tải danh sách lộ trình lúc này.')
         );
       }
       setLoadingCombos(false);
       setRefreshing(false);
+      setIsSearchingServer(false);
     }
   }, [mergePinnedIncomingCombo]);
 
+  const handleLoadMoreCombos = useCallback(async () => {
+    if (!hasMoreCombos || !nextCombosCursor || loadingMoreCombos) return;
+    const reqSeq = searchReqSeqRef.current;
+    setLoadingMoreCombos(true);
+    try {
+      const result = await exploreService.fetchExploreCombos(
+        serverSearchQuery || undefined,
+        nextCombosCursor
+      );
+      if (!isMountedRef.current || reqSeq !== searchReqSeqRef.current) return;
+      setCombos((prev) => {
+        const seen = new Set(prev.map((i) => i.id));
+        return [...prev, ...result.items.filter((i) => !seen.has(i.id))];
+      });
+      setHasMoreCombos(result.hasMore);
+      setNextCombosCursor(result.nextCursor);
+    } catch {
+      // Giữ nguyên danh sách hiện có nếu tải thêm thất bại
+    } finally {
+      if (isMountedRef.current) setLoadingMoreCombos(false);
+    }
+  }, [hasMoreCombos, nextCombosCursor, loadingMoreCombos, serverSearchQuery]);
+
+  // Tìm kiếm cụm từ trực tiếp trên Backend (debounce 350ms, bỏ qua lần mount đầu)
+  useEffect(() => {
+    if (!didInitSearchRef.current) {
+      didInitSearchRef.current = true;
+      return;
+    }
+    const trimmed = searchQuery.trim();
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+    }
+    searchDebounceTimerRef.current = setTimeout(() => {
+      if (!isMountedRef.current) return;
+      void loadExploreData(false, trimmed);
+    }, 350);
+    return () => {
+      if (searchDebounceTimerRef.current) {
+        clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [searchQuery, loadExploreData]);
+
   useFocusEffect(
     useCallback(() => {
-      isMountedRef.current = true;
       const incoming = route.params?.previewCombo;
       const incomingNonce = route.params?.previewNonce ?? null;
       const hasUnhandledIncoming =
@@ -656,15 +672,11 @@ const ExploreMapScreen = () => {
         userDismissedSpotlightRef.current = false;
       }
       loadExploreData(false);
-      return () => {
-        isMountedRef.current = false;
-      };
     }, [loadExploreData, route.params?.previewCombo, route.params?.previewNonce])
   );
 
   const handleSearchChange = (text: string) => {
     setSearchQuery(text);
-    setOpenDropdown(null);
     if (text.trim().length > 0) {
       if (currentSheetLevelRef.current === 'hidden') {
         snapSheetTo('peek');
@@ -674,7 +686,12 @@ const ExploreMapScreen = () => {
   };
 
   const handleClearSearch = () => {
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
     setSearchQuery('');
+    void loadExploreData(false, '');
   };
 
   const handlePreviewOnMap = useCallback(
@@ -686,120 +703,177 @@ const ExploreMapScreen = () => {
     ) => {
       const reqSeq = ++previewRequestSeqRef.current;
       Keyboard.dismiss();
-      setOpenDropdown(null);
-      if (previewRouteComboId && previewRouteComboId !== combo.id) {
+      if (previewRouteComboIdRef.current && previewRouteComboIdRef.current !== combo.id) {
         setPreviewRouteCoords([]);
         setPreviewRouteComboId(null);
       }
       setPreviewLoadingId(combo.id);
 
-      let workingCombo = combo;
-      if (!skipPrivateEnrich && combo.tripId && UUID_REGEX.test(combo.tripId)) {
-        try {
-          const detailed = await exploreService.enrichComboDetail(combo);
-          if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
-          workingCombo = detailed;
-          setCombos((prev) => prev.map((item) => (item.id === detailed.id ? detailed : item)));
-        } catch {
-          // Giữ nguyên dữ liệu hiện có
-        }
-      }
-
-      if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
-      setSelectedCombo(workingCombo);
-
-      const orderedPts: Array<{ lat: number; lng: number }> = [];
-      if (
-        workingCombo.origin &&
-        isValidExploreCoord(workingCombo.origin.lat, workingCombo.origin.lng)
-      ) {
-        orderedPts.push({ lat: workingCombo.origin.lat, lng: workingCombo.origin.lng });
-      }
-      workingCombo.stops.forEach((s) => {
-        if (
-          typeof s.lat === 'number' &&
-          typeof s.lng === 'number' &&
-          isValidExploreCoord(s.lat, s.lng)
-        ) {
-          orderedPts.push({ lat: s.lat, lng: s.lng });
-        }
-      });
-      if (
-        workingCombo.destination &&
-        isValidExploreCoord(workingCombo.destination.lat, workingCombo.destination.lng)
-      ) {
-        orderedPts.push({
-          lat: workingCombo.destination.lat,
-          lng: workingCombo.destination.lng,
-        });
-      }
-
-      if (orderedPts.length < 2) {
-        setPreviewRouteCoords([]);
-        setPreviewRouteComboId(null);
-        setPreviewLoadingId(null);
-        if (!silentIfNoCoords) {
-          Alert.alert(
-            'Chưa có toạ độ lộ trình',
-            'Lộ trình này chưa có đủ điểm xuất phát và điểm đến để hiển thị trên bản đồ.'
-          );
-        }
-        return;
-      }
-
-      let coords: [number, number][] = [];
-      if (Array.isArray(workingCombo.routeCoords) && workingCombo.routeCoords.length >= 2) {
-        coords = workingCombo.routeCoords;
-      } else {
-        for (let i = 0; i < orderedPts.length - 1; i++) {
-          const leg = await goongMapService.getDirections(
-            orderedPts[i],
-            orderedPts[i + 1],
-            'bike'
-          );
-          if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
-          if (leg?.coords && leg.coords.length >= 2) {
-            if (coords.length > 0) coords.push(...leg.coords.slice(1));
-            else coords.push(...leg.coords);
-          } else {
-            if (coords.length === 0) coords.push([orderedPts[i].lng, orderedPts[i].lat]);
-            coords.push([orderedPts[i + 1].lng, orderedPts[i + 1].lat]);
+      try {
+        let workingCombo = combo;
+        if (!skipPrivateEnrich && combo.tripId && UUID_REGEX.test(combo.tripId)) {
+          try {
+            const detailed = await exploreService.enrichComboDetail(combo);
+            if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+            workingCombo = detailed;
+            setCombos((prev) => prev.map((item) => (item.id === detailed.id ? detailed : item)));
+          } catch {
+            // Giữ nguyên dữ liệu hiện có
           }
         }
-      }
 
-      if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
-      setPreviewRouteCoords(coords);
-      setPreviewRouteComboId(combo.id);
-      setPreviewLoadingId(null);
+        if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+        setSelectedCombo(workingCombo);
 
-      if (
-        collapseToMiddle &&
-        (currentSheetLevelRef.current === 'expanded' ||
-          currentSheetLevelRef.current === 'hidden')
-      ) {
-        snapSheetTo('peek');
-      }
+        const orderedPts: Array<{ lat: number; lng: number }> = [];
+        if (
+          workingCombo.origin &&
+          isValidExploreCoord(workingCombo.origin.lat, workingCombo.origin.lng)
+        ) {
+          orderedPts.push({ lat: workingCombo.origin.lat, lng: workingCombo.origin.lng });
+        }
+        workingCombo.stops.forEach((s) => {
+          if (
+            typeof s.lat === 'number' &&
+            typeof s.lng === 'number' &&
+            isValidExploreCoord(s.lat, s.lng)
+          ) {
+            orderedPts.push({ lat: s.lat, lng: s.lng });
+          }
+        });
+        if (
+          workingCombo.destination &&
+          isValidExploreCoord(workingCombo.destination.lat, workingCombo.destination.lng)
+        ) {
+          orderedPts.push({
+            lat: workingCombo.destination.lat,
+            lng: workingCombo.destination.lng,
+          });
+        }
 
-      const routeFitPadding = {
-        top: 164,
-        bottom: Math.round(sheetPeekHeight + 28),
-        left: 48,
-        right: 48,
-      };
+        if (orderedPts.length === 0) {
+          setPreviewRouteCoords([]);
+          setPreviewRouteComboId(null);
+          if (!silentIfNoCoords) {
+            Alert.alert(
+              'Chưa có thông tin lộ trình',
+              'Lộ trình này chưa có đủ điểm xuất phát và điểm đến để hiển thị trên bản đồ.'
+            );
+          }
+          return;
+        }
 
-      if (coords.length >= 2) {
-        setTimeout(() => {
-          if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
-          mapRef.current?.postMessage(
-            JSON.stringify({
-              type: 'FOCUS_BRANCH',
-              coords,
-              padding: routeFitPadding,
-              maxZoom: 11.5,
-            })
-          );
-        }, 250);
+        const fitWaypoints: MapWaypoint[] = [];
+        if (
+          workingCombo.origin &&
+          isValidExploreCoord(workingCombo.origin.lat, workingCombo.origin.lng)
+        ) {
+          fitWaypoints.push({
+            id: `${workingCombo.id}_origin`,
+            name: workingCombo.origin.name,
+            label: `Xuất phát: ${workingCombo.origin.name}`,
+            lat: workingCombo.origin.lat,
+            lng: workingCombo.origin.lng,
+            type: 'start',
+          });
+        }
+        workingCombo.stops.forEach((s, idx) => {
+          if (
+            typeof s.lat === 'number' &&
+            typeof s.lng === 'number' &&
+            isValidExploreCoord(s.lat, s.lng)
+          ) {
+            fitWaypoints.push({
+              id: `${workingCombo.id}_stop_${idx}`,
+              name: s.name,
+              label: `${s.name} (${s.stayMinutes}p)`,
+              lat: s.lat,
+              lng: s.lng,
+              type: 'stop',
+            });
+          }
+        });
+        if (
+          workingCombo.destination &&
+          isValidExploreCoord(workingCombo.destination.lat, workingCombo.destination.lng)
+        ) {
+          fitWaypoints.push({
+            id: `${workingCombo.id}_dest`,
+            name: workingCombo.destination.name,
+            label: `Đích: ${workingCombo.destination.name}`,
+            lat: workingCombo.destination.lat,
+            lng: workingCombo.destination.lng,
+            type: 'end',
+          });
+        }
+
+        let coords: [number, number][] = [];
+        if (Array.isArray(workingCombo.routeCoords) && workingCombo.routeCoords.length >= 2) {
+          coords = workingCombo.routeCoords;
+        } else if (orderedPts.length >= 2) {
+          for (let i = 0; i < orderedPts.length - 1; i++) {
+            const p1 = orderedPts[i];
+            const p2 = orderedPts[i + 1];
+            const isSameCoord =
+              Math.abs(p1.lat - p2.lat) < 1e-6 && Math.abs(p1.lng - p2.lng) < 1e-6;
+            if (isSameCoord) {
+              continue;
+            }
+            try {
+              const leg = await goongMapService.getDirections(p1, p2, 'bike');
+              if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+              if (leg?.coords && leg.coords.length >= 2) {
+                if (coords.length > 0) coords.push(...leg.coords.slice(1));
+                else coords.push(...leg.coords);
+              } else {
+                if (coords.length === 0) coords.push([p1.lng, p1.lat]);
+                coords.push([p2.lng, p2.lat]);
+              }
+            } catch {
+              if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+              if (coords.length === 0) coords.push([p1.lng, p1.lat]);
+              coords.push([p2.lng, p2.lat]);
+            }
+          }
+        }
+
+        if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+        setPreviewRouteCoords(coords);
+        setPreviewRouteComboId(coords.length >= 2 ? combo.id : null);
+
+        if (
+          collapseToMiddle &&
+          (currentSheetLevelRef.current === 'expanded' ||
+            currentSheetLevelRef.current === 'hidden')
+        ) {
+          snapSheetTo('peek');
+        }
+
+        const routeFitPadding = {
+          top: 164,
+          bottom: Math.round(sheetPeekHeight + 28),
+          left: 48,
+          right: 48,
+        };
+
+        if (coords.length >= 2 || fitWaypoints.length >= 1) {
+          setTimeout(() => {
+            if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
+            mapRef.current?.postMessage(
+              JSON.stringify({
+                type: 'FIT_ALL_ROUTES',
+                routeCoords: coords,
+                waypoints: fitWaypoints,
+                padding: routeFitPadding,
+                maxZoom: 11.5,
+              })
+            );
+          }, 250);
+        }
+      } finally {
+        if (isMountedRef.current && reqSeq === previewRequestSeqRef.current) {
+          setPreviewLoadingId(null);
+        }
       }
     },
     [snapSheetTo, sheetPeekHeight]
@@ -808,7 +882,6 @@ const ExploreMapScreen = () => {
   const handleSelectCombo = useCallback(
     async (combo: ExploreComboTrip) => {
       Keyboard.dismiss();
-      setOpenDropdown(null);
       if (selectedCombo?.id !== combo.id) {
         setPreviewRouteCoords([]);
         setPreviewRouteComboId(null);
@@ -840,12 +913,12 @@ const ExploreMapScreen = () => {
 
       if (!hasValidOrigin || !hasValidDest || !combo.origin || !combo.destination) {
         Alert.alert(
-          'Chưa có đủ toạ độ tuyến đường',
-          'Chuyến đi này chưa có đủ toạ độ điểm đầu và điểm cuối, bạn hãy chọn điểm trên bản đồ.',
+          'Chưa có thông tin tuyến đường',
+          'Chuyến đi này chưa có đủ thông tin điểm đầu và điểm cuối, bạn hãy chọn điểm trên bản đồ.',
           [
             { text: 'Đóng', style: 'cancel' },
             {
-              text: 'Mở tạo chuyến trống',
+              text: 'Tạo chuyến mới',
               onPress: () => {
                 setDetailModalVisible(false);
                 navigation.navigate('CreateTrip', { initialTripName: combo.title });
@@ -949,10 +1022,6 @@ const ExploreMapScreen = () => {
     userDismissedSpotlightRef.current = false;
     setSpotlightComboId(null);
     setSearchQuery('');
-    setSourceFilter('all');
-    setDurationFilter('all');
-    setDistanceSortFilter('top_rated');
-    setOpenDropdown(null);
     setSelectedCombo(incoming);
     setCombos((prev) => mergePinnedIncomingCombo(prev, incoming));
     snapSheetTo('peek');
@@ -1026,65 +1095,23 @@ const ExploreMapScreen = () => {
     [combos, handlePreviewOnMap]
   );
 
-  const filteredCombos = useMemo(() => {
-    if (sourceFilter === 'system') {
-      return exploreService.getSystemCombos();
-    }
-
-    const searchTokens = normalizeSearchText(searchQuery).split(/\s+/).filter(Boolean);
-    const list = combos.filter((item) => {
-      if (sourceFilter === 'community' && item.source === 'system') return false;
-
-      if (durationFilter === '1day' && item.days !== 1) return false;
-      if (durationFilter === '2to3days' && (item.days < 2 || item.days > 3)) return false;
-      if (durationFilter === '4plus' && item.days < 4) return false;
-
-      if (distanceSortFilter === 'under_200' && !(item.distanceKm > 0 && item.distanceKm < 200)) {
-        return false;
-      }
-      if (distanceSortFilter === 'over_200' && item.distanceKm < 200) {
-        return false;
-      }
-
-      if (searchTokens.length > 0) {
-        const haystack = getComboSearchHaystack(item);
-        if (!searchTokens.every((token) => haystack.includes(token))) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    const sorted = [...list];
-    if (distanceSortFilter === 'dist_asc') {
-      sorted.sort((a, b) => a.distanceKm - b.distanceKm);
-    } else if (distanceSortFilter === 'dist_desc') {
-      sorted.sort((a, b) => b.distanceKm - a.distanceKm);
-    } else {
-      sorted.sort((a, b) => {
-        const rA = a.ratingAverage ?? -1;
-        const rB = b.ratingAverage ?? -1;
-        if (rB !== rA) return rB - rA;
-        if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
-        return b.distanceKm - a.distanceKm;
-      });
-    }
-
-    // Đưa cung đường đang hiển thị trên bản đồ lên đầu danh sách khi không tìm kiếm
-    if (searchTokens.length === 0 && selectedCombo) {
-      const idx = sorted.findIndex((c) => c.id === selectedCombo.id);
+  // Danh sách hiển thị giữ đúng thứ tự trả về từ Backend (chỉ ghim cung đường đang xem lên đầu khi không tìm kiếm)
+  const displayedCombos = useMemo(() => {
+    const list = [...combos];
+    if (searchQuery.trim().length === 0 && selectedCombo) {
+      const idx = list.findIndex((c) => c.id === selectedCombo.id);
       if (idx > 0) {
-        const [picked] = sorted.splice(idx, 1);
-        sorted.unshift(picked);
+        const [picked] = list.splice(idx, 1);
+        list.unshift(picked);
       } else if (
         idx === -1 &&
         pinnedIncomingComboRef.current?.id === selectedCombo.id
       ) {
-        sorted.unshift(selectedCombo);
+        list.unshift(selectedCombo);
       }
     }
-    return sorted;
-  }, [combos, sourceFilter, durationFilter, distanceSortFilter, searchQuery, selectedCombo]);
+    return list;
+  }, [combos, searchQuery, selectedCombo]);
 
   // Markers hiển thị trên bản đồ phía sau
   const mapWaypoints: MapWaypoint[] = useMemo(() => {
@@ -1142,13 +1169,6 @@ const ExploreMapScreen = () => {
       }));
   }, [selectedCombo, eligibleCombosForMap]);
 
-  const activeSourceLabel =
-    SOURCE_OPTIONS.find((o) => o.value === sourceFilter)?.shortLabel || 'Nguồn';
-  const activeDurationLabel =
-    DURATION_OPTIONS.find((o) => o.value === durationFilter)?.shortLabel || 'Thời gian';
-  const activeSortLabel =
-    SORT_DISTANCE_OPTIONS.find((o) => o.value === distanceSortFilter)?.shortLabel || 'Sắp xếp';
-
   const handleContainerLayout = (e: LayoutChangeEvent) => {
     const h = Math.round(e.nativeEvent.layout.height);
     if (h > 300 && Math.abs(h - containerHeight) > 8) {
@@ -1189,19 +1209,27 @@ const ExploreMapScreen = () => {
           <Ionicons name="search-outline" size={18} color={colors.primary} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Tìm cung đường, điểm đi, điểm đến, trạm dừng..."
+            placeholder="Tìm tên cung đường, điểm đi, điểm đến..."
             placeholderTextColor={colors.textMuted}
             value={searchQuery}
             onChangeText={handleSearchChange}
             onSubmitEditing={() => {
               Keyboard.dismiss();
-              if (searchQuery.trim().length > 0 && currentSheetLevelRef.current === 'hidden') {
+              if (searchDebounceTimerRef.current) {
+                clearTimeout(searchDebounceTimerRef.current);
+                searchDebounceTimerRef.current = null;
+              }
+              const trimmed = searchQuery.trim();
+              if (trimmed.length > 0 && currentSheetLevelRef.current === 'hidden') {
                 snapSheetTo('peek');
               }
+              void loadExploreData(false, trimmed);
             }}
-            onFocus={() => setOpenDropdown(null)}
             returnKeyType="search"
           />
+          {isSearchingServer ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : null}
           {searchQuery.length > 0 ? (
             <TouchableOpacity
               onPress={handleClearSearch}
@@ -1225,7 +1253,7 @@ const ExploreMapScreen = () => {
                   color={colors.primaryDark}
                 />
                 <Text style={styles.spotlightBadgeText} numberOfLines={1} allowFontScaling={false}>
-                  {spotlightComboId === selectedCombo.id ? 'Gợi ý nổi bật' : 'Đang xem trên bản đồ'}
+                  {spotlightComboId === selectedCombo.id ? 'Nổi bật' : 'Đang xem'}
                 </Text>
               </View>
 
@@ -1345,7 +1373,7 @@ const ExploreMapScreen = () => {
         style={[
           styles.floatingGpsWrap,
           {
-            bottom: sheetPeekHeight + 14,
+            bottom: sheetLevel === 'hidden' ? SHEET_HIDDEN_HEIGHT + 16 : sheetPeekHeight + 14,
             opacity: gpsBtnOpacity,
           },
         ]}
@@ -1400,13 +1428,13 @@ const ExploreMapScreen = () => {
             {sheetLevel !== 'hidden' ? (
               searchQuery.trim().length > 0 ? (
                 <Text style={styles.sheetSubtitle} numberOfLines={1}>
-                  {filteredCombos.length > 0
-                    ? `Tìm thấy ${filteredCombos.length} cung đường`
+                  {displayedCombos.length > 0
+                    ? `Tìm thấy ${displayedCombos.length} cung đường`
                     : 'Không có cung đường khớp từ khoá'}
                 </Text>
-              ) : filteredCombos.length > 0 ? (
+              ) : displayedCombos.length > 0 ? (
                 <Text style={styles.sheetSubtitle} numberOfLines={1}>
-                  {filteredCombos.length} cung đường đang mở
+                  {displayedCombos.length} cung đường chia sẻ công khai
                 </Text>
               ) : null
             ) : null}
@@ -1415,217 +1443,7 @@ const ExploreMapScreen = () => {
 
         {/* Nội dung chính khi sheet ở mức PEEK hoặc EXPANDED */}
         <View style={styles.sheetBody}>
-
-          {/* Hàng 3 Dropdown lọc gọn gàng */}
-          <View style={styles.dropdownTriggerRow}>
-            <TouchableOpacity
-              style={[
-                styles.dropdownTrigger,
-                (sourceFilter !== 'all' || openDropdown === 'source') &&
-                styles.dropdownTriggerActive,
-              ]}
-              activeOpacity={0.8}
-              onPress={() => toggleDropdownSmooth('source')}
-            >
-              <Text
-                style={[
-                  styles.dropdownTriggerText,
-                  (sourceFilter !== 'all' || openDropdown === 'source') &&
-                  styles.dropdownTriggerTextActive,
-                ]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                allowFontScaling={false}
-              >
-                {activeSourceLabel}
-              </Text>
-              <Ionicons
-                name={openDropdown === 'source' ? 'chevron-up' : 'chevron-down'}
-                size={13}
-                color={
-                  sourceFilter !== 'all' || openDropdown === 'source'
-                    ? colors.primaryDark
-                    : colors.textSecondary
-                }
-              />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.dropdownTrigger,
-                (durationFilter !== 'all' || openDropdown === 'duration') &&
-                styles.dropdownTriggerActive,
-              ]}
-              activeOpacity={0.8}
-              onPress={() => toggleDropdownSmooth('duration')}
-            >
-              <Text
-                style={[
-                  styles.dropdownTriggerText,
-                  (durationFilter !== 'all' || openDropdown === 'duration') &&
-                  styles.dropdownTriggerTextActive,
-                ]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                allowFontScaling={false}
-              >
-                {activeDurationLabel}
-              </Text>
-              <Ionicons
-                name={openDropdown === 'duration' ? 'chevron-up' : 'chevron-down'}
-                size={13}
-                color={
-                  durationFilter !== 'all' || openDropdown === 'duration'
-                    ? colors.primaryDark
-                    : colors.textSecondary
-                }
-              />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.dropdownTrigger,
-                (distanceSortFilter !== 'top_rated' || openDropdown === 'sort') &&
-                styles.dropdownTriggerActive,
-              ]}
-              activeOpacity={0.8}
-              onPress={() => toggleDropdownSmooth('sort')}
-            >
-              <Text
-                style={[
-                  styles.dropdownTriggerText,
-                  (distanceSortFilter !== 'top_rated' || openDropdown === 'sort') &&
-                  styles.dropdownTriggerTextActive,
-                ]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                allowFontScaling={false}
-              >
-                {activeSortLabel}
-              </Text>
-              <Ionicons
-                name={openDropdown === 'sort' ? 'chevron-up' : 'chevron-down'}
-                size={13}
-                color={
-                  distanceSortFilter !== 'top_rated' || openDropdown === 'sort'
-                    ? colors.primaryDark
-                    : colors.textSecondary
-                }
-              />
-            </TouchableOpacity>
-          </View>
-
-          {/* Menu Dropdown mở xuống gọn gàng */}
-          {openDropdown !== null ? (
-            <View style={styles.dropdownMenuPanel}>
-              {openDropdown === 'source' &&
-                SOURCE_OPTIONS.map((opt) => {
-                  const active = sourceFilter === opt.value;
-                  return (
-                    <TouchableOpacity
-                      key={opt.value}
-                      style={[styles.dropdownOption, active && styles.dropdownOptionActive]}
-                      onPress={() => {
-                        setSourceFilter(opt.value);
-                        setOpenDropdown(null);
-                      }}
-                    >
-                      <View style={styles.dropdownOptionLeft}>
-                        <Ionicons
-                          name={opt.icon}
-                          size={15}
-                          color={active ? colors.primaryDark : colors.textSecondary}
-                        />
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            active && styles.dropdownOptionTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {opt.label}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Ionicons name="checkmark" size={16} color={colors.primary} />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-
-              {openDropdown === 'duration' &&
-                DURATION_OPTIONS.map((opt) => {
-                  const active = durationFilter === opt.value;
-                  return (
-                    <TouchableOpacity
-                      key={opt.value}
-                      style={[styles.dropdownOption, active && styles.dropdownOptionActive]}
-                      onPress={() => {
-                        setDurationFilter(opt.value);
-                        setOpenDropdown(null);
-                      }}
-                    >
-                      <View style={styles.dropdownOptionLeft}>
-                        <Ionicons
-                          name={opt.icon}
-                          size={15}
-                          color={active ? colors.primaryDark : colors.textSecondary}
-                        />
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            active && styles.dropdownOptionTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {opt.label}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Ionicons name="checkmark" size={16} color={colors.primary} />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-
-              {openDropdown === 'sort' &&
-                SORT_DISTANCE_OPTIONS.map((opt) => {
-                  const active = distanceSortFilter === opt.value;
-                  return (
-                    <TouchableOpacity
-                      key={opt.value}
-                      style={[styles.dropdownOption, active && styles.dropdownOptionActive]}
-                      onPress={() => {
-                        setDistanceSortFilter(opt.value);
-                        setOpenDropdown(null);
-                      }}
-                    >
-                      <View style={styles.dropdownOptionLeft}>
-                        <Ionicons
-                          name={opt.icon}
-                          size={15}
-                          color={active ? colors.primaryDark : colors.textSecondary}
-                        />
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            active && styles.dropdownOptionTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {opt.label}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Ionicons name="checkmark" size={16} color={colors.primary} />
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-            </View>
-          ) : null}
-
-          {/* Danh sách Combo Trip */}
+          {/* Danh sách Combo Trip (đồng bộ 100% với Backend GET /v1/feed?mode=explore&type=trip) */}
           <ScrollView
             ref={sheetScrollRef}
             style={styles.comboListScroll}
@@ -1650,13 +1468,7 @@ const ExploreMapScreen = () => {
           >
             {loadingCombos ? (
               <ListLoadingState message="Đang tải lộ trình gợi ý..." count={3} />
-            ) : sourceFilter === 'system' ? (
-              <EmptyState
-                icon="ribbon-outline"
-                title="Chưa có lộ trình đề xuất"
-                subtitle="Chưa có lộ trình đề xuất nào."
-              />
-            ) : loadErrorMsg && combos.length === 0 ? (
+            ) : loadErrorMsg && displayedCombos.length === 0 ? (
               <EmptyState
                 icon="cloud-offline-outline"
                 title="Không thể tải danh sách lộ trình"
@@ -1664,50 +1476,55 @@ const ExploreMapScreen = () => {
                 actionLabel="Thử lại"
                 onAction={() => loadExploreData(false)}
               />
-            ) : filteredCombos.length === 0 ? (
+            ) : displayedCombos.length === 0 ? (
               <EmptyState
                 icon="map-outline"
-                title="Không tìm thấy cung đường phù hợp"
-                subtitle="Hãy thử đổi từ khoá (tên lộ trình, điểm đi, điểm đến, trạm dừng) hoặc điều chỉnh bộ lọc."
-                actionLabel={
-                  searchQuery.trim().length > 0 ||
-                    sourceFilter !== 'all' ||
-                    durationFilter !== 'all' ||
-                    distanceSortFilter !== 'top_rated'
-                    ? 'Xoá bộ lọc'
-                    : undefined
+                title={
+                  searchQuery.trim().length > 0
+                    ? 'Không tìm thấy cung đường phù hợp'
+                    : 'Chưa có lộ trình chia sẻ'
                 }
-                onAction={
-                  searchQuery.trim().length > 0 ||
-                    sourceFilter !== 'all' ||
-                    durationFilter !== 'all' ||
-                    distanceSortFilter !== 'top_rated'
-                    ? () => {
-                      setSearchQuery('');
-                      setSourceFilter('all');
-                      setDurationFilter('all');
-                      setDistanceSortFilter('top_rated');
-                      setOpenDropdown(null);
-                    }
-                    : undefined
+                subtitle={
+                  searchQuery.trim().length > 0
+                    ? `Không có lộ trình công khai nào khớp với "${searchQuery.trim()}".`
+                    : 'Các lộ trình được chia sẻ công khai ở Cộng đồng sẽ hiển thị tại đây.'
                 }
+                actionLabel={searchQuery.trim().length > 0 ? 'Xoá tìm kiếm' : undefined}
+                onAction={searchQuery.trim().length > 0 ? handleClearSearch : undefined}
               />
             ) : (
-              filteredCombos.map((item) => (
-                <ComboCard
-                  key={item.id}
-                  item={item}
-                  isSelected={selectedCombo?.id === item.id}
-                  isSpotlight={spotlightComboId === item.id}
-                  isPreviewLoading={previewLoadingId === item.id}
-                  onPressDetail={handleSelectCombo}
-                  onPressPreviewMap={(c) => {
-                    userDismissedSpotlightRef.current = false;
-                    setSpotlightComboId(null);
-                    void handlePreviewOnMap(c, true);
-                  }}
-                />
-              ))
+              <>
+                {displayedCombos.map((item) => (
+                  <ComboCard
+                    key={item.id}
+                    item={item}
+                    isSelected={selectedCombo?.id === item.id}
+                    isSpotlight={spotlightComboId === item.id}
+                    isPreviewLoading={previewLoadingId === item.id}
+                    onPressDetail={handleSelectCombo}
+                    onPressPreviewMap={(c) => {
+                      userDismissedSpotlightRef.current = false;
+                      setSpotlightComboId(null);
+                      void handlePreviewOnMap(c, true);
+                    }}
+                  />
+                ))}
+                {hasMoreCombos && nextCombosCursor ? (
+                  <TouchableOpacity
+                    style={styles.loadMoreCombosBtn}
+                    disabled={loadingMoreCombos}
+                    onPress={() => void handleLoadMoreCombos()}
+                  >
+                    {loadingMoreCombos ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <Text style={styles.loadMoreCombosText} numberOfLines={1}>
+                        Tải thêm lộ trình
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                ) : null}
+              </>
             )}
           </ScrollView>
         </View>
@@ -1755,9 +1572,29 @@ const ExploreMapScreen = () => {
                         );
                       })()}
                       {selectedCombo.authorName ? (
-                        <Text style={styles.detailAuthorText} numberOfLines={1}>
-                          @{selectedCombo.authorName}
-                        </Text>
+                        <TouchableOpacity
+                          activeOpacity={selectedCombo.authorId ? 0.72 : 1}
+                          disabled={!selectedCombo.authorId}
+                          onPress={() => {
+                            if (!selectedCombo.authorId) return;
+                            reopenDetailAfterAuthorRef.current = true;
+                            setDetailModalVisible(false);
+                            const delay = Platform.OS === 'ios' ? 220 : 0;
+                            if (authorModalTimerRef.current) clearTimeout(authorModalTimerRef.current);
+                            authorModalTimerRef.current = setTimeout(() => {
+                              setAuthorModalState({
+                                visible: true,
+                                userId: selectedCombo.authorId || null,
+                                username: selectedCombo.authorName,
+                                avatarUrl: selectedCombo.authorAvatarUrl ?? null,
+                              });
+                            }, delay);
+                          }}
+                        >
+                          <Text style={styles.detailAuthorText} numberOfLines={1}>
+                            @{selectedCombo.authorName}
+                          </Text>
+                        </TouchableOpacity>
                       ) : null}
                     </View>
                     <Text style={styles.detailModalTitle} numberOfLines={2}>
@@ -1812,7 +1649,7 @@ const ExploreMapScreen = () => {
                   <View style={styles.detailMetricsStrip}>
                     <View style={styles.detailMetricItem}>
                       <Ionicons name="calendar-outline" size={17} color={colors.primary} />
-                      <Text style={styles.detailMetricVal} numberOfLines={1}>
+                      <Text style={styles.detailMetricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
                         {formatDurationBadge(selectedCombo.days, selectedCombo.nights)}
                       </Text>
                       <Text style={styles.detailMetricLbl} numberOfLines={1}>
@@ -1822,7 +1659,7 @@ const ExploreMapScreen = () => {
                     <View style={styles.detailMetricDivider} />
                     <View style={styles.detailMetricItem}>
                       <Ionicons name="speedometer-outline" size={17} color={colors.primary} />
-                      <Text style={styles.detailMetricVal} numberOfLines={1}>
+                      <Text style={styles.detailMetricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
                         {selectedCombo.distanceKm > 0
                           ? `${selectedCombo.distanceKm} km`
                           : 'Chưa rõ'}
@@ -1834,7 +1671,7 @@ const ExploreMapScreen = () => {
                     <View style={styles.detailMetricDivider} />
                     <View style={styles.detailMetricItem}>
                       <Ionicons name="star" size={17} color={colors.warning} />
-                      <Text style={styles.detailMetricVal} numberOfLines={1}>
+                      <Text style={styles.detailMetricVal} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
                         {selectedCombo.ratingAverage !== null
                           ? `${selectedCombo.ratingAverage.toFixed(1)} (${selectedCombo.ratingCount})`
                           : 'Chưa có'}
@@ -1984,11 +1821,45 @@ const ExploreMapScreen = () => {
           </View>
         </View>
       </Modal>
+
+      <UserProfileModal
+        visible={authorModalState.visible}
+        userId={authorModalState.userId}
+        fallbackUsername={authorModalState.username}
+        fallbackAvatarUrl={authorModalState.avatarUrl}
+        onClose={(opts) => {
+          setAuthorModalState({ visible: false, userId: null });
+          const shouldReopen = reopenDetailAfterAuthorRef.current;
+          reopenDetailAfterAuthorRef.current = false;
+          if (!opts?.navigating && shouldReopen) {
+            const delay = Platform.OS === 'ios' ? 220 : 0;
+            if (authorModalTimerRef.current) clearTimeout(authorModalTimerRef.current);
+            authorModalTimerRef.current = setTimeout(() => setDetailModalVisible(true), delay);
+          }
+        }}
+      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  loadMoreCombosBtn: {
+    marginTop: 6,
+    marginBottom: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  loadMoreCombosText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.background,
@@ -2002,15 +1873,15 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingTop: 6,
   },
   spotlightCard: {
     backgroundColor: 'rgba(255, 253, 250, 0.97)',
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.borderLight,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     overflow: 'hidden',
     elevation: 10,
     shadowColor: colors.heading,
@@ -2077,6 +1948,7 @@ const styles = StyleSheet.create({
   },
   spotlightEndpointText: {
     flexShrink: 1,
+    maxWidth: '46%',
     fontSize: 12,
     fontWeight: '600',
     color: colors.textSecondary,
@@ -2206,7 +2078,7 @@ const styles = StyleSheet.create({
   },
   sheetSubtitle: {
     fontSize: 11.5,
-    lineHeight: 16,
+    lineHeight: 17,
     fontWeight: '600',
     color: colors.textMuted,
     textAlign: 'center',
@@ -2309,14 +2181,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.14,
     shadowRadius: 10,
-  },
-  focusedDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.primary,
-    marginRight: 8,
-    flexShrink: 0,
   },
   mapUtilMiniBtn: {
     width: 28,
@@ -2541,13 +2405,6 @@ const styles = StyleSheet.create({
   comboCardBody: {
     padding: 13,
   },
-  comboBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 8,
-  },
   sourceBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2571,21 +2428,6 @@ const styles = StyleSheet.create({
   },
   sourceBadgeTextCommunity: {
     color: colors.primaryDark,
-  },
-  metricPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.surface,
-    borderRadius: 8,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    overflow: 'hidden',
-  },
-  metricPillText: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: colors.heading,
   },
   comboTitle: {
     fontSize: 15,
@@ -2618,13 +2460,6 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
     backgroundColor: colors.primaryDark,
     flexShrink: 0,
-  },
-  routeEndpointText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '600',
-    color: colors.textPrimary,
   },
   routeArrowIcon: {
     flexShrink: 0,
@@ -2698,26 +2533,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.heading,
   },
-  metaMutedText: {
-    fontSize: 11.5,
-    color: colors.textMuted,
-  },
   metaAuthorText: {
     fontSize: 11.5,
     fontWeight: '600',
     color: colors.textSecondary,
     flexShrink: 1,
-  },
-  comboMetaRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    flexShrink: 0,
-  },
-  stopsHintText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.primaryDark,
   },
 
   // Detail Modal
@@ -2759,6 +2579,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: colors.textSecondary,
+    flexShrink: 1,
   },
   detailModalTitle: {
     fontSize: 17,
@@ -2782,14 +2603,6 @@ const styles = StyleSheet.create({
   detailScrollContent: {
     padding: 20,
     paddingBottom: 28,
-  },
-  detailCoverImage: {
-    width: '100%',
-    height: 156,
-    borderRadius: 14,
-    backgroundColor: colors.surface,
-    marginBottom: 14,
-    overflow: 'hidden',
   },
   detailMetricsStrip: {
     flexDirection: 'row',

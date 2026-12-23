@@ -5,7 +5,6 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Image,
   Platform,
   StatusBar,
   Modal,
@@ -20,7 +19,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
 import { AppToast } from '../../components/common/AppToast';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { Avatar } from '../../components/ui/Avatar';
 import { showToast } from '../../store/useToastStore';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -68,6 +69,47 @@ const TeamRosterScreen = () => {
   // Thành viên đang được chọn để mở menu 3 chấm
   const [selectedMember, setSelectedMember] = useState<any | null>(null);
   const [showActionModal, setShowActionModal] = useState(false);
+
+  // UserProfileModal state (iOS-safe close/reopen quanh Invite modal)
+  const [profileModal, setProfileModal] = useState<{
+    visible: boolean;
+    userId: string | null;
+    username?: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
+  const reopenInviteModalRef = React.useRef(false);
+  const profileTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+    };
+  }, []);
+
+  const openUserProfile = (
+    target: { userId?: string; username?: string; nickname?: string; name?: string; avatar?: string; avatarUrl?: string },
+    fromInviteModal = false
+  ) => {
+    if (!target.userId) return;
+    if (fromInviteModal) {
+      reopenInviteModalRef.current = true;
+      setShowInviteModal(false);
+    } else {
+      reopenInviteModalRef.current = false;
+    }
+    const delay = fromInviteModal && Platform.OS === 'ios' ? 220 : 0;
+    if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+    profileTimerRef.current = setTimeout(() => {
+      setProfileModal({
+        visible: true,
+        userId: target.userId || null,
+        username: target.username,
+        displayName: target.nickname || target.name || target.username,
+        avatarUrl: target.avatarUrl || target.avatar || null,
+      });
+    }, delay);
+  };
 
   // Modal xác nhận thao tác (phong cách ScanQR)
   const [confirmModal, setConfirmModal] = useState<{
@@ -183,7 +225,7 @@ const TeamRosterScreen = () => {
       visible: true,
       type: 'kick',
       title: 'Xoá thành viên khỏi đoàn?',
-      message: `Bạn có chắc chắn muốn kick "${memberToKick.name || 'thành viên này'}" khỏi chuyến đi này không? Thành viên này sẽ không thể theo dõi hành trình cùng đoàn.`,
+      message: `Bạn có chắc chắn muốn xoá "${memberToKick.name || 'thành viên này'}" khỏi chuyến đi này không? Thành viên này sẽ không thể theo dõi hành trình cùng đoàn.`,
       confirmText: 'Xoá thành viên',
       onConfirm: async () => {
         setIsActionLoading(true);
@@ -227,7 +269,7 @@ const TeamRosterScreen = () => {
         await useTripStore.getState().fetchTrips();
       } catch (syncErr: unknown) {
         syncFailed = true;
-        showTripErrorAlert('Đã lưu biệt danh', syncErr, 'Đã đổi biệt danh nhưng chưa thể đồng bộ danh sách chuyến đi.');
+        showTripErrorAlert('Đã lưu biệt danh', syncErr, 'Đã đổi biệt danh nhưng chưa thể cập nhật lại danh sách chuyến đi.');
       }
       if (!syncFailed) {
         showToast('Đã cập nhật biệt danh');
@@ -241,7 +283,7 @@ const TeamRosterScreen = () => {
 
   const handleOpenInviteFriendsModal = async () => {
     if (isRosterLocked) {
-      Alert.alert('Đội hình đang khoá', 'Đội hình đã bị khoá trong lúc chuyến đi đang diễn ra.');
+      Alert.alert('Đội hình đang khoá', 'Đội hình đã bị khoá ở trạng thái hiện tại.');
       return;
     }
     setShowInviteModal(true);
@@ -250,8 +292,8 @@ const TeamRosterScreen = () => {
       const res = await friendService.getFriends();
       const allFriends = res.friends || [];
       setTotalFriendsCount(allFriends.length);
-      const memberIds = new Set(members.map((m) => m.userId));
-      setFriendsList(allFriends.filter((f) => !memberIds.has(f.userId)));
+      const memberIds = new Set(members.map((m) => String(m.userId || '').toLowerCase()));
+      setFriendsList(allFriends.filter((f) => !memberIds.has(String(f.userId || '').toLowerCase())));
     } catch (err: unknown) {
       setTotalFriendsCount(0);
       setFriendsList([]);
@@ -332,26 +374,19 @@ const TeamRosterScreen = () => {
         {loading && members.length === 0 ? (
           <ListLoadingState message="Đang tải danh sách thành viên..." count={3} />
         ) : membersLoadError && members.length === 0 ? (
-          <View style={styles.centerBox}>
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="cloud-offline-outline" size={34} color={colors.danger} />
-            </View>
-            <Text style={styles.emptyTitle}>Không thể tải thành viên</Text>
-            <Text selectable style={styles.emptySub}>{membersLoadError}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={onRefresh} activeOpacity={0.8}>
-              <Text style={styles.retryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
-                Thử lại
-              </Text>
-            </TouchableOpacity>
-          </View>
+          <EmptyState
+            icon="cloud-offline-outline"
+            title="Không thể tải thành viên"
+            subtitle={membersLoadError}
+            actionLabel="Thử lại"
+            onAction={onRefresh}
+          />
         ) : members.length === 0 ? (
-          <View style={styles.centerBox}>
-            <View style={styles.emptyIconCircle}>
-              <Feather name="users" size={36} color={colors.primary} />
-            </View>
-            <Text style={styles.emptyTitle}>Chưa có thành viên nào</Text>
-            <Text style={styles.emptySub}>Chưa có ai tham gia chuyến đi này.</Text>
-          </View>
+          <EmptyState
+            icon="people-outline"
+            title="Chưa có thành viên nào"
+            subtitle="Chưa có ai tham gia chuyến đi này."
+          />
         ) : (
           members.map((member, index) => {
             const rawRole = String(member.role || '').toUpperCase();
@@ -362,16 +397,26 @@ const TeamRosterScreen = () => {
 
             return (
               <View key={member.userId || `member-${index}`} style={styles.memberCard}>
-                {/* Avatar */}
-                <Avatar
-                  uri={member.avatar || null}
-                  name={member.name || member.username || 'Thành viên'}
-                  size="md"
-                  style={styles.memberAvatar}
-                />
+                <TouchableOpacity
+                  activeOpacity={member.userId ? 0.75 : 1}
+                  disabled={!member.userId}
+                  onPress={() => openUserProfile(member)}
+                >
+                  <Avatar
+                    uri={member.avatar || null}
+                    name={member.name || member.username || 'Thành viên'}
+                    size="md"
+                    style={styles.memberAvatar}
+                  />
+                </TouchableOpacity>
 
                 {/* Info */}
-                <View style={styles.memberInfo}>
+                <TouchableOpacity
+                  style={styles.memberInfo}
+                  activeOpacity={member.userId ? 0.75 : 1}
+                  disabled={!member.userId}
+                  onPress={() => openUserProfile(member)}
+                >
                   <View style={styles.nameRow}>
                     <Text style={styles.memberName} numberOfLines={1}>
                       {member.name || member.username || 'Thành viên'}
@@ -400,12 +445,12 @@ const TeamRosterScreen = () => {
                       </Text>
                     </View>
                   </View>
-                </View>
+                </TouchableOpacity>
 
-                {/* Nút 3 chấm dọc: chỉ hiện khi có thao tác hợp lệ (isMe để đổi biệt danh, hoặc isLeader ở dòng người khác để xoá) */}
-                {!isRosterLocked && (isMe || (isLeader && !isMemberLeader)) ? (
+                {/* Nút 3 chấm dọc: chỉ hiện cho Trưởng đoàn thao tác trên thành viên khác (đổi biệt danh cá nhân dùng nút bút trên header) */}
+                {!isRosterLocked && isLeader && !isMemberLeader && !isMe ? (
                   <TouchableOpacity
-                    style={styles.actionBtn}
+                    style={[styles.actionBtn, { marginLeft: 8 }]}
                     onPress={() => handleOpenMemberMenu(member)}
                     activeOpacity={0.7}
                   >
@@ -622,12 +667,10 @@ const TeamRosterScreen = () => {
               <Text
                 style={[
                   styles.customModalTitle,
-                  isKeyboardVisible && { fontSize: 16.5, marginBottom: 4 },
+                  isKeyboardVisible && styles.customModalTitleCompact,
                 ]}
               >
-                {nicknameTargetMember && !isSameUserId(nicknameTargetMember.userId, currentUserId)
-                  ? `Đổi biệt danh cho ${nicknameTargetMember.name || nicknameTargetMember.username || 'thành viên'}`
-                  : 'Đổi biệt danh trong đoàn'}
+                Đổi biệt danh trong đoàn
               </Text>
               <TextInput
                 style={[
@@ -696,7 +739,7 @@ const TeamRosterScreen = () => {
               Mời thêm bạn bè vào đoàn
             </Text>
             {loadingFriends ? (
-              <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 20 }} />
+              <ListLoadingState message="Đang tải danh sách bạn bè..." count={2} />
             ) : friendsList.length === 0 ? (
               <Text style={styles.customModalMessage}>
                 {totalFriendsCount > 0
@@ -710,13 +753,21 @@ const TeamRosterScreen = () => {
                   const isInviting = invitingUserIds.includes(f.userId);
                   return (
                     <View key={f.userId} style={styles.actionModalItem}>
-                      <Avatar
-                        uri={f.avatar || null}
-                        name={f.username || 'User'}
-                        size="md"
-                        style={styles.actionModalAvatar}
-                      />
-                      <Text style={[styles.actionModalName, { flex: 1 }]}>@{f.username}</Text>
+                      <TouchableOpacity
+                        style={{ flex: 1, flexDirection: 'row', alignItems: 'center', marginRight: 8 }}
+                        activeOpacity={0.75}
+                        onPress={() => openUserProfile(f, true)}
+                      >
+                        <Avatar
+                          uri={f.avatar || null}
+                          name={f.username || 'User'}
+                          size="md"
+                          style={styles.actionModalAvatar}
+                        />
+                        <Text style={[styles.actionModalName, { flex: 1 }]} numberOfLines={1}>
+                          @{f.username}
+                        </Text>
+                      </TouchableOpacity>
                       {alreadyInTrip ? (
                         <Text style={styles.alreadyInTripText}>
                           Đã trong đoàn
@@ -756,6 +807,24 @@ const TeamRosterScreen = () => {
         </View>
         <AppToast inModal active={showInviteModal} />
       </Modal>
+
+      <UserProfileModal
+        visible={profileModal.visible}
+        userId={profileModal.userId}
+        fallbackUsername={profileModal.username}
+        fallbackDisplayName={profileModal.displayName}
+        fallbackAvatarUrl={profileModal.avatarUrl}
+        onClose={(opts) => {
+          setProfileModal({ visible: false, userId: null });
+          const shouldReopen = reopenInviteModalRef.current;
+          reopenInviteModalRef.current = false;
+          if (!opts?.navigating && shouldReopen) {
+            const delay = Platform.OS === 'ios' ? 220 : 0;
+            if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+            profileTimerRef.current = setTimeout(() => setShowInviteModal(true), delay);
+          }
+        }}
+      />
     </SafeAreaView>
   );
 };
@@ -780,11 +849,6 @@ const styles = StyleSheet.create({
     height: 38,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  headerTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: colors.heading,
   },
   headerTitleCentered: {
     flex: 1,
@@ -842,12 +906,6 @@ const styles = StyleSheet.create({
     paddingVertical: 60,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  loadingText: {
-    marginTop: 10,
-    fontSize: 13,
-    color: colors.textSecondary,
-    fontWeight: '500',
   },
   emptyIconCircle: {
     width: 68,
@@ -915,6 +973,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.primary,
     marginLeft: 6,
+    flexShrink: 0,
   },
   badgeRow: {
     flexDirection: 'row',
@@ -954,7 +1013,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 18,
     backgroundColor: '#FAF5EE',
-    marginLeft: 8,
   },
 
   // Action Bottom Modal
@@ -1100,6 +1158,10 @@ const styles = StyleSheet.create({
     color: colors.heading,
     textAlign: 'center',
     marginBottom: 8,
+  },
+  customModalTitleCompact: {
+    fontSize: 15,
+    marginBottom: 4,
   },
   customModalMessage: {
     fontSize: 14.5,

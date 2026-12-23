@@ -31,7 +31,11 @@
 
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import type { CompositeNavigationProp, RouteProp } from '@react-navigation/native';
+import type {
+  CompositeNavigationProp,
+  NavigatorScreenParams,
+  RouteProp,
+} from '@react-navigation/native';
 import type { PostItem } from '../services/api/socialService';
 import type { ExploreComboTrip } from '../services/api/exploreService';
 
@@ -40,7 +44,7 @@ import type { ExploreComboTrip } from '../services/api/exploreService';
 // ─────────────────────────────────────────────
 export type RootStackParamList = {
   Login: undefined;
-  Home: undefined; // chứa TabNavigator bên trong
+  Home: NavigatorScreenParams<TabParamList> | undefined; // chứa TabNavigator bên trong
   TripDetails: { tripId: string };
   CreateTrip:
   | {
@@ -95,7 +99,7 @@ export type RootStackParamList = {
 export type TabParamList = {
   TabHome: undefined;
   TabMap: { previewCombo?: ExploreComboTrip; previewNonce?: number } | undefined;
-  TabCommunity: undefined;
+  TabCommunity: { focusPostId?: string; focusNonce?: number } | undefined;
   TabChat: undefined;
   TabProfile: undefined;
 };

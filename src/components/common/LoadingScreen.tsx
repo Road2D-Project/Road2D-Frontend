@@ -37,7 +37,9 @@ export const ListLoadingState = ({
     <View style={styles.listContainer}>
       <View style={styles.listHeaderRow}>
         <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 8 }} />
-        <Text style={styles.listMessage}>{message}</Text>
+        <Text style={styles.listMessage} numberOfLines={2}>
+          {message}
+        </Text>
       </View>
       {withSkeleton &&
         Array.from({ length: count }).map((_, index) => (
@@ -81,8 +83,10 @@ const styles = StyleSheet.create({
   },
   listMessage: {
     fontSize: 13.5,
+    lineHeight: 19,
     fontWeight: '600',
     color: colors.textSecondary,
+    flexShrink: 1,
   },
   skeletonCard: {
     backgroundColor: colors.card,

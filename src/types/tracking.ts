@@ -199,11 +199,39 @@ export interface TrackingSnapshotRider {
   redirect?: TrackingSnapshotRedirect;
 }
 
+export type TrackingSOSType = 'breakdown' | 'accident' | 'health';
+export type TrackingSOSStatus = 'active' | 'expired' | 'resolved' | 'replaced' | string;
+
+export interface TrackingSOSItem {
+  id: string;
+  tripId: string;
+  userId: string;
+  sosType: TrackingSOSType;
+  version: number;
+  startAt: string;
+  endAt: string;
+  status: TrackingSOSStatus;
+  closedAt?: string | null;
+  closeReason?: string;
+}
+
+export interface SOSChangedPayload {
+  eventId: string;
+  sos: TrackingSOSItem;
+}
+
+export interface SOSChangedFrame {
+  type: 'tracking.sos.changed';
+  payload: SOSChangedPayload;
+}
+
 export interface TrackingSnapshotPayload {
   tripId: string;
   revision?: number;
   status: 'active' | 'stay' | 'completed' | string;
   riders?: Record<string, TrackingSnapshotRider>;
+  sos?: Record<string, TrackingSOSItem>;
+  SOS?: Record<string, TrackingSOSItem>;
 }
 
 export interface TrackingSnapshotFrame {
@@ -222,7 +250,8 @@ export type TrackingInboundFrame =
   | SystemErrorFrame
   | TrackingSuccessFrame
   | TrackingOnLeaveFrame
-  | TrackingSnapshotFrame;
+  | TrackingSnapshotFrame
+  | SOSChangedFrame;
 
 /**
  * Outbound client-to-server payload for "tracking.position"

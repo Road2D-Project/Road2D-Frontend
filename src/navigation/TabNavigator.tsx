@@ -46,6 +46,7 @@ const TabNavigator = () => {
         animation: 'shift',
         tabBarActiveTintColor: colors.primaryDark,
         tabBarInactiveTintColor: colors.textSecondary,
+        tabBarAllowFontScaling: false,
         tabBarStyle: {
           backgroundColor: colors.background,
           borderTopWidth: 1,
@@ -124,7 +125,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'transparent',
-    overflow: 'hidden',
   },
   iconPillFocused: {
     backgroundColor: colors.primary,
@@ -136,8 +136,10 @@ const styles = StyleSheet.create({
   },
   tabLabel: {
     fontSize: 11,
+    lineHeight: 16,
     fontWeight: '700',
     marginTop: 2,
+    includeFontPadding: false,
   },
 });
 

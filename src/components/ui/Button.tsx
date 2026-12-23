@@ -149,6 +149,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
     flexShrink: 1,
+    includeFontPadding: false,
   },
   smText: {
     fontSize: 13,

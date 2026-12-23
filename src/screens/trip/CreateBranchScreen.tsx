@@ -9,7 +9,6 @@ import {
   ActivityIndicator,
   Alert,
   StatusBar,
-  Image,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -21,6 +20,7 @@ import tripService, {
   TripDetailResponse,
   BackendStopResponse,
   assignUnassignedMembersToBranch,
+  partitionTripGraphBranches,
 } from '../../services/api/tripService';
 import planningService from '../../services/api/planningService';
 import { isInvalidGoongPlaceId, isLeaderRole, isSameId } from '../../utils/idUtils';
@@ -31,9 +31,11 @@ import {
   setCachedPolylineCoords,
 } from '../../services/storage/runtimeCache';
 import { SharedGoongMap, MapWaypoint, MapBranchRoute } from '../../components/map/SharedGoongMap';
+import { LoadingScreen } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
 import { Avatar } from '../../components/ui/Avatar';
 import type { Trip } from '../../types';
-import { showTripErrorAlert } from '../../utils/tripError';
+import { getTripErrorMessage, showTripErrorAlert } from '../../utils/tripError';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { colors } from '../../theme/colors';
 import { showToast } from '../../store/useToastStore';
@@ -52,21 +54,25 @@ export const BRANCH_PALETTES = [
   { id: 'gold', label: 'Vàng hoàng yến', hex: '#FBC02D' },
 ];
 
+export interface BranchStopPoint {
+  place_id: string;
+  destinationId?: string;
+  name: string;
+  address?: string;
+  lat: number;
+  lng: number;
+}
+
 export interface ConfiguredBranch {
   id: string;
   name: string;
   purpose: string;
   color: string;
   splitStopId: string;
-  destination: {
-    place_id: string;
-    destinationId?: string;
-    name: string;
-    address?: string;
-    lat: number;
-    lng: number;
-  };
+  destination: BranchStopPoint;
+  branchStops: BranchStopPoint[];
   mergeStopId: string;
+  openTail: boolean;
   memberIds: string[];
   routeCoords?: [number, number][];
 }
@@ -78,28 +84,27 @@ export default function CreateBranchScreen() {
 
   // Dữ liệu từ Backend
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [trip, setTrip] = useState<Trip | null>(null);
   const [tripGraph, setTripGraph] = useState<TripDetailResponse | null>(null);
   const [tripMembers, setTripMembers] = useState<any[]>([]);
+  const initialBranchCountRef = useRef(0);
 
   // Danh sách các nhánh đã cấu hình trong phiên làm việc
   const [savedBranches, setSavedBranches] = useState<ConfiguredBranch[]>([]);
 
   // Form State cho nhánh đang chỉnh sửa
+  const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
   const [splitStopId, setSplitStopId] = useState<string>('');
-  const [splitStopSearch, setSplitStopSearch] = useState<string>('');
+  const [isOpenTail, setIsOpenTail] = useState<boolean>(false);
+  const [mergeStopId, setMergeStopId] = useState<string>('');
 
-  // Tìm kiếm địa điểm Goong cho điểm nhánh
+  // Tìm kiếm địa điểm Goong cho các điểm dừng của nhánh
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+  const [placeSearchError, setPlaceSearchError] = useState<string | null>(null);
   const [predictions, setPredictions] = useState<PlacePrediction[]>([]);
-  const [selectedPlace, setSelectedPlace] = useState<{
-    place_id: string;
-    name: string;
-    address?: string;
-    lat: number;
-    lng: number;
-  } | null>(null);
+  const [draftBranchStops, setDraftBranchStops] = useState<BranchStopPoint[]>([]);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchReqSeqRef = useRef(0);
 
@@ -122,231 +127,357 @@ export default function CreateBranchScreen() {
   const isSavingRef = useRef(false);
   const { isKeyboardVisible } = useKeyboardHeight();
 
-  // Fetch dữ liệu Trip Graph & Members từ Backend
-  useEffect(() => {
-    let isMounted = true;
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const [tripData, graph, members] = await Promise.all([
-          tripService.getTripById(tripId),
-          tripService.getTripGraph(tripId),
-          tripService.getTripMembers(tripId),
-        ]);
-        if (!isMounted) return;
+  // Fetch dữ liệu Trip Graph & Members từ Backend (không fail-fast nếu /members bị lỗi R2 503)
+  const fetchData = useCallback(async (isActiveRef?: { active: boolean }) => {
+    try {
+      setLoading(true);
+      setLoadError(null);
+      const [tripRes, graphRes] = await Promise.allSettled([
+        tripService.getTripById(tripId),
+        tripService.getTripGraph(tripId),
+      ]);
+      if (isActiveRef && !isActiveRef.active) return;
 
-        setTrip(tripData || null);
-        setTripMembers(members || []);
-
-        let currentGraph = graph;
-        let mainBranch = currentGraph?.branches?.[0];
-        let stops = mainBranch?.stops || [];
-
-        // Nếu chuyến đi chưa có trạm dừng trên backend (do lúc tạo trước đây chưa lưu graph):
-        if (stops.length === 0) {
-          let seedPoints: Array<{ name?: string; lat?: number; lng?: number; place_id?: string; id?: string }> = [];
-          if (tripData?.waypoints && tripData.waypoints.length >= 2) {
-            seedPoints = tripData.waypoints;
-          } else if (tripData?.name && tripData.name.includes(' → ')) {
-            const parts = tripData.name.split(' → ').map((p: string) => p.trim());
-            if (parts.length >= 2) {
-              seedPoints = parts.map((name: string) => ({ name }));
-            }
-          }
-
-          if (seedPoints.length >= 2) {
-            try {
-              const destIds: string[] = [];
-              for (const pt of seedPoints) {
-                const resolved = await planningService.resolveWaypointLocationId(pt);
-                if (resolved?.locationId) {
-                  const forked = await planningService.forkLocation(resolved.locationId, { name: pt.name || 'Điểm dừng' });
-                  destIds.push(forked.destinationId);
-                }
-              }
-              if (destIds.length >= 2) {
-                await tripService.setTripGraph(tripId, [destIds], [false]);
-                await tripService.computeStoredTravels(tripId);
-                const updatedGraph = await tripService.getTripGraph(tripId);
-                if (updatedGraph) {
-                  currentGraph = updatedGraph;
-                  mainBranch = updatedGraph?.branches?.[0];
-                  stops = mainBranch?.stops || [];
-                }
-              }
-            } catch {
-              // Bỏ qua lỗi auto-init graph
-            }
-          }
-        }
-
-        setTripGraph(currentGraph);
-
-        if (stops.length >= 1) {
-          setSplitStopId(stops[0].destinationId);
-        }
-
-        // Tải các nhánh phụ đã có trên backend (lọc bỏ các nhánh rác không có điểm dừng)
-        const allBranches = currentGraph?.branches || [];
-        if (allBranches.length > 1) {
-          const loadedBranches: ConfiguredBranch[] = [];
-          for (let i = 1; i < allBranches.length; i++) {
-            const b = allBranches[i];
-            if (!b.stops || b.stops.length < 2) continue; // Bỏ qua nhánh rác không có điểm dừng
-            const sortedSubStops = [...b.stops].sort(
-              (a, c) => (a.orderInBranch ?? 0) - (c.orderInBranch ?? 0)
-            );
-            const destStop = sortedSubStops[1];
-            const extraMiddleStops =
-              sortedSubStops.length > 3 ? sortedSubStops.slice(2, -1) : [];
-            if (destStop) {
-              let coords: [number, number][] = [];
-              if (b.travels && b.travels.length > 0) {
-                b.travels.forEach((t) => {
-                  if (t?.polyline) {
-                    coords = coords.concat(decodePolyline(t.polyline));
-                  }
-                });
-              }
-              if (coords.length < 2 && sortedSubStops.length >= 2) {
-                coords = sortedSubStops.map((s) => [s.lng, s.lat]);
-              }
-              loadedBranches.push({
-                id: b.id || `branch-${i}`,
-                name: b.description || b.label || `Nhánh ${i}`,
-                purpose: b.description || '',
-                color: b.color || BRANCH_PALETTES[(i - 1) % BRANCH_PALETTES.length].hex,
-                splitStopId: b.splitFromDestinationId || sortedSubStops[0]?.destinationId || '',
-                destination: {
-                  place_id: '',
-                  destinationId: destStop.destinationId,
-                  name: destStop.name,
-                  lat: destStop.lat,
-                  lng: destStop.lng,
-                },
-                mergeStopId: b.mergeToDestinationId || sortedSubStops[sortedSubStops.length - 1]?.destinationId || '',
-                memberIds: (members || []).filter((m) => isSameId(m.assignedBranchId, b.id)).map((m) => m.userId || (m as any).id),
-                routeCoords: coords,
-                ...(extraMiddleStops.length > 0
-                  ? { extraDestinationIds: extraMiddleStops.map((s) => s.destinationId) }
-                  : {}),
-              } as ConfiguredBranch);
-            }
-          }
-          setSavedBranches(loadedBranches);
-          const nextIdx = loadedBranches.length + 1;
-          setBranchName(`Nhánh ${nextIdx} - Khám phá mới`);
-          setSelectedColor(BRANCH_PALETTES[(nextIdx - 1) % BRANCH_PALETTES.length].hex);
-        } else {
-          setBranchName('Nhánh 1 - Khám phá mới');
-          setSelectedColor(BRANCH_PALETTES[0].hex);
-        }
-      } catch (err: unknown) {
-        showTripErrorAlert(
-          'Lỗi tải dữ liệu',
-          err,
-          'Không thể tải lộ trình. Vui lòng thử lại.'
+      const tripData = tripRes.status === 'fulfilled' ? tripRes.value : null;
+      if (graphRes.status === 'rejected') {
+        setLoadError(
+          getTripErrorMessage(graphRes.reason, 'Không thể tải lộ trình. Vui lòng thử lại.')
         );
-      } finally {
-        if (isMounted) setLoading(false);
+        setTrip(tripData || null);
+        return;
       }
-    };
 
-    fetchData();
-    return () => {
-      isMounted = false;
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    };
+      const graph = graphRes.value;
+      let resolvedMembers = Array.isArray(tripData?.members) ? tripData.members : [];
+      if (resolvedMembers.length === 0) {
+        resolvedMembers = await tripService.getTripMembers(tripId).catch(() => []);
+        if (isActiveRef && !isActiveRef.active) return;
+      }
+
+      setTrip(tripData || null);
+      setTripMembers(resolvedMembers);
+
+      let currentGraph = graph;
+      let partitioned = partitionTripGraphBranches(currentGraph?.branches);
+      let mainBranch = partitioned.mainBranch;
+      let stops = mainBranch?.stops || [];
+
+      // Chỉ auto-init khi trip THẬT SỰ chưa có route chính VÀ chưa có nhánh phụ nào
+      if (stops.length < 2 && partitioned.subBranches.length === 0) {
+        let seedPoints: Array<{ name?: string; lat?: number; lng?: number; place_id?: string; id?: string }> = [];
+        if (tripData?.waypoints && tripData.waypoints.length >= 2) {
+          seedPoints = tripData.waypoints;
+        } else if (tripData?.name && /\s\u2192\s|\s-\s/.test(tripData.name)) {
+          const parts = tripData.name.split(/\s\u2192\s|\s-\s/).map((p: string) => p.trim());
+          if (parts.length >= 2) {
+            seedPoints = parts.map((name: string) => ({ name }));
+          }
+        }
+
+        if (seedPoints.length >= 2) {
+          try {
+            const destIds: string[] = [];
+            for (const pt of seedPoints) {
+              const resolved = await planningService.resolveWaypointLocationId(pt);
+              if (resolved?.locationId) {
+                const forked = await planningService.forkLocation(resolved.locationId, { name: pt.name || 'Điểm dừng' });
+                destIds.push(forked.destinationId);
+              } else if (
+                Number.isFinite(Number(pt.lat)) &&
+                Number.isFinite(Number(pt.lng)) &&
+                !(Number(pt.lat) === 0 && Number(pt.lng) === 0)
+              ) {
+                const created = await planningService.createCustomDestination({
+                  tripId,
+                  name: pt.name || 'Điểm dừng',
+                  lat: Number(pt.lat),
+                  lng: Number(pt.lng),
+                  stayOverTime: 0,
+                });
+                destIds.push(created.destinationId);
+              }
+            }
+            if (destIds.length >= 2) {
+              await tripService.setTripGraph(tripId, [destIds], [false]);
+              await tripService.computeStoredTravels(tripId).catch(() => null);
+              const updatedGraph = await tripService.getTripGraph(tripId);
+              if (updatedGraph) {
+                currentGraph = updatedGraph;
+                partitioned = partitionTripGraphBranches(currentGraph?.branches);
+                mainBranch = partitioned.mainBranch;
+                stops = mainBranch?.stops || [];
+              }
+            }
+          } catch {
+            // Sẽ hiển thị thẻ hướng dẫn tạo lộ trình chính ở Bước 1
+          }
+        }
+      }
+
+      if (isActiveRef && !isActiveRef.active) return;
+      setTripGraph(currentGraph);
+
+      if (stops.length >= 1) {
+        const sortedMain = [...stops].sort(
+          (a, c) => (a.orderInBranch ?? 0) - (c.orderInBranch ?? 0)
+        );
+        setSplitStopId(sortedMain[0].destinationId);
+      } else {
+        setSplitStopId('');
+      }
+
+      // Tải các nhánh phụ thật từ Backend (bảo toàn đầy đủ điểm trung gian & trạng thái openTail)
+      if (partitioned.subBranches.length > 0) {
+        const loadedBranches: ConfiguredBranch[] = [];
+        partitioned.subBranches.forEach(({ branch: b }, idx) => {
+          if (!b.stops || b.stops.length < 2) return;
+          const sortedSubStops = [...b.stops].sort(
+            (a, c) => (a.orderInBranch ?? 0) - (c.orderInBranch ?? 0)
+          );
+          const branchOpenTail = !b.mergeToDestinationId;
+          const middleRawStops = branchOpenTail
+            ? sortedSubStops.slice(1)
+            : sortedSubStops.slice(1, -1);
+          const mappedBranchStops: BranchStopPoint[] = middleRawStops.map((s) => ({
+            place_id: '',
+            destinationId: s.destinationId,
+            name: s.name,
+            lat: s.lat,
+            lng: s.lng,
+          }));
+          const fallbackStop = sortedSubStops[1] || sortedSubStops[0];
+          const primaryDest: BranchStopPoint = mappedBranchStops[0] || {
+            place_id: '',
+            destinationId: fallbackStop.destinationId,
+            name: fallbackStop.name,
+            lat: fallbackStop.lat,
+            lng: fallbackStop.lng,
+          };
+
+          let coords: [number, number][] = [];
+          if (b.travels && b.travels.length > 0) {
+            b.travels.forEach((t) => {
+              if (t?.polyline) {
+                coords = coords.concat(decodePolyline(t.polyline));
+              }
+            });
+          }
+          if (coords.length < 2 && sortedSubStops.length >= 2) {
+            coords = sortedSubStops.map((s) => [s.lng, s.lat]);
+          }
+          loadedBranches.push({
+            id: b.id || `branch-${idx + 1}`,
+            name: b.description || b.label || `Nhánh ${idx + 1}`,
+            purpose: b.description || '',
+            color: b.color || BRANCH_PALETTES[idx % BRANCH_PALETTES.length].hex,
+            splitStopId: b.splitFromDestinationId || sortedSubStops[0]?.destinationId || '',
+            destination: primaryDest,
+            branchStops: mappedBranchStops,
+            mergeStopId: branchOpenTail
+              ? ''
+              : b.mergeToDestinationId || sortedSubStops[sortedSubStops.length - 1]?.destinationId || '',
+            openTail: branchOpenTail,
+            memberIds: resolvedMembers
+              .filter((m) => isSameId(m.assignedBranchId, b.id))
+              .map((m) => m.userId || (m as any).id),
+            routeCoords: coords,
+          });
+        });
+        initialBranchCountRef.current = loadedBranches.length;
+        setSavedBranches(loadedBranches);
+        const nextIdx = loadedBranches.length + 1;
+        setBranchName(`Nhánh ${nextIdx} - Khám phá mới`);
+        setSelectedColor(BRANCH_PALETTES[(nextIdx - 1) % BRANCH_PALETTES.length].hex);
+      } else {
+        initialBranchCountRef.current = 0;
+        setSavedBranches([]);
+        setBranchName('Nhánh 1 - Khám phá mới');
+        setSelectedColor(BRANCH_PALETTES[0].hex);
+      }
+    } catch (err: unknown) {
+      if (isActiveRef && !isActiveRef.active) return;
+      setLoadError(
+        getTripErrorMessage(err, 'Không thể tải lộ trình. Vui lòng thử lại.')
+      );
+    } finally {
+      if (!isActiveRef || isActiveRef.active) setLoading(false);
+    }
   }, [tripId]);
 
-  // Danh sách các điểm dừng trên nhánh chính
+  useEffect(() => {
+    const tracker = { active: true };
+    void fetchData(tracker);
+    return () => {
+      tracker.active = false;
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, [fetchData]);
+
+  // Danh sách các điểm dừng trên nhánh chính (xác định bằng cấu trúc split/merge, không dựa index 0)
+  const mainBranchFromGraph = useMemo(
+    () => partitionTripGraphBranches(tripGraph?.branches).mainBranch,
+    [tripGraph]
+  );
+
   const mainStops = useMemo<BackendStopResponse[]>(() => {
-    return tripGraph?.branches?.[0]?.stops || [];
-  }, [tripGraph]);
+    const raw = mainBranchFromGraph?.stops || [];
+    return [...raw].sort((a, b) => (a.orderInBranch ?? 0) - (b.orderInBranch ?? 0));
+  }, [mainBranchFromGraph]);
 
-  // Lọc danh sách điểm dừng theo từ khoá tìm kiếm ở Bước 1
-  const filteredSplitStops = useMemo<BackendStopResponse[]>(() => {
-    // Loại bỏ điểm cuối để tránh nhánh rẽ tự quay vòng (splitStop === mergeStop)
-    const eligible = mainStops.length > 1 ? mainStops.slice(0, -1) : mainStops;
-    if (!splitStopSearch.trim()) return eligible;
-    const query = splitStopSearch.trim().toLowerCase();
-    return eligible.filter((s) => s.name.toLowerCase().includes(query));
-  }, [mainStops, splitStopSearch]);
+  // Điểm tách hợp lệ: nếu đuôi mở (openTail) thì có thể tách từ bất kỳ trạm nào trên tuyến chính
+  const eligibleSplitStops = useMemo<BackendStopResponse[]>(() => {
+    if (isOpenTail) return mainStops;
+    return mainStops.length > 1 ? mainStops.slice(0, -1) : mainStops;
+  }, [mainStops, isOpenTail]);
 
-  // Bảng tra cứu thành viên đã được phân công vào các nhánh đã lưu
+  // Điểm nhập hợp lệ: các trạm sau điểm tách trên tuyến chính (hoặc bất kỳ trạm khác điểm tách)
+  const eligibleMergeStops = useMemo<BackendStopResponse[]>(() => {
+    if (!splitStopId || mainStops.length < 2) return [];
+    const splitIdx = mainStops.findIndex((s) => isSameId(s.destinationId, splitStopId));
+    if (splitIdx >= 0 && splitIdx + 1 < mainStops.length) {
+      return mainStops.slice(splitIdx + 1);
+    }
+    return mainStops.filter((s) => !isSameId(s.destinationId, splitStopId));
+  }, [mainStops, splitStopId]);
+
+  // Tự động giữ mergeStopId hợp lệ khi đổi điểm tách hoặc tắt chế độ đuôi mở
+  useEffect(() => {
+    if (isOpenTail) return;
+    if (eligibleMergeStops.length === 0) {
+      if (mergeStopId) setMergeStopId('');
+      return;
+    }
+    const stillValid = eligibleMergeStops.some((s) => isSameId(s.destinationId, mergeStopId));
+    if (!stillValid) {
+      setMergeStopId(eligibleMergeStops[0].destinationId);
+    }
+  }, [isOpenTail, eligibleMergeStops, mergeStopId]);
+
+  // Bảng tra cứu thành viên đã được phân công vào các nhánh đã lưu (loại trừ nhánh đang mở sửa)
   // Quy tắc: Mỗi thành viên chỉ được tham gia duy nhất 1 nhánh
   const assignedMembersMap = useMemo<{ [userId: string]: { branchId: string; branchName: string } }>(() => {
     const map: { [userId: string]: { branchId: string; branchName: string } } = {};
     savedBranches.forEach((b) => {
+      if (editingBranchId && isSameId(b.id, editingBranchId)) return;
       b.memberIds.forEach((uId) => {
         map[uId.toLowerCase()] = { branchId: b.id, branchName: b.name };
       });
     });
     return map;
-  }, [savedBranches]);
+  }, [savedBranches, editingBranchId]);
 
-  // Danh sách thành viên khả dụng (chưa thuộc nhánh nào)
+  // Danh sách thành viên khả dụng (chưa thuộc nhánh nào khác)
   const availableMembers = useMemo(() => {
     return tripMembers.filter((m) => {
       const uId = m.userId || m.id;
-      return !assignedMembersMap[uId];
+      return !assignedMembersMap[String(uId).toLowerCase()];
     });
   }, [tripMembers, assignedMembersMap]);
 
-  // Điểm nhập lại tự động (trạm tiếp theo sau điểm tách trên tuyến chính theo yêu cầu auto openTail=false)
-  const autoMergeStop = useMemo<BackendStopResponse | null>(() => {
-    if (!splitStopId || mainStops.length === 0) return null;
-    const splitIndex = mainStops.findIndex((s) => s.destinationId === splitStopId);
-    if (splitIndex < 0) return mainStops[mainStops.length - 1] || null;
-    if (splitIndex + 1 < mainStops.length) {
-      return mainStops[splitIndex + 1];
+  // Điểm nhập lại đang chọn (null khi bật chế độ đuôi mở)
+  const selectedMergeStop = useMemo<BackendStopResponse | null>(() => {
+    if (isOpenTail || !splitStopId || mainStops.length === 0) return null;
+    if (mergeStopId) {
+      const matched = mainStops.find(
+        (s) => isSameId(s.destinationId, mergeStopId) && !isSameId(s.destinationId, splitStopId)
+      );
+      if (matched) return matched;
     }
-    return mainStops[mainStops.length - 1];
-  }, [mainStops, splitStopId]);
+    return eligibleMergeStops[0] || null;
+  }, [isOpenTail, splitStopId, mergeStopId, mainStops, eligibleMergeStops]);
 
-  const splitStopName = mainStops.find((s) => s.destinationId === splitStopId)?.name || 'Chưa chọn';
-  const mergeStopName = autoMergeStop?.name || 'Điểm kết thúc';
+  const splitStopName =
+    mainStops.find((s) => isSameId(s.destinationId, splitStopId))?.name || 'Chưa chọn';
+  const mergeStopName = isOpenTail
+    ? 'Không nhập lại'
+    : selectedMergeStop?.name || 'Chưa chọn';
 
-  // Tự động tính ngầm đường đi của nhánh đang chọn để vẽ lên bản đồ tổng thể phía trên
+  const handleToggleOpenTail = () => {
+    setIsOpenTail((prev) => {
+      const next = !prev;
+      if (!next && mainStops.length >= 2) {
+        const lastIdx = mainStops.length - 1;
+        if (isSameId(splitStopId, mainStops[lastIdx].destinationId)) {
+          setSplitStopId(mainStops[lastIdx - 1].destinationId);
+          setMergeStopId(mainStops[lastIdx].destinationId);
+        }
+      }
+      return next;
+    });
+  };
+
+  // Tự động tính ngầm đường đi của nhánh đang thiết lập (đủ mọi điểm trung gian & openTail)
   const loadDraftBranchRouteCoords = useCallback(async () => {
-    if (!splitStopId || !selectedPlace) {
+    const splitStop = mainStops.find((s) => isSameId(s.destinationId, splitStopId));
+    if (!splitStop) {
       setActiveBranchRouteCoords([]);
       return;
     }
 
-    const splitStop = mainStops.find((s) => s.destinationId === splitStopId);
-    if (!splitStop || !autoMergeStop) return;
+    const orderedPoints: Array<{
+      lat: number;
+      lng: number;
+      destinationId?: string;
+      place_id?: string;
+    }> = [
+      { lat: splitStop.lat, lng: splitStop.lng, destinationId: splitStop.destinationId },
+      ...draftBranchStops.map((st) => ({
+        lat: st.lat,
+        lng: st.lng,
+        destinationId: st.destinationId,
+        place_id: st.place_id,
+      })),
+    ];
+
+    if (!isOpenTail && selectedMergeStop && !isSameId(selectedMergeStop.destinationId, splitStop.destinationId)) {
+      orderedPoints.push({
+        lat: selectedMergeStop.lat,
+        lng: selectedMergeStop.lng,
+        destinationId: selectedMergeStop.destinationId,
+      });
+    }
+
+    if (orderedPoints.length < 2 || (draftBranchStops.length === 0 && isOpenTail)) {
+      setActiveBranchRouteCoords([]);
+      return;
+    }
 
     const reqId = ++previewSeqRef.current;
 
     try {
-      const placeId = String(selectedPlace.place_id || '').trim();
-      const isSyntheticPin = isInvalidGoongPlaceId(placeId);
-
-      if (tripId && !isSyntheticPin && splitStop.destinationId) {
+      if (tripId) {
         try {
-          const ensured = await planningService.ensureLocation(placeId);
-          if (ensured.locationId) {
-            const points: Array<{ destinationId?: string; locationId?: string }> = [
-              { destinationId: splitStop.destinationId },
-              { locationId: ensured.locationId },
-            ];
-            if (autoMergeStop.destinationId && autoMergeStop.destinationId !== splitStop.destinationId) {
-              points.push({ destinationId: autoMergeStop.destinationId });
+          const apiPoints: Array<{ destinationId?: string; locationId?: string }> = [];
+          let canUseCompute = true;
+          for (const pt of orderedPoints) {
+            if (pt.destinationId) {
+              apiPoints.push({ destinationId: pt.destinationId });
+            } else {
+              const placeId = String(pt.place_id || '').trim();
+              if (isInvalidGoongPlaceId(placeId)) {
+                canUseCompute = false;
+                break;
+              }
+              const ensured = await planningService.ensureLocation(placeId);
+              if (!ensured?.locationId) {
+                canUseCompute = false;
+                break;
+              }
+              apiPoints.push({ locationId: ensured.locationId });
             }
+          }
 
-            const computed = await tripService.computeAdhocBranch(tripId, points);
+          if (canUseCompute && apiPoints.length >= 2) {
+            const computed = await tripService.computeAdhocBranch(tripId, apiPoints);
             if (reqId !== previewSeqRef.current) return;
 
             const legs = Array.isArray(computed?.legs) ? computed.legs : [];
             const decoded: [number, number][] = [];
-
             for (const leg of legs) {
               if (leg.polyline) {
                 decoded.push(...decodePolyline(leg.polyline));
               }
             }
-
             if (decoded.length >= 2) {
               setActiveBranchRouteCoords(decoded);
               return;
@@ -357,41 +488,38 @@ export default function CreateBranchScreen() {
         }
       }
 
-      const [leg1, leg2] = await Promise.all([
-        goongMapService.getDirections(
-          { lat: splitStop.lat, lng: splitStop.lng },
-          { lat: selectedPlace.lat, lng: selectedPlace.lng },
-          'bike'
-        ),
-        goongMapService.getDirections(
-          { lat: selectedPlace.lat, lng: selectedPlace.lng },
-          { lat: autoMergeStop.lat, lng: autoMergeStop.lng },
-          'bike'
-        ),
-      ]);
+      const legPromises = [];
+      for (let i = 0; i < orderedPoints.length - 1; i++) {
+        const a = orderedPoints[i];
+        const b = orderedPoints[i + 1];
+        legPromises.push(
+          goongMapService.getDirections({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: b.lng }, 'bike')
+        );
+      }
+      const legsRes = await Promise.all(legPromises);
       if (reqId !== previewSeqRef.current) return;
 
       let combined: [number, number][] = [];
-      if (leg1?.coords) combined = combined.concat(leg1.coords);
-      if (leg2?.coords) combined = combined.concat(leg2.coords);
+      legsRes.forEach((leg, i) => {
+        if (leg?.coords && leg.coords.length > 0) {
+          combined = combined.concat(leg.coords);
+        } else {
+          combined.push(
+            [orderedPoints[i].lng, orderedPoints[i].lat],
+            [orderedPoints[i + 1].lng, orderedPoints[i + 1].lat]
+          );
+        }
+      });
 
-      if (combined.length === 0) {
-        combined = [
-          [splitStop.lng, splitStop.lat],
-          [selectedPlace.lng, selectedPlace.lat],
-          [autoMergeStop.lng, autoMergeStop.lat],
-        ];
+      if (combined.length < 2) {
+        combined = orderedPoints.map((pt) => [pt.lng, pt.lat]);
       }
       setActiveBranchRouteCoords(combined);
     } catch {
       if (reqId !== previewSeqRef.current) return;
-      setActiveBranchRouteCoords([
-        [splitStop.lng, splitStop.lat],
-        [selectedPlace.lng, selectedPlace.lat],
-        [autoMergeStop.lng, autoMergeStop.lat],
-      ]);
+      setActiveBranchRouteCoords(orderedPoints.map((pt) => [pt.lng, pt.lat]));
     }
-  }, [tripId, splitStopId, selectedPlace, autoMergeStop, mainStops]);
+  }, [tripId, splitStopId, draftBranchStops, isOpenTail, selectedMergeStop, mainStops]);
 
   useEffect(() => {
     void loadDraftBranchRouteCoords();
@@ -403,6 +531,7 @@ export default function CreateBranchScreen() {
   // Xử lý tìm kiếm Goong Place
   const handleSearchTextChange = (text: string) => {
     setSearchQuery(text);
+    setPlaceSearchError(null);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     const seq = ++searchReqSeqRef.current;
 
@@ -418,15 +547,71 @@ export default function CreateBranchScreen() {
         const results = await goongMapService.searchPlaces(text.trim());
         if (seq !== searchReqSeqRef.current) return;
         setPredictions(results || []);
-      } catch {
+        if (!results || results.length === 0) {
+          setPlaceSearchError('Không tìm thấy gợi ý phù hợp. Bạn có thể giữ tay trên bản đồ để chọn điểm.');
+        }
+      } catch (err: unknown) {
         if (seq !== searchReqSeqRef.current) return;
         setPredictions([]);
+        setPlaceSearchError(
+          getTripErrorMessage(err, 'Không thể tìm địa điểm lúc này. Bạn có thể giữ tay trên bản đồ để chọn điểm.')
+        );
       } finally {
         if (seq === searchReqSeqRef.current) {
           setIsSearching(false);
         }
       }
     }, 350);
+  };
+
+  const appendDraftStop = useCallback(
+    (point: BranchStopPoint) => {
+      const isDuplicateWithEnds =
+        (point.destinationId && isSameId(point.destinationId, splitStopId)) ||
+        (!isOpenTail && point.destinationId && isSameId(point.destinationId, mergeStopId));
+      if (isDuplicateWithEnds) {
+        showToast('Điểm này trùng với điểm tách hoặc điểm nhập');
+        return false;
+      }
+
+      let added = false;
+      setDraftBranchStops((prev) => {
+        const exists = prev.some((item) => {
+          if (point.destinationId && item.destinationId) {
+            return isSameId(point.destinationId, item.destinationId);
+          }
+          if (point.place_id && item.place_id && point.place_id === item.place_id) {
+            return true;
+          }
+          return (
+            Math.abs(item.lat - point.lat) < 0.00005 &&
+            Math.abs(item.lng - point.lng) < 0.00005 &&
+            item.name.trim().toLowerCase() === point.name.trim().toLowerCase()
+          );
+        });
+        if (exists) {
+          return prev;
+        }
+        added = true;
+        return [...prev, point];
+      });
+
+      if (!added) {
+        showToast('Điểm này đã có trong nhánh');
+        return false;
+      }
+      if (!branchPurpose) {
+        const autoLabel = `Khám phá & tham quan ${point.name}`;
+        setBranchPurpose(autoLabel);
+        setBranchName(autoLabel);
+      }
+      return true;
+    },
+    [splitStopId, isOpenTail, mergeStopId, branchPurpose]
+  );
+
+  const handleRemoveDraftStop = (index: number) => {
+    setDraftBranchStops((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   // Chọn địa điểm từ kết quả tìm kiếm Goong
@@ -437,13 +622,16 @@ export default function CreateBranchScreen() {
       const detail = await goongMapService.getPlaceDetail(p.place_id);
       if (detail && Number.isFinite(detail.lat) && Number.isFinite(detail.lng)) {
         succeeded = true;
-        setSelectedPlace({
+        const point: BranchStopPoint = {
           place_id: p.place_id,
           name: detail.name || p.structured_formatting?.main_text || p.description,
           address: detail.address || p.structured_formatting?.secondary_text || '',
           lat: detail.lat,
           lng: detail.lng,
-        });
+        };
+        if (appendDraftStop(point)) {
+          showToast(`Đã thêm điểm: ${point.name}`);
+        }
       } else {
         Alert.alert(
           'Không tìm thấy tọa độ',
@@ -462,14 +650,8 @@ export default function CreateBranchScreen() {
       setIsSearching(false);
       setPredictions([]);
       if (succeeded) {
-        setSearchQuery(p.structured_formatting?.main_text || p.description);
+        setSearchQuery('');
       }
-    }
-
-    if (!branchPurpose) {
-      const autoLabel = `Khám phá & tham quan ${p.structured_formatting?.main_text || p.description}`;
-      setBranchPurpose(autoLabel);
-      setBranchName(autoLabel);
     }
   };
 
@@ -479,24 +661,23 @@ export default function CreateBranchScreen() {
       try {
         const place = await goongMapService.reverseGeocode(coord.lat, coord.lng);
         if (place) {
-          setSelectedPlace({
+          const point: BranchStopPoint = {
             place_id: place.place_id,
             name: place.name,
             address: place.address,
             lat: place.lat,
             lng: place.lng,
-          });
-          setSearchQuery(place.name);
-          if (!branchPurpose) {
-            setBranchPurpose(`Khám phá & tham quan ${place.name}`);
+          };
+          setPlaceSearchError(null);
+          if (appendDraftStop(point)) {
+            showToast(`Đã thêm điểm: ${place.name}`);
           }
-          showToast(`Đã chọn: ${place.name}`);
         }
       } catch {
         // Bỏ qua lỗi khi giữ bản đồ
       }
     },
-    [branchPurpose]
+    [appendDraftStop]
   );
 
   // Toggle chọn thành viên cho nhánh hiện tại (Chặn nếu đã thuộc nhánh khác)
@@ -528,43 +709,105 @@ export default function CreateBranchScreen() {
     }
   };
 
-  // Nút "+ THÊM NHÁNH KHÁC"
-  const handleAddNewBranchDraft = () => {
-    if (!selectedPlace) {
-      Alert.alert('Chưa chọn điểm đến', 'Vui lòng chọn địa điểm đến cho nhánh hiện tại trước khi thêm nhánh khác.');
-      return;
+  const resetBranchForm = (nextIdxOverride?: number) => {
+    const nextIdx = nextIdxOverride ?? savedBranches.length + 1;
+    setEditingBranchId(null);
+    setBranchName(`Nhánh ${nextIdx}`);
+    setBranchPurpose('');
+    setDraftBranchStops([]);
+    setSearchQuery('');
+    setPredictions([]);
+    setPlaceSearchError(null);
+    setSelectedMemberIds([]);
+    setIsOpenTail(false);
+    setSelectedColor(BRANCH_PALETTES[(nextIdx - 1) % BRANCH_PALETTES.length].hex);
+    setActiveBranchRouteCoords([]);
+    if (mainStops.length >= 2) {
+      const defaultSplit = mainStops[0].destinationId;
+      const defaultMerge = mainStops[1].destinationId;
+      setSplitStopId(defaultSplit);
+      setMergeStopId(defaultMerge);
     }
+  };
+
+  const handleEditSavedBranch = (branch: ConfiguredBranch) => {
+    setEditingBranchId(branch.id);
+    setSplitStopId(branch.splitStopId);
+    setIsOpenTail(Boolean(branch.openTail));
+    setMergeStopId(branch.openTail ? '' : branch.mergeStopId || '');
+    setDraftBranchStops(
+      Array.isArray(branch.branchStops)
+        ? branch.branchStops
+        : branch.destination
+          ? [branch.destination]
+          : []
+    );
+    setBranchName(branch.name || '');
+    setBranchPurpose(branch.purpose || '');
+    setSelectedColor(branch.color || BRANCH_PALETTES[0].hex);
+    setSelectedMemberIds(Array.isArray(branch.memberIds) ? branch.memberIds : []);
+    setActiveBranchRouteCoords(Array.isArray(branch.routeCoords) ? branch.routeCoords : []);
+    setSearchQuery('');
+    setPredictions([]);
+    setPlaceSearchError(null);
+    showToast(`Đang sửa: ${branch.name}`);
+  };
+
+  const buildBranchFromForm = (id: string, fallbackIndex: number): ConfiguredBranch => {
+    const firstStop = draftBranchStops[0] || {
+      place_id: '',
+      destinationId: selectedMergeStop?.destinationId,
+      name: selectedMergeStop?.name || 'Điểm nhập lại',
+      lat: selectedMergeStop?.lat || 0,
+      lng: selectedMergeStop?.lng || 0,
+    };
+    const displayLabel =
+      branchPurpose.trim() ||
+      `Nhánh ${fallbackIndex} - ${firstStop.name}`;
+    return {
+      id,
+      name: displayLabel,
+      purpose: branchPurpose.trim() || `Khám phá ${firstStop.name}`,
+      color: selectedColor,
+      splitStopId,
+      destination: firstStop,
+      branchStops: draftBranchStops,
+      mergeStopId: isOpenTail ? '' : selectedMergeStop?.destinationId || mergeStopId,
+      openTail: isOpenTail,
+      memberIds: selectedMemberIds,
+      routeCoords: activeBranchRouteCoords,
+    };
+  };
+
+  // Nút "+ THÊM NHÁNH KHÁC" / "Cập nhật nhánh này"
+  const handleAddNewBranchDraft = () => {
     if (!splitStopId) {
       Alert.alert('Chưa chọn điểm tách', 'Vui lòng chọn trạm tách nhánh từ lộ trình chính.');
       return;
     }
+    if (!isOpenTail && (!selectedMergeStop || isSameId(selectedMergeStop.destinationId, splitStopId))) {
+      Alert.alert('Chưa chọn điểm nhập lại', 'Vui lòng chọn trạm nhập lại tuyến chính hoặc bật "Nhánh kết thúc riêng".');
+      return;
+    }
+    if (draftBranchStops.length === 0 && !(!isOpenTail && editingBranchId && selectedMergeStop)) {
+      Alert.alert('Chưa chọn điểm đến', 'Vui lòng thêm ít nhất 1 địa điểm dừng cho nhánh hiện tại.');
+      return;
+    }
 
-    const displayLabel = branchPurpose.trim() || `Nhánh ${savedBranches.length + 1} - ${selectedPlace.name}`;
-    const currentDraft: ConfiguredBranch = {
-      id: `draft-${Date.now()}`,
-      name: displayLabel,
-      purpose: branchPurpose.trim() || `Khám phá ${selectedPlace.name}`,
-      color: selectedColor,
-      splitStopId,
-      destination: selectedPlace,
-      mergeStopId: autoMergeStop?.destinationId || '',
-      memberIds: selectedMemberIds,
-      routeCoords: activeBranchRouteCoords,
-    };
+    if (editingBranchId) {
+      const idx = savedBranches.findIndex((b) => isSameId(b.id, editingBranchId));
+      const updatedBranch = buildBranchFromForm(editingBranchId, idx >= 0 ? idx + 1 : savedBranches.length + 1);
+      const updated = savedBranches.map((b) => (isSameId(b.id, editingBranchId) ? updatedBranch : b));
+      setSavedBranches(updated);
+      resetBranchForm(updated.length + 1);
+      showToast('Đã cập nhật nhánh');
+      return;
+    }
 
+    const currentDraft = buildBranchFromForm(`draft-${Date.now()}`, savedBranches.length + 1);
     const updated = [...savedBranches, currentDraft];
     setSavedBranches(updated);
-
-    // Chuẩn bị form cho nhánh tiếp theo
-    const nextIdx = updated.length + 1;
-    setBranchName(`Nhánh ${nextIdx}`);
-    setBranchPurpose('');
-    setSelectedPlace(null);
-    setSearchQuery('');
-    setSelectedMemberIds([]);
-    setSelectedColor(BRANCH_PALETTES[(nextIdx - 1) % BRANCH_PALETTES.length].hex);
-    setActiveBranchRouteCoords([]);
-
+    resetBranchForm(updated.length + 1);
     showToast('Đã thêm nhánh');
   };
 
@@ -573,7 +816,7 @@ export default function CreateBranchScreen() {
     const target = savedBranches.find((b) => b.id === branchId);
     Alert.alert(
       'Xoá nhánh hành trình',
-      `Xoá "${target?.name || 'nhánh này'}"? Nhấn "Lưu lộ trình đa nhánh" để hoàn tất cập nhật lên máy chủ.`,
+      `Xoá "${target?.name || 'nhánh này'}"? Nhấn "Lưu lộ trình đa nhánh" để áp dụng thay đổi.`,
       [
         { text: 'Huỷ', style: 'cancel' },
         {
@@ -581,6 +824,9 @@ export default function CreateBranchScreen() {
           style: 'destructive',
           onPress: () => {
             setSavedBranches((prev) => prev.filter((b) => b.id !== branchId));
+            if (editingBranchId && isSameId(editingBranchId, branchId)) {
+              resetBranchForm();
+            }
             showToast('Đã xoá nhánh');
           },
         },
@@ -601,88 +847,131 @@ export default function CreateBranchScreen() {
       return;
     }
 
-    // Thu thập tất cả các nhánh (cả các nhánh đã lưu và nhánh hiện tại trên form nếu đã chọn địa điểm)
+    // Thu thập tất cả các nhánh (cập nhật đúng chỗ nếu đang sửa nhánh có sẵn, không nhân đôi)
     const allBranches = [...savedBranches];
-    if (selectedPlace && splitStopId) {
-      const displayLabel = branchPurpose.trim() || `Nhánh ${allBranches.length + 1} - ${selectedPlace.name}`;
-      allBranches.push({
-        id: `draft-${Date.now()}`,
-        name: displayLabel,
-        purpose: branchPurpose.trim() || `Khám phá ${selectedPlace.name}`,
-        color: selectedColor,
-        splitStopId,
-        destination: selectedPlace,
-        mergeStopId: autoMergeStop?.destinationId || '',
-        memberIds: selectedMemberIds,
-        routeCoords: activeBranchRouteCoords,
-      });
+    if (editingBranchId) {
+      const editIdx = allBranches.findIndex((b) => isSameId(b.id, editingBranchId));
+      if (
+        editIdx >= 0 &&
+        splitStopId &&
+        (draftBranchStops.length > 0 || (!isOpenTail && selectedMergeStop))
+      ) {
+        allBranches[editIdx] = buildBranchFromForm(editingBranchId, editIdx + 1);
+      }
+    } else if (draftBranchStops.length > 0 && splitStopId) {
+      allBranches.push(buildBranchFromForm(`draft-${Date.now()}`, allBranches.length + 1));
+    }
+
+    if (allBranches.length === 0 && initialBranchCountRef.current === 0) {
+      Alert.alert(
+        'Chưa chọn điểm nhánh',
+        'Vui lòng chọn ít nhất một địa điểm đến cho nhánh rẽ trước khi lưu.'
+      );
+      return;
     }
 
     isSavingRef.current = true;
     try {
       setIsSubmitting(true);
 
-      // 1. Resolve & Fork destination cho từng nhánh mới (nếu chưa có destinationId)
+      // 1. Resolve & Fork toàn bộ các điểm dừng của từng nhánh (giữ nguyên thứ tự nhiều điểm & openTail)
+      const resolveSinglePoint = async (pt: BranchStopPoint): Promise<string> => {
+        if (pt.destinationId) return pt.destinationId;
+        const resolved = await planningService.resolveWaypointLocationId(pt);
+        if (resolved?.locationId) {
+          const forkRes = await planningService.forkLocation(resolved.locationId, {
+            name: pt.name,
+            stayOverTime: 0,
+          });
+          return forkRes.destinationId;
+        }
+        if (
+          Number.isFinite(Number(pt.lat)) &&
+          Number.isFinite(Number(pt.lng)) &&
+          !(Number(pt.lat) === 0 && Number(pt.lng) === 0)
+        ) {
+          const created = await planningService.createCustomDestination({
+            tripId,
+            name: pt.name || 'Điểm nhánh',
+            lat: Number(pt.lat),
+            lng: Number(pt.lng),
+            stayOverTime: 0,
+          });
+          return created.destinationId;
+        }
+        throw new Error(
+          `Không tìm thấy vị trí hợp lệ cho "${pt.name}". Vui lòng chọn lại địa điểm từ gợi ý tìm kiếm.`
+        );
+      };
+
       const resolvedBranches: Array<{
         name: string;
         purpose: string;
         color: string;
         splitStopId: string;
-        destinationId: string;
-        extraDestinationIds: string[];
+        stopDestinationIds: string[];
         mergeStopId: string;
+        openTail: boolean;
         memberIds: string[];
       }> = [];
 
       for (const b of allBranches) {
-        let destId = b.destination.destinationId || '';
-        if (!destId) {
-          const resolved = await planningService.resolveWaypointLocationId(b.destination);
-          if (!resolved?.locationId) {
-            throw new Error(`Không tìm thấy mã địa điểm hợp lệ cho "${b.destination.name}". Vui lòng chọn lại địa điểm từ gợi ý tìm kiếm.`);
+        const rawStops = Array.isArray(b.branchStops) ? b.branchStops : b.destination ? [b.destination] : [];
+        const stopDestIds: string[] = [];
+        for (const pt of rawStops) {
+          const destId = await resolveSinglePoint(pt);
+          if (destId && !stopDestIds.some((id) => isSameId(id, destId))) {
+            stopDestIds.push(destId);
           }
-          const forkRes = await planningService.forkLocation(resolved.locationId, {
-            name: b.destination.name,
-            stayOverTime: 0,
-          });
-          destId = forkRes.destinationId;
         }
-
-        const extraIds = Array.isArray((b as { extraDestinationIds?: string[] }).extraDestinationIds)
-          ? (b as { extraDestinationIds?: string[] }).extraDestinationIds!
-          : [];
 
         resolvedBranches.push({
           name: b.name,
           purpose: b.purpose,
           color: b.color,
           splitStopId: b.splitStopId,
-          destinationId: destId,
-          extraDestinationIds: extraIds,
-          mergeStopId: b.mergeStopId,
+          stopDestinationIds: stopDestIds,
+          mergeStopId: b.openTail ? '' : b.mergeStopId,
+          openTail: Boolean(b.openTail),
           memberIds: b.memberIds,
         });
       }
 
-      // 2. Xây dựng đồ thị nhánh (Branch Graph) chuẩn Backend
+      // 2. Xây dựng đồ thị nhánh (Branch Graph) chuẩn Backend — bảo toàn toàn bộ điểm trung gian, mergeStopId và openTail
       const branchArrays: string[][] = [mainDestIds];
       const openTailArray: boolean[] = [false];
 
       for (const rb of resolvedBranches) {
-        let mergeId = rb.mergeStopId;
-        if (!mergeId || mergeId === rb.splitStopId) {
-          const splitIdx = mainDestIds.indexOf(rb.splitStopId);
-          mergeId =
-            splitIdx >= 0 && splitIdx + 1 < mainDestIds.length
-              ? mainDestIds[splitIdx + 1]
-              : mainDestIds[0] === rb.splitStopId
-                ? mainDestIds[mainDestIds.length - 1]
-                : mainDestIds[0];
-        }
-        const uniqueStopIds = [rb.splitStopId, rb.destinationId, ...rb.extraDestinationIds, mergeId].filter(
-          (id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx
-        );
-        if (uniqueStopIds.length >= 2) {
+        if (rb.openTail) {
+          const uniqueStopIds = [rb.splitStopId, ...rb.stopDestinationIds].filter(
+            (id, idx, arr) => Boolean(id) && arr.findIndex((x) => isSameId(x, id)) === idx
+          );
+          if (uniqueStopIds.length < 2) {
+            throw new Error(`Nhánh "${rb.name}" (kết thúc riêng) cần tối thiểu 1 điểm dừng ngoài điểm tách.`);
+          }
+          branchArrays.push(uniqueStopIds);
+          openTailArray.push(true);
+        } else {
+          let mergeId = rb.mergeStopId;
+          const validMerge =
+            Boolean(mergeId) &&
+            !isSameId(mergeId, rb.splitStopId) &&
+            mainDestIds.some((id) => isSameId(id, mergeId));
+          if (!validMerge) {
+            const splitIdx = mainDestIds.findIndex((id) => isSameId(id, rb.splitStopId));
+            mergeId =
+              splitIdx >= 0 && splitIdx + 1 < mainDestIds.length
+                ? mainDestIds[splitIdx + 1]
+                : isSameId(mainDestIds[0], rb.splitStopId)
+                  ? mainDestIds[mainDestIds.length - 1]
+                  : mainDestIds[0];
+          }
+          const uniqueStopIds = [rb.splitStopId, ...rb.stopDestinationIds, mergeId].filter(
+            (id, idx, arr) => Boolean(id) && arr.findIndex((x) => isSameId(x, id)) === idx
+          );
+          if (uniqueStopIds.length < 2) {
+            throw new Error(`Nhánh "${rb.name}" không đủ điểm dừng hợp lệ.`);
+          }
           branchArrays.push(uniqueStopIds);
           openTailArray.push(false);
         }
@@ -691,56 +980,90 @@ export default function CreateBranchScreen() {
       // 3. PUT /v1/trips/:tripId/graph để lưu cấu trúc đồ thị (PUT sẽ xoá sạch UUID nhánh cũ & reset assignedBranchId!)
       const savedGraph = await tripService.setTripGraph(tripId, branchArrays, openTailArray);
 
-      // 4. POST /v1/trips/:tripId/travels để backend tự động tính route, distance, duration & polyline qua Goong
-      await tripService.computeStoredTravels(tripId);
-
-      // 5. Cập nhật metadata & gán lại toàn bộ thành viên (sub-branch trước, nhánh chính cho phần còn lại kể cả Trưởng đoàn!)
+      // 4. POST /v1/trips/:tripId/travels (tách try/catch để lỗi/timeout tính đường không làm mất metadata & phân công thành viên)
       const warnings: string[] = [];
+      try {
+        await tripService.computeStoredTravels(tripId);
+      } catch (computeErr: unknown) {
+        warnings.push(
+          `Chưa tính xong đường đi chi tiết: ${getTripErrorMessage(computeErr, 'Vui lòng mở lại chi tiết chuyến đi để cập nhật.')}`
+        );
+      }
+
+      // 5. Ghép nhánh thật theo cấu trúc split/openTail/stops (tránh lệch index khi BE tạo nhánh ma 0 trạm!)
       const subAssignedIds = new Set<string>();
       const validBranchIds = new Set<string>();
-      const mainBranchId = savedGraph?.branches?.[0]?.id;
+      const savedPartition = partitionTripGraphBranches(savedGraph?.branches);
+      const mainBranchId = savedPartition.mainBranch?.id;
       if (mainBranchId) validBranchIds.add(mainBranchId);
 
-      if (savedGraph?.branches) {
-        for (let i = 1; i < savedGraph.branches.length; i++) {
-          const backendBranch = savedGraph.branches[i];
-          const frontendBranch = resolvedBranches[i - 1];
-          if (backendBranch && frontendBranch) {
-            validBranchIds.add(backendBranch.id);
-            const validColor = HEX_COLOR_REGEX.test(frontendBranch.color)
-              ? frontendBranch.color
-              : BRANCH_PALETTES[(i - 1) % BRANCH_PALETTES.length].hex;
-            try {
-              await tripService.updateBranchMetadata(tripId, backendBranch.id, {
-                description: frontendBranch.purpose,
-                color: validColor,
-              });
-            } catch {
-              warnings.push(`Chưa cập nhật được mô tả/màu cho nhánh ${i}.`);
-            }
+      const usedRealBranchIds = new Set<string>();
+      const realSubBranches = savedPartition.subBranches.map((item) => item.branch);
 
-            if (frontendBranch.memberIds.length > 0) {
-              const assignRes = await Promise.allSettled(
-                frontendBranch.memberIds.map((userId) =>
-                  tripService.assignMemberToBranch(tripId, userId, backendBranch.id)
-                )
-              );
-              assignRes.forEach((r, idx) => {
-                if (r.status === 'fulfilled') {
-                  subAssignedIds.add(frontendBranch.memberIds[idx].toLowerCase());
-                } else {
-                  warnings.push(`Chưa phân công được 1 thành viên vào nhánh ${i}.`);
-                }
-              });
-            }
+      for (let i = 0; i < resolvedBranches.length; i++) {
+        const frontendBranch = resolvedBranches[i];
+        const firstDestId = frontendBranch.stopDestinationIds[0];
+        let matchedBackend = realSubBranches.find(
+          (b) =>
+            !usedRealBranchIds.has(b.id) &&
+            Boolean(!b.mergeToDestinationId) === frontendBranch.openTail &&
+            isSameId(b.splitFromDestinationId, frontendBranch.splitStopId) &&
+            (!firstDestId ||
+              (Array.isArray(b.stops) &&
+                b.stops.some((s) => isSameId(s.destinationId, firstDestId))))
+        );
+        if (!matchedBackend && firstDestId) {
+          matchedBackend = realSubBranches.find(
+            (b) =>
+              !usedRealBranchIds.has(b.id) &&
+              Array.isArray(b.stops) &&
+              b.stops.some((s) => isSameId(s.destinationId, firstDestId))
+          );
+        }
+        if (!matchedBackend) {
+          matchedBackend = realSubBranches.find((b) => !usedRealBranchIds.has(b.id));
+        }
+
+        if (matchedBackend) {
+          usedRealBranchIds.add(matchedBackend.id);
+          validBranchIds.add(matchedBackend.id);
+          const validColor = HEX_COLOR_REGEX.test(frontendBranch.color)
+            ? frontendBranch.color
+            : BRANCH_PALETTES[i % BRANCH_PALETTES.length].hex;
+          try {
+            await tripService.updateBranchMetadata(tripId, matchedBackend.id, {
+              description: frontendBranch.purpose,
+              color: validColor,
+            });
+          } catch (metaErr: unknown) {
+            warnings.push(
+              `Chưa cập nhật được mô tả/màu cho nhánh ${i + 1}: ${getTripErrorMessage(metaErr, 'Vui lòng thử lại sau.')}`
+            );
+          }
+
+          if (frontendBranch.memberIds.length > 0) {
+            const assignRes = await Promise.allSettled(
+              frontendBranch.memberIds.map((userId) =>
+                tripService.assignMemberToBranch(tripId, userId, matchedBackend!.id)
+              )
+            );
+            assignRes.forEach((r, idx) => {
+              if (r.status === 'fulfilled') {
+                subAssignedIds.add(frontendBranch.memberIds[idx].toLowerCase());
+              } else {
+                warnings.push(
+                  `Chưa phân công được thành viên vào nhánh ${i + 1}: ${getTripErrorMessage(r.reason, 'Vui lòng thử lại.')}`
+                );
+              }
+            });
           }
         }
       }
 
       // 6. Tải lại graph & members mới nhất, sau đó gán toàn bộ thành viên chưa có nhánh vào nhánh chính!
       const [latestGraph, latestMembersRaw] = await Promise.all([
-        tripService.getTripGraph(tripId),
-        tripService.getTripMembers(tripId),
+        tripService.getTripGraph(tripId).catch(() => savedGraph),
+        tripService.getTripMembers(tripId).catch(() => []),
       ]);
 
       if (mainBranchId) {
@@ -758,12 +1081,10 @@ export default function CreateBranchScreen() {
         }
       }
 
-      const latestMembers = await tripService.getTripMembers(tripId);
-      if (latestGraph?.branches) {
-        const subBranches = latestGraph.branches.slice(1).filter((b) => {
-          return (b.stops && b.stops.length >= 2) || (b.travels && b.travels.length > 0);
-        });
-        const formattedBranches = subBranches.map((b, idx) => {
+      const latestMembers = await tripService.getTripMembers(tripId).catch(() => latestMembersRaw);
+      const latestPartition = partitionTripGraphBranches(latestGraph?.branches);
+      if (latestPartition.subBranches.length > 0) {
+        const formattedBranches = latestPartition.subBranches.map(({ branch: b }, idx) => {
           const coords: [number, number][] = [];
           if (b.travels && b.travels.length > 0) {
             b.travels.forEach((t) => {
@@ -795,12 +1116,14 @@ export default function CreateBranchScreen() {
           };
         });
         runtimeTripBranchesCache.set(tripId, formattedBranches);
+      } else {
+        runtimeTripBranchesCache.set(tripId, []);
       }
 
       const successMsg =
         resolvedBranches.length === 0
           ? 'Đã xoá các nhánh phụ và giữ lại tuyến chính.'
-          : `Đã lưu thành công ${resolvedBranches.length} nhánh hành trình vào hệ thống!`;
+          : `Đã lưu thành công ${resolvedBranches.length} nhánh hành trình.`;
       const fullMsg = warnings.length > 0 ? `${successMsg}\n\nLưu ý:\n${warnings.join('\n')}` : successMsg;
 
       if (warnings.length > 0) {
@@ -831,8 +1154,9 @@ export default function CreateBranchScreen() {
   const allPreviewBranches = useMemo<MapBranchRoute[]>(() => {
     const list: MapBranchRoute[] = [];
 
-    // Các nhánh đã thêm vào danh sách
+    // Các nhánh đã thêm vào danh sách (loại trừ nhánh đang mở sửa để bản xem trước không vẽ chồng)
     savedBranches.forEach((b) => {
+      if (editingBranchId && isSameId(b.id, editingBranchId)) return;
       if (b.routeCoords && b.routeCoords.length >= 2) {
         list.push({
           id: b.id,
@@ -846,7 +1170,7 @@ export default function CreateBranchScreen() {
     // Nhánh hiện tại đang chỉnh sửa
     if (activeBranchRouteCoords.length >= 2) {
       list.push({
-        id: 'active-branch',
+        id: editingBranchId || 'active-branch',
         name: branchName || 'Nhánh đang tạo',
         color: selectedColor,
         coords: activeBranchRouteCoords,
@@ -854,7 +1178,7 @@ export default function CreateBranchScreen() {
     }
 
     return list;
-  }, [savedBranches, activeBranchRouteCoords, branchName, selectedColor]);
+  }, [savedBranches, editingBranchId, activeBranchRouteCoords, branchName, selectedColor]);
 
   // Tuyến đường thực tế tính toán từ Goong Directions nếu chuyến đi chưa lưu polyline
   const [mainRouteRoadCoords, setMainRouteRoadCoords] = useState<[number, number][]>([]);
@@ -864,9 +1188,9 @@ export default function CreateBranchScreen() {
     let isCurrent = true;
 
     // 1. Nếu backend đã có polyline từ travels của nhánh chính
-    if (tripGraph?.branches?.[0]?.travels && tripGraph.branches[0].travels.length > 0) {
+    if (mainBranchFromGraph?.travels && mainBranchFromGraph.travels.length > 0) {
       let coords: [number, number][] = [];
-      tripGraph.branches[0].travels.forEach((t) => {
+      mainBranchFromGraph.travels.forEach((t) => {
         if (t?.polyline) {
           coords = coords.concat(decodePolyline(t.polyline));
         }
@@ -923,14 +1247,14 @@ export default function CreateBranchScreen() {
     return () => {
       isCurrent = false;
     };
-  }, [tripGraph, trip?.waypoints, mainStops, tripId]);
+  }, [mainBranchFromGraph, trip?.waypoints, mainStops, tripId]);
 
   // Lấy đường đi chính của chuyến đi (ưu tiên travels polyline đã lưu từ backend)
   const mainTripRouteCoords = useMemo<[number, number][]>(() => {
     // 1. ƯU TIÊN CAO NHẤT: travels polyline từ backend graph đã lưu trong DB
-    if (tripGraph?.branches?.[0]?.travels && tripGraph.branches[0].travels.length > 0) {
+    if (mainBranchFromGraph?.travels && mainBranchFromGraph.travels.length > 0) {
       let coords: [number, number][] = [];
-      tripGraph.branches[0].travels.forEach((t) => {
+      mainBranchFromGraph.travels.forEach((t) => {
         if (t?.polyline) {
           coords = coords.concat(decodePolyline(t.polyline));
         }
@@ -969,7 +1293,7 @@ export default function CreateBranchScreen() {
     }
 
     return [];
-  }, [tripGraph, mainRouteRoadCoords, tripId, trip, mainStops]);
+  }, [mainBranchFromGraph, mainRouteRoadCoords, tripId, trip, mainStops]);
 
   // Các điểm dừng để hiển thị marker trên map xem trước (Ưu tiên các trạm dừng trên backend)
   const previewWaypoints = useMemo<MapWaypoint[]>(() => {
@@ -994,34 +1318,42 @@ export default function CreateBranchScreen() {
       }));
     }
 
-    // Điểm đến của nhánh hiện tại (nếu đã chọn)
-    if (selectedPlace) {
+    // Các điểm dừng của nhánh hiện tại (nếu đã chọn)
+    draftBranchStops.forEach((st, idx) => {
       wps.push({
-        id: 'dest-current',
-        lat: selectedPlace.lat,
-        lng: selectedPlace.lng,
-        name: selectedPlace.name,
-        label: branchName ? `Điểm nhánh: ${branchName}` : `Điểm nhánh: ${selectedPlace.name}`,
+        id: `dest-current-${st.destinationId || idx}`,
+        lat: st.lat,
+        lng: st.lng,
+        name: st.name,
+        label: branchName ? `${branchName} (${idx + 1}): ${st.name}` : `Điểm nhánh ${idx + 1}: ${st.name}`,
         type: 'stop',
       });
-    }
+    });
 
-    // Điểm đến của các nhánh đã cấu hình trong phiên
+    // Điểm đến của các nhánh đã cấu hình trong phiên (trừ nhánh đang mở sửa)
     savedBranches.forEach((b, bIdx) => {
-      if (b.destination && b.destination.lat && b.destination.lng) {
-        wps.push({
-          id: `dest-saved-${b.id || bIdx}`,
-          lat: b.destination.lat,
-          lng: b.destination.lng,
-          name: b.destination.name,
-          label: `${b.name}: ${b.destination.name}`,
-          type: 'stop',
-        });
-      }
+      if (editingBranchId && isSameId(b.id, editingBranchId)) return;
+      const pts = Array.isArray(b.branchStops) && b.branchStops.length > 0
+        ? b.branchStops
+        : b.destination
+          ? [b.destination]
+          : [];
+      pts.forEach((pt, pIdx) => {
+        if (Number.isFinite(pt.lat) && Number.isFinite(pt.lng)) {
+          wps.push({
+            id: `dest-saved-${b.id || bIdx}-${pIdx}`,
+            lat: pt.lat,
+            lng: pt.lng,
+            name: pt.name,
+            label: `${b.name}: ${pt.name}`,
+            type: 'stop',
+          });
+        }
+      });
     });
 
     return wps;
-  }, [mainStops, trip?.waypoints, selectedPlace, branchName, savedBranches]);
+  }, [mainStops, trip?.waypoints, draftBranchStops, branchName, savedBranches, editingBranchId]);
 
   // Tâm toạ độ bản đồ (Ưu tiên điểm xuất phát hoặc toạ độ chặng đầu tiên trên tuyến chính)
   const mapCenter = useMemo<[number, number]>(() => {
@@ -1039,15 +1371,41 @@ export default function CreateBranchScreen() {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={styles.loadingText}>Đang tải lộ trình chuyến đi...</Text>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <LoadingScreen message="Đang tải lộ trình chuyến đi..." />
+      </SafeAreaView>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => navigation.goBack()}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <Ionicons name="arrow-back" size={22} color={colors.heading} />
+          </TouchableOpacity>
+          <View style={styles.headerTitleWrap}>
+            <Text style={styles.headerTitle}>Thiết lập đa nhánh</Text>
+          </View>
+          <View style={{ width: 40 }} />
+        </View>
+        <EmptyState
+          icon="alert-circle-outline"
+          title="Không thể tải lộ trình"
+          subtitle={loadError}
+          actionLabel="Thử lại"
+          onAction={() => void fetchData()}
+        />
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <StatusBar barStyle="dark-content" />
 
       {/* ── HEADER ── */}
@@ -1060,7 +1418,7 @@ export default function CreateBranchScreen() {
           <Ionicons name="arrow-back" size={22} color={colors.heading} />
         </TouchableOpacity>
         <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerTitle}>Thiết Lập Đa Nhánh</Text>
+          <Text style={styles.headerTitle}>Thiết lập đa nhánh</Text>
           {!isKeyboardVisible && (
             <Text style={styles.headerSubtitle}>Tách đường đi & Phân công</Text>
           )}
@@ -1078,6 +1436,7 @@ export default function CreateBranchScreen() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
+          nestedScrollEnabled={true}
         >
           {/* ── THÔNG TIN CHUYẾN ĐI (TÊN, QUÃNG ĐƯỜNG, THÀNH VIÊN) ── */}
           <View style={styles.tripInfoCard}>
@@ -1086,12 +1445,15 @@ export default function CreateBranchScreen() {
                 <Text style={styles.tripInfoName} numberOfLines={1}>
                   {trip?.name || tripGraph?.name || 'Chuyến đi Road2D'}
                 </Text>
-                <Text style={styles.tripInfoSub} numberOfLines={1}>
-                  Tuyến chính: {trip?.waypoints?.[0]?.name || mainStops[0]?.name || 'Xuất phát'} → {trip?.waypoints?.[(trip.waypoints?.length || 1) - 1]?.name || mainStops[mainStops.length - 1]?.name || 'Đích đến'}
-                </Text>
-              </View>
-              <View style={styles.tripBadgePill}>
-                <Text style={styles.tripBadgeText}>Chuyến đi</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3, gap: 4 }}>
+                  <Text style={[styles.tripInfoSub, { marginTop: 0, flexShrink: 1 }]} numberOfLines={1}>
+                    Tuyến chính: {trip?.waypoints?.[0]?.name || mainStops[0]?.name || 'Xuất phát'}
+                  </Text>
+                  <Ionicons name="arrow-forward" size={12} color={colors.textSecondary} />
+                  <Text style={[styles.tripInfoSub, { marginTop: 0, flexShrink: 1 }]} numberOfLines={1}>
+                    {trip?.waypoints?.[(trip?.waypoints?.length || 1) - 1]?.name || mainStops[mainStops.length - 1]?.name || 'Đích đến'}
+                  </Text>
+                </View>
               </View>
             </View>
 
@@ -1164,9 +1526,15 @@ export default function CreateBranchScreen() {
                 <View style={[styles.flowNodeDot, { backgroundColor: selectedColor }]}>
                   <Ionicons name="location" size={13} color="#FFF" />
                 </View>
-                <Text style={styles.flowNodeLabel}>Điểm nhánh</Text>
+                <Text style={styles.flowNodeLabel}>
+                  {draftBranchStops.length > 1 ? `Điểm nhánh (${draftBranchStops.length})` : 'Điểm nhánh'}
+                </Text>
                 <Text style={styles.flowNodeVal} numberOfLines={1}>
-                  {selectedPlace?.name || 'Chưa chọn'}
+                  {draftBranchStops.length > 0
+                    ? draftBranchStops.length > 1
+                      ? `${draftBranchStops[0].name} (+${draftBranchStops.length - 1})`
+                      : draftBranchStops[0].name
+                    : 'Chưa chọn'}
                 </Text>
               </View>
 
@@ -1179,9 +1547,9 @@ export default function CreateBranchScreen() {
               {/* Điểm nhập */}
               <View style={styles.flowNodeItem}>
                 <View style={[styles.flowNodeDot, { backgroundColor: colors.primary }]}>
-                  <Ionicons name="git-merge-outline" size={13} color="#FFF" />
+                  <Ionicons name={isOpenTail ? 'flag-outline' : 'git-merge-outline'} size={13} color="#FFF" />
                 </View>
-                <Text style={styles.flowNodeLabel}>Điểm nhập</Text>
+                <Text style={styles.flowNodeLabel}>{isOpenTail ? 'Kết thúc riêng' : 'Điểm nhập'}</Text>
                 <Text style={styles.flowNodeVal} numberOfLines={1}>
                   {mergeStopName}
                 </Text>
@@ -1193,28 +1561,69 @@ export default function CreateBranchScreen() {
           {savedBranches.length > 0 && (
             <View style={styles.savedBranchesBox}>
               <Text style={styles.savedBranchesTitle}>Các nhánh đã cấu hình ({savedBranches.length})</Text>
-              {savedBranches.map((b, idx) => (
-                <View key={b.id} style={styles.savedBranchItem}>
-                  <View style={[styles.savedBranchColorBar, { backgroundColor: b.color }]} />
-                  <View style={{ flex: 1, paddingVertical: 4 }}>
-                    <Text style={styles.savedBranchName} numberOfLines={1}>
-                      {idx + 1}. {b.name}
-                    </Text>
-                    <Text style={styles.savedBranchSub} numberOfLines={1}>
-                      Tới: {b.destination.name}, {b.memberIds.length} thành viên
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.savedBranchDeleteBtn}
-                    onPress={() => handleRemoveSavedBranch(b.id)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              {savedBranches.map((b, idx) => {
+                const isEditingItem = Boolean(editingBranchId && isSameId(b.id, editingBranchId));
+                const stopList = Array.isArray(b.branchStops) ? b.branchStops : b.destination ? [b.destination] : [];
+                const stopSummary =
+                  stopList.length === 0
+                    ? 'Đi thẳng tới điểm nhập'
+                    : stopList.length > 1
+                      ? `${stopList[0].name} (+${stopList.length - 1} điểm)`
+                      : stopList[0].name;
+                const mergeLabel = b.openTail
+                  ? 'Kết thúc riêng'
+                  : mainStops.find((s) => isSameId(s.destinationId, b.mergeStopId))?.name
+                    ? `Nhập tại: ${mainStops.find((s) => isSameId(s.destinationId, b.mergeStopId))?.name}`
+                    : 'Nhập lại tuyến chính';
+                return (
+                  <View
+                    key={b.id}
+                    style={[styles.savedBranchItem, isEditingItem && styles.savedBranchItemEditing]}
                   >
-                    <Ionicons name="trash-outline" size={18} color="#D32F2F" />
-                  </TouchableOpacity>
-                </View>
-              ))}
+                    <View style={[styles.savedBranchColorBar, { backgroundColor: b.color }]} />
+                    <View style={{ flex: 1, paddingVertical: 4 }}>
+                      <Text style={styles.savedBranchName} numberOfLines={1}>
+                        {idx + 1}. {b.name}
+                      </Text>
+                      <Text style={styles.savedBranchSub} numberOfLines={1}>
+                        {stopSummary}, {mergeLabel}, {b.memberIds.length} thành viên
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.savedBranchActionBtn}
+                      onPress={() => handleEditSavedBranch(b)}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      accessibilityLabel="Sửa nhánh"
+                    >
+                      <Feather name="edit-2" size={16} color={colors.primary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.savedBranchDeleteBtn}
+                      onPress={() => handleRemoveSavedBranch(b.id)}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                      accessibilityLabel="Xoá nhánh"
+                    >
+                      <Ionicons name="trash-outline" size={18} color="#D32F2F" />
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
             </View>
           )}
+
+          {editingBranchId ? (
+            <View style={styles.editingBanner}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                <Feather name="edit-2" size={14} color={colors.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.editingBannerText} numberOfLines={1}>
+                  Đang chỉnh sửa: {branchName || 'Nhánh đã chọn'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => resetBranchForm()} activeOpacity={0.75}>
+                <Text style={styles.editingBannerCancel}>Huỷ sửa</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           {/* ── BƯỚC 1: CHỌN TRẠM TÁCH NHÁNH ── */}
           <View style={styles.sectionCard}>
@@ -1228,26 +1637,9 @@ export default function CreateBranchScreen() {
               Địa điểm trên tuyến đường chính nơi một nhóm thành viên sẽ bắt đầu rẽ đi riêng.
             </Text>
 
-            {/* Thanh tìm kiếm trạm tách */}
-            <View style={styles.stopSearchBox}>
-              <Ionicons name="search" size={16} color={colors.primary} style={{ marginRight: 8 }} />
-              <TextInput
-                style={styles.stopSearchInput}
-                placeholder="Tìm kiếm trạm tách theo tên..."
-                placeholderTextColor="#A0938C"
-                value={splitStopSearch}
-                onChangeText={setSplitStopSearch}
-              />
-              {splitStopSearch.length > 0 && (
-                <TouchableOpacity onPress={() => setSplitStopSearch('')}>
-                  <Ionicons name="close-circle" size={16} color="#A0938C" />
-                </TouchableOpacity>
-              )}
-            </View>
-
             <View style={styles.chipsRow}>
-              {filteredSplitStops.length > 0 ? (
-                filteredSplitStops.map((stop, idx) => {
+              {eligibleSplitStops.length >= 1 && mainStops.length >= 2 ? (
+                eligibleSplitStops.map((stop, idx) => {
                   const isSelected = stop.destinationId === splitStopId;
                   const originalIdx = mainStops.findIndex((s) => s.destinationId === stop.destinationId);
                   return (
@@ -1269,11 +1661,75 @@ export default function CreateBranchScreen() {
                   );
                 })
               ) : (
-                <Text style={styles.emptyStopsSearchText}>
-                  Không tìm thấy trạm dừng nào khớp với "{splitStopSearch}".
-                </Text>
+                <View style={styles.missingMainRouteBox}>
+                  <Text style={styles.missingMainRouteText}>
+                    Chuyến đi chưa có đủ 2 điểm dừng trên tuyến chính để tách nhánh.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.missingMainRouteBtn}
+                    onPress={() =>
+                      navigation.navigate('CreateRoute', {
+                        attachToTripId: tripId,
+                        initialTripName: trip?.name,
+                      })
+                    }
+                  >
+                    <Text style={styles.missingMainRouteBtnText} numberOfLines={1}>
+                      Thiết lập lộ trình chính
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
+
+            {mainStops.length >= 2 && (
+              <>
+                <TouchableOpacity
+                  style={styles.openTailToggleRow}
+                  onPress={handleToggleOpenTail}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons
+                    name={isOpenTail ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={isOpenTail ? colors.primary : colors.textMuted}
+                    style={{ marginRight: 8 }}
+                  />
+                  <Text style={styles.openTailToggleText}>
+                    Nhánh kết thúc riêng (không nhập lại tuyến chính)
+                  </Text>
+                </TouchableOpacity>
+
+                {!isOpenTail && eligibleMergeStops.length > 0 && (
+                  <View style={styles.mergeStopsBlock}>
+                    <Text style={styles.inputLabel}>Chọn trạm nhập lại tuyến chính</Text>
+                    <View style={styles.chipsRow}>
+                      {eligibleMergeStops.map((stop) => {
+                        const isSelected = isSameId(stop.destinationId, selectedMergeStop?.destinationId);
+                        const originalIdx = mainStops.findIndex((s) => isSameId(s.destinationId, stop.destinationId));
+                        return (
+                          <TouchableOpacity
+                            key={stop.destinationId}
+                            style={[styles.stopChip, isSelected && styles.stopChipActive]}
+                            onPress={() => setMergeStopId(stop.destinationId)}
+                            activeOpacity={0.8}
+                          >
+                            <View style={[styles.stopChipOrder, isSelected && styles.stopChipOrderActive]}>
+                              <Text style={[styles.stopChipOrderText, isSelected && styles.stopChipOrderTextActive]}>
+                                {originalIdx >= 0 ? originalIdx + 1 : 1}
+                              </Text>
+                            </View>
+                            <Text style={[styles.stopChipText, isSelected && styles.stopChipTextActive]} numberOfLines={1}>
+                              {stop.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+              </>
+            )}
           </View>
 
           {/* ── BƯỚC 2: TÌM KIẾM ĐỊA ĐIỂM ĐẾN CỦA NHÁNH ── */}
@@ -1282,10 +1738,10 @@ export default function CreateBranchScreen() {
               <View style={styles.stepBadge}>
                 <Text style={styles.stepBadgeText}>2</Text>
               </View>
-              <Text style={styles.sectionTitle}>Địa điểm đến của nhánh rẽ</Text>
+              <Text style={styles.sectionTitle}>Địa điểm dừng của nhánh rẽ</Text>
             </View>
             <Text style={styles.sectionHint}>
-              Nhập tên địa điểm của nhánh rẽ để chọn điểm nhánh.
+              Tìm và thêm một hoặc nhiều điểm dừng theo thứ tự, hoặc giữ tay trên bản đồ để chọn điểm.
             </Text>
 
             {/* Ô tìm kiếm Goong */}
@@ -1293,8 +1749,8 @@ export default function CreateBranchScreen() {
               <Ionicons name="search" size={18} color={colors.primary} style={{ marginRight: 8 }} />
               <TextInput
                 style={styles.searchInput}
-                placeholder="Nhập tên địa điểm"
-                placeholderTextColor="#A0938C"
+                placeholder="Nhập tên địa điểm để thêm vào nhánh"
+                placeholderTextColor={colors.textMuted}
                 value={searchQuery}
                 onChangeText={handleSearchTextChange}
               />
@@ -1305,15 +1761,17 @@ export default function CreateBranchScreen() {
                   onPress={() => {
                     setSearchQuery('');
                     setPredictions([]);
-                    setSelectedPlace(null);
                   }}
                 >
-                  <Ionicons name="close-circle" size={18} color="#A0938C" />
+                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
                 </TouchableOpacity>
               ) : null}
             </View>
 
             {/* Danh sách kết quả gợi ý */}
+            {placeSearchError ? (
+              <Text style={styles.placeSearchErrorText}>{placeSearchError}</Text>
+            ) : null}
             {predictions.length > 0 && (
               <View style={styles.predictionsList}>
                 {predictions.map((p) => (
@@ -1339,23 +1797,34 @@ export default function CreateBranchScreen() {
               </View>
             )}
 
-            {/* Đã chọn địa điểm */}
-            {selectedPlace && (
-              <View style={styles.selectedPlaceCard}>
-                <View style={styles.selectedPlaceIconWrap}>
-                  <Ionicons name="checkmark-circle" size={22} color="#2E7D32" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.selectedPlaceName}>{selectedPlace.name}</Text>
-                  {!!selectedPlace.address && (
-                    <Text style={styles.selectedPlaceAddr} numberOfLines={1}>
-                      {selectedPlace.address}
-                    </Text>
-                  )}
-                </View>
-                <View style={styles.selectedPlaceBadge}>
-                  <Text style={styles.selectedPlaceBadgeText}>Điểm Nhánh</Text>
-                </View>
+            {/* Danh sách các điểm dừng đã thêm cho nhánh */}
+            {draftBranchStops.length > 0 && (
+              <View style={styles.draftStopsList}>
+                {draftBranchStops.map((stop, sIdx) => (
+                  <View key={`${stop.destinationId || stop.place_id || stop.name}-${sIdx}`} style={styles.selectedPlaceCard}>
+                    <View style={styles.draftStopIndexBadge}>
+                      <Text style={styles.draftStopIndexText}>{sIdx + 1}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.selectedPlaceName} numberOfLines={1}>
+                        {stop.name}
+                      </Text>
+                      {!!stop.address && (
+                        <Text style={styles.selectedPlaceAddr} numberOfLines={1}>
+                          {stop.address}
+                        </Text>
+                      )}
+                    </View>
+                    <TouchableOpacity
+                      style={styles.draftStopRemoveBtn}
+                      onPress={() => handleRemoveDraftStop(sIdx)}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      accessibilityLabel="Xoá điểm dừng khỏi nhánh"
+                    >
+                      <Ionicons name="close-circle-outline" size={20} color={colors.danger} />
+                    </TouchableOpacity>
+                  </View>
+                ))}
               </View>
             )}
           </View>
@@ -1376,8 +1845,8 @@ export default function CreateBranchScreen() {
             <Text style={styles.inputLabel}>Mô tả / mục đích phân nhánh</Text>
             <TextInput
               style={[styles.textInput, { minHeight: 68, textAlignVertical: 'top' }]}
-              placeholder="VD: Săn mây Đỉnh Gió - đi sớm chuẩn bị đồ cắm trại..."
-              placeholderTextColor="#A0938C"
+              placeholder="Ví dụ: Săn mây Đỉnh Gió - đi sớm chuẩn bị đồ cắm trại..."
+              placeholderTextColor={colors.textMuted}
               value={branchPurpose}
               onChangeText={(txt) => {
                 setBranchPurpose(txt);
@@ -1389,7 +1858,7 @@ export default function CreateBranchScreen() {
             />
 
             {/* Bảng màu nhận diện dạng Dropdown */}
-            <Text style={styles.inputLabel}>Màu sắc hiển thị trên bản đồ mô phỏng</Text>
+            <Text style={styles.inputLabel}>Màu sắc hiển thị trên bản đồ</Text>
             <TouchableOpacity
               style={styles.colorDropdownTrigger}
               onPress={() => setColorDropdownOpen((prev) => !prev)}
@@ -1398,7 +1867,7 @@ export default function CreateBranchScreen() {
               <View style={styles.colorDropdownLeft}>
                 <View style={[styles.colorDropdownPill, { backgroundColor: selectedColor }]} />
                 <Text style={styles.colorDropdownSelectedLabel}>
-                  {BRANCH_PALETTES.find((p) => p.hex.toLowerCase() === selectedColor.toLowerCase())?.label || selectedColor}
+                  {BRANCH_PALETTES.find((p) => p.hex.toLowerCase() === selectedColor.toLowerCase())?.label || 'Màu tuỳ chỉnh'}
                 </Text>
               </View>
               <Ionicons name={colorDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.primary} />
@@ -1495,7 +1964,7 @@ export default function CreateBranchScreen() {
                   {tripMembers.map((m) => {
                     const uId = m.userId || m.id;
                     const isSelected = selectedMemberIds.includes(uId);
-                    const assignedInfo = assignedMembersMap[uId];
+                    const assignedInfo = assignedMembersMap[String(uId).toLowerCase()];
                     const isAssignedToOther = !!assignedInfo;
 
                     return (
@@ -1524,7 +1993,7 @@ export default function CreateBranchScreen() {
                           </Text>
                           {isAssignedToOther ? (
                             <View style={styles.memberAssignedBadge}>
-                              <Ionicons name="lock-closed" size={11} color="#C0392B" style={{ marginRight: 3 }} />
+                              <Ionicons name="lock-closed" size={11} color={colors.danger} style={{ marginRight: 3 }} />
                               <Text style={styles.memberAssignedBadgeText} numberOfLines={1}>
                                 Đã ở: {assignedInfo.branchName}
                               </Text>
@@ -1546,10 +2015,10 @@ export default function CreateBranchScreen() {
                           size={22}
                           color={
                             isAssignedToOther
-                              ? '#C0392B'
+                              ? colors.danger
                               : isSelected
                                 ? selectedColor
-                                : '#A0938C'
+                                : colors.textMuted
                           }
                         />
                       </TouchableOpacity>
@@ -1560,20 +2029,25 @@ export default function CreateBranchScreen() {
             )}
           </View>
 
-          {/* ── NÚT TẠO THÊM NHÁNH KHÁC ── */}
+          {/* ── NÚT THÊM / CẬP NHẬT NHÁNH ── */}
           <TouchableOpacity
             style={styles.addAnotherBranchBtn}
             onPress={handleAddNewBranchDraft}
             activeOpacity={0.8}
           >
-            <Ionicons name="add-circle-outline" size={19} color={colors.primary} style={{ marginRight: 6 }} />
+            <Ionicons
+              name={editingBranchId ? 'checkmark-circle-outline' : 'add-circle-outline'}
+              size={19}
+              color={colors.primary}
+              style={{ marginRight: 6 }}
+            />
             <Text
               style={styles.addAnotherBranchBtnText}
               numberOfLines={1}
               adjustsFontSizeToFit
               allowFontScaling={false}
             >
-              Thêm nhánh khác
+              {editingBranchId ? 'Cập nhật nhánh này' : 'Thêm nhánh khác'}
             </Text>
           </TouchableOpacity>
 
@@ -1698,20 +2172,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#7A6E65',
     marginTop: 3,
-  },
-  tripBadgePill: {
-    backgroundColor: '#FAF5EE',
-    borderWidth: 1,
-    borderColor: '#EFEBE6',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  tripBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: colors.primary,
-    letterSpacing: 0.6,
   },
   tripStatsRow: {
     flexDirection: 'row',
@@ -1881,8 +2341,82 @@ const styles = StyleSheet.create({
     color: '#7A6E65',
     marginTop: 2,
   },
+  savedBranchActionBtn: {
+    padding: 6,
+    marginRight: 2,
+  },
   savedBranchDeleteBtn: {
     padding: 6,
+  },
+  savedBranchItemEditing: {
+    borderColor: colors.primary,
+    borderWidth: 1.5,
+  },
+  editingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  editingBannerText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.heading,
+    flex: 1,
+    marginRight: 8,
+  },
+  editingBannerCancel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  openTailToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  openTailToggleText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  mergeStopsBlock: {
+    marginTop: 12,
+  },
+  draftStopsList: {
+    marginTop: 4,
+    gap: 8,
+  },
+  draftStopIndexBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  draftStopIndexText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textLight,
+  },
+  draftStopRemoveBtn: {
+    padding: 4,
+    marginLeft: 6,
   },
 
   // Section card
@@ -2177,10 +2711,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.primary,
   },
-  colorPaletteHex: {
-    fontSize: 11,
-    color: '#A0938C',
-  },
 
   // Member Dropdown
   memberDropdownTrigger: {
@@ -2284,7 +2814,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    backgroundColor: '#FDECEA',
+    backgroundColor: colors.dangerBg,
     borderRadius: 4,
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -2293,7 +2823,7 @@ const styles = StyleSheet.create({
   memberAssignedBadgeText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#C0392B',
+    color: colors.danger,
   },
 
   // Add another branch button
@@ -2340,5 +2870,38 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     includeFontPadding: false,
+  },
+  missingMainRouteBox: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 12,
+    gap: 10,
+  },
+  missingMainRouteText: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    lineHeight: 19,
+  },
+  missingMainRouteBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  missingMainRouteBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textLight,
+  },
+  placeSearchErrorText: {
+    fontSize: 12,
+    color: colors.danger,
+    marginTop: 6,
+    lineHeight: 17,
   },
 });

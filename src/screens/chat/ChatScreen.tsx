@@ -254,13 +254,16 @@ const ChatScreen = () => {
           <Ionicons name="search-outline" size={18} color={colors.textSecondary} style={{ marginRight: 8 }} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Tìm kiếm cuộc trò chuyện theo tên chuyến đi..."
+            placeholder="Tìm kiếm cuộc trò chuyện..."
             placeholderTextColor={colors.textMuted}
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
           {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
+            <TouchableOpacity
+              onPress={() => setSearchQuery('')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
               <Ionicons name="close-circle" size={18} color={colors.textMuted} />
             </TouchableOpacity>
           )}
@@ -294,7 +297,9 @@ const ChatScreen = () => {
           />
         }
       >
-        <Text style={styles.sectionLabel}>Cuộc trò chuyện đoàn ({filteredConversations.length})</Text>
+        {!loading && !loadError && filteredConversations.length > 0 ? (
+          <Text style={styles.sectionLabel}>Cuộc trò chuyện đoàn ({filteredConversations.length})</Text>
+        ) : null}
 
         {loading ? (
           <ListLoadingState message="Đang tải các cuộc trò chuyện..." count={4} />
@@ -307,17 +312,27 @@ const ChatScreen = () => {
             onAction={() => fetchConversations('initial')}
           />
         ) : filteredConversations.length === 0 ? (
-          <EmptyState
-            icon="chatbubbles-outline"
-            title={searchQuery.trim() ? 'Không tìm thấy kết quả' : 'Chưa có cuộc trò chuyện nào'}
-            subtitle={
-              searchQuery.trim()
-                ? 'Không có cuộc trò chuyện nào khớp với từ khoá tìm kiếm.'
-                : 'Nhóm trò chuyện sẽ tự động được tạo khi bạn tạo mới hoặc tham gia một chuyến đi.'
-            }
-            actionLabel={searchQuery.trim() ? undefined : 'Tạo chuyến đi mới'}
-            onAction={searchQuery.trim() ? undefined : () => navigation.navigate('CreateTrip')}
-          />
+          unreadOnly && !searchQuery.trim() ? (
+            <EmptyState
+              icon="checkmark-done-outline"
+              title="Không có tin nhắn chưa đọc"
+              subtitle="Bạn đã đọc tất cả tin nhắn trong các cuộc trò chuyện."
+              actionLabel="Xem tất cả"
+              onAction={() => setUnreadOnly(false)}
+            />
+          ) : (
+            <EmptyState
+              icon="chatbubbles-outline"
+              title={searchQuery.trim() ? 'Không tìm thấy kết quả' : 'Chưa có cuộc trò chuyện nào'}
+              subtitle={
+                searchQuery.trim()
+                  ? 'Không có cuộc trò chuyện nào khớp với từ khoá tìm kiếm.'
+                  : 'Nhóm trò chuyện sẽ tự động được tạo khi bạn tạo mới hoặc tham gia một chuyến đi.'
+              }
+              actionLabel={searchQuery.trim() ? undefined : 'Tạo chuyến đi mới'}
+              onAction={searchQuery.trim() ? undefined : () => navigation.navigate('CreateTrip')}
+            />
+          )
         ) : (
           filteredConversations.map((conv) => {
             const avatarUrl = conv.avt_url || tripAvatars[conv.tripId];
@@ -364,12 +379,6 @@ const ChatScreen = () => {
                           style={{ marginRight: 4 }}
                         />
                       )}
-                      {typeof conv.activeMemberCount === 'number' && conv.activeMemberCount > 0 ? (
-                        <View style={styles.memberMiniPill}>
-                          <Ionicons name="people-outline" size={11} color={colors.textSecondary} />
-                          <Text style={styles.memberMiniText}>{conv.activeMemberCount}</Text>
-                        </View>
-                      ) : null}
                       <Text style={styles.chatTime}>
                         {formatConversationTime(conv.lastActivityAt)}
                       </Text>
@@ -388,7 +397,7 @@ const ChatScreen = () => {
                     </Text>
                     {conv.unreadCount > 0 && (
                       <View style={styles.unreadBadge}>
-                        <Text style={styles.unreadText}>
+                        <Text style={styles.unreadText} numberOfLines={1} allowFontScaling={false}>
                           {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
                         </Text>
                       </View>
@@ -447,6 +456,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
+    flexShrink: 0,
     overflow: 'hidden',
   },
   newGroupBtnText: {
@@ -522,7 +532,6 @@ const styles = StyleSheet.create({
     borderColor: colors.borderLight,
     padding: 13,
     marginBottom: 10,
-    overflow: 'hidden',
     elevation: 2,
     shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 1 },
@@ -530,25 +539,8 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   chatRowUnread: {
-    borderLeftWidth: 3.5,
-    borderLeftColor: colors.primary,
+    borderColor: colors.primary,
     backgroundColor: colors.surface,
-  },
-  memberMiniPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: colors.cardBg,
-    borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    marginRight: 6,
-    overflow: 'hidden',
-  },
-  memberMiniText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: colors.textSecondary,
   },
   avatarWrap: {
     position: 'relative',
@@ -559,16 +551,6 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 25,
     backgroundColor: colors.surface,
-  },
-  avatarFallback: {
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarFallbackText: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '800',
   },
   groupBadge: {
     position: 'absolute',

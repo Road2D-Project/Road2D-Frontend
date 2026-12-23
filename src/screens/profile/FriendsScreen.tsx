@@ -15,28 +15,28 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { AppToast } from '../../components/common/AppToast';
+import { EmptyState } from '../../components/common/EmptyState';
 import { Avatar } from '../../components/ui/Avatar';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { showToast } from '../../store/useToastStore';
-import { ResilientImage } from '../../components/common/ResilientImage';
-import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { isSameId } from '../../utils/idUtils';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import type { FriendsScreenNavigationProp, FriendsRouteProp } from '../../types/navigation';
 import friendService, {
   FriendItem,
   FriendRequestItem,
   FriendSearchHit,
 } from '../../services/api/friendService';
-import authService from '../../services/api/authService';
-import socialService from '../../services/api/socialService';
-import { useAuthStore } from '../../store/useAuthStore';
 import { colors } from '../../theme/colors';
 import {
   copyOrShareErrorReport,
   getApiErrorMessage,
   getApiStatus,
-  showErrorAlert,
 } from '../../utils/apiError';
+
+function utf8ByteLength(str: string): number {
+  return encodeURIComponent(str).replace(/%[A-F\d]{2}/g, 'U').length;
+}
 
 const C = {
   primary: colors.primary,
@@ -59,7 +59,6 @@ type FriendTab = 'friends' | 'requests' | 'search';
 const FriendsScreen = () => {
   const navigation = useNavigation<FriendsScreenNavigationProp>();
   const route = useRoute<FriendsRouteProp>();
-  const currentUserId = useAuthStore((s) => s.user?.id || '');
 
   const [activeTab, setActiveTab] = useState<FriendTab>(route.params?.initialTab || 'friends');
   const [requestBox, setRequestBox] = useState<'in' | 'out'>('in');
@@ -71,7 +70,10 @@ const FriendsScreen = () => {
   }, [route.params?.initialTab]);
 
   const [friends, setFriends] = useState<FriendItem[]>([]);
+  const [totalFriendsCount, setTotalFriendsCount] = useState(0);
   const [friendFilter, setFriendFilter] = useState('');
+  const [isFilteringFriends, setIsFilteringFriends] = useState(false);
+  const [friendFilterError, setFriendFilterError] = useState<string | null>(null);
   const [incomingReqs, setIncomingReqs] = useState<FriendRequestItem[]>([]);
   const [outgoingReqs, setOutgoingReqs] = useState<FriendRequestItem[]>([]);
 
@@ -82,27 +84,15 @@ const FriendsScreen = () => {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [actionUserId, setActionUserId] = useState<string | null>(null);
+  const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
 
-  // Xem hồ sơ người dùng (GET /v1/auth/user/:id)
+  // Xem hồ sơ người dùng (dùng chung UserProfileModal)
   const [viewingUser, setViewingUser] = useState<{
     visible: boolean;
-    loading: boolean;
-    userId?: string;
+    userId: string | null;
     username?: string;
-    displayName?: string;
-    bio?: string;
-    vehicleName?: string;
-    followerCount?: number;
-    followingCount?: number;
-    viewerIsFollowing?: boolean;
-    email?: string;
-    numberPhone?: string;
-    avatarUrl?: string;
-    coverUrl?: string;
-    error?: string;
-  }>({ visible: false, loading: false });
-  const [busyViewingFollow, setBusyViewingFollow] = useState(false);
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
 
   // Modal xác nhận & thông báo
   const [confirmModal, setConfirmModal] = useState<{
@@ -123,24 +113,37 @@ const FriendsScreen = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchReqIdRef = useRef(0);
+  const friendSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const friendSearchReqIdRef = useRef(0);
+  const friendFilterRef = useRef('');
+  friendFilterRef.current = friendFilter;
 
   useEffect(() => {
     return () => {
       if (searchTimerRef.current) {
         clearTimeout(searchTimerRef.current);
       }
+      if (friendSearchTimerRef.current) {
+        clearTimeout(friendSearchTimerRef.current);
+      }
     };
   }, []);
 
   const loadAllFriendData = useCallback(async () => {
     setLoadError(null);
+    setFriendFilterError(null);
     try {
-      const [friendRes, inRes, outRes] = await Promise.all([
-        friendService.getFriends(),
+      const q = friendFilterRef.current.trim();
+      const [friendRes, allFriendRes, inRes, outRes] = await Promise.all([
+        friendService.getFriends(q || undefined),
+        q ? friendService.getFriends() : Promise.resolve(null),
         friendService.getFriendRequests('in'),
         friendService.getFriendRequests('out'),
       ]);
       setFriends(friendRes.friends || []);
+      setTotalFriendsCount(
+        allFriendRes ? allFriendRes.count ?? allFriendRes.friends.length : friendRes.count ?? friendRes.friends.length
+      );
       setIncomingReqs(inRes.requests || []);
       setOutgoingReqs(outRes.requests || []);
     } catch (err: unknown) {
@@ -151,13 +154,45 @@ const FriendsScreen = () => {
     }
   }, []);
 
-  useEffect(() => {
-    loadAllFriendData();
-  }, [loadAllFriendData]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadAllFriendData();
+    }, [loadAllFriendData])
+  );
+
+  const handleFilterFriends = useCallback((q: string) => {
+    setFriendFilter(q);
+    setFriendFilterError(null);
+    if (friendSearchTimerRef.current) {
+      clearTimeout(friendSearchTimerRef.current);
+      friendSearchTimerRef.current = null;
+    }
+    const trimmed = q.trim();
+    const reqId = ++friendSearchReqIdRef.current;
+    setIsFilteringFriends(true);
+    friendSearchTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await friendService.getFriends(trimmed || undefined);
+        if (reqId !== friendSearchReqIdRef.current) return;
+        setFriends(res.friends || []);
+        if (!trimmed) {
+          setTotalFriendsCount(res.count ?? res.friends.length);
+        }
+      } catch (err: unknown) {
+        if (reqId !== friendSearchReqIdRef.current) return;
+        setFriends([]);
+        setFriendFilterError(getApiErrorMessage(err, 'Không thể tìm bạn bè lúc này.'));
+      } finally {
+        if (reqId === friendSearchReqIdRef.current) {
+          setIsFilteringFriends(false);
+        }
+      }
+    }, 320);
+  }, []);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    loadAllFriendData();
+    void loadAllFriendData();
   }, [loadAllFriendData]);
 
   const handleSearchUsers = useCallback((q: string) => {
@@ -174,6 +209,14 @@ const FriendsScreen = () => {
     if (!trimmed) {
       setIsSearching(false);
       setSearchResults([]);
+      return;
+    }
+
+    // BE kiểm tra len(query) <= 64 theo UTF-8 bytes
+    if (utf8ByteLength(trimmed) > 64) {
+      setIsSearching(false);
+      setSearchResults([]);
+      setSearchError('Từ khoá tìm kiếm quá dài (tối đa 64 byte UTF-8). Hãy rút gọn từ khoá.');
       return;
     }
 
@@ -197,7 +240,7 @@ const FriendsScreen = () => {
 
   const refreshSearchSilently = useCallback(async () => {
     const trimmed = searchQuery.trim();
-    if (!trimmed) return;
+    if (!trimmed || utf8ByteLength(trimmed) > 64) return;
     const reqId = ++searchReqIdRef.current;
     try {
       const res = await friendService.searchUsers(trimmed);
@@ -209,68 +252,17 @@ const FriendsScreen = () => {
     }
   }, [searchQuery]);
 
-  const handleOpenUserProfile = async (userId: string, fallbackUsername: string) => {
+  const handleOpenUserProfile = (userId: string, fallbackUsername: string, fallbackAvatar?: string | null) => {
     setViewingUser({
       visible: true,
-      loading: true,
       userId,
       username: fallbackUsername,
+      avatarUrl: fallbackAvatar ?? null,
     });
-    try {
-      const profile = await authService.getUserById(userId);
-      setViewingUser({
-        visible: true,
-        loading: false,
-        userId,
-        username: profile.username || fallbackUsername,
-        displayName: profile.displayName || profile.username || fallbackUsername,
-        bio: profile.bio || '',
-        vehicleName: profile.vehicleName || '',
-        followerCount: profile.followerCount,
-        followingCount: profile.followingCount,
-        viewerIsFollowing: profile.viewerIsFollowing,
-        email: profile.email?.trim() || undefined,
-        numberPhone: profile.numberPhone?.trim() || undefined,
-        avatarUrl: profile.avatarUrl,
-        coverUrl: profile.coverUrl,
-      });
-    } catch (err: unknown) {
-      setViewingUser((prev) => ({
-        ...prev,
-        loading: false,
-        error: getApiErrorMessage(err, 'Không thể tải hồ sơ người dùng.'),
-      }));
-    }
-  };
-
-  const handleToggleFollowViewingUser = async () => {
-    if (!viewingUser.userId || isSameId(viewingUser.userId, currentUserId) || busyViewingFollow) return;
-    const nextFollowing = !viewingUser.viewerIsFollowing;
-    setBusyViewingFollow(true);
-    try {
-      if (nextFollowing) {
-        await socialService.followUser(viewingUser.userId);
-      } else {
-        await socialService.unfollowUser(viewingUser.userId);
-      }
-      setViewingUser((prev) => ({
-        ...prev,
-        viewerIsFollowing: nextFollowing,
-        followerCount:
-          typeof prev.followerCount === 'number'
-            ? Math.max(0, prev.followerCount + (nextFollowing ? 1 : -1))
-            : prev.followerCount,
-      }));
-      showToast(nextFollowing ? 'Đã theo dõi' : 'Đã bỏ theo dõi');
-    } catch (err: unknown) {
-      showErrorAlert('Không thể cập nhật theo dõi', err, 'Vui lòng thử lại.');
-    } finally {
-      setBusyViewingFollow(false);
-    }
   };
 
   const handleSendRequest = async (targetUser: FriendSearchHit) => {
-    setActionUserId(targetUser.userId);
+    setActionBusyKey(`send:${targetUser.userId}`);
     try {
       const res = await friendService.sendFriendRequest(targetUser.userId);
       const nextRelation = res?.status === 'accepted' ? 'friends' : 'outgoing';
@@ -291,12 +283,12 @@ const FriendsScreen = () => {
         confirmText: 'Đóng',
       });
     } finally {
-      setActionUserId(null);
+      setActionBusyKey(null);
     }
   };
 
   const handleRespondRequest = async (req: FriendRequestItem, action: 'accept' | 'reject') => {
-    setActionUserId(req.userId);
+    setActionBusyKey(`${action}:${req.userId}`);
     try {
       await friendService.respondFriendRequest(req.userId, action);
       setIncomingReqs((prev) => prev.filter((r) => r.userId !== req.userId));
@@ -321,12 +313,12 @@ const FriendsScreen = () => {
         confirmText: 'Đóng',
       });
     } finally {
-      setActionUserId(null);
+      setActionBusyKey(null);
     }
   };
 
   const handleCancelRequest = async (userId: string) => {
-    setActionUserId(userId);
+    setActionBusyKey(`cancel:${userId}`);
     try {
       await friendService.cancelFriendRequest(userId);
       setOutgoingReqs((prev) => prev.filter((r) => r.userId !== userId));
@@ -346,7 +338,7 @@ const FriendsScreen = () => {
         confirmText: 'Đóng',
       });
     } finally {
-      setActionUserId(null);
+      setActionBusyKey(null);
     }
   };
 
@@ -359,10 +351,11 @@ const FriendsScreen = () => {
       confirmText: 'Huỷ kết bạn',
       onConfirm: async () => {
         setConfirmModal((prev) => ({ ...prev, visible: false }));
-        setActionUserId(friend.userId);
+        setActionBusyKey(`unfriend:${friend.userId}`);
         try {
           await friendService.unfriend(friend.userId);
           setFriends((prev) => prev.filter((f) => f.userId !== friend.userId));
+          setTotalFriendsCount((c) => Math.max(0, c - 1));
           setSearchResults((prev) =>
             prev.map((u) => (u.userId === friend.userId ? { ...u, relation: 'none' } : u))
           );
@@ -379,15 +372,11 @@ const FriendsScreen = () => {
             confirmText: 'Đóng',
           });
         } finally {
-          setActionUserId(null);
+          setActionBusyKey(null);
         }
       },
     });
   };
-
-  const filteredFriends = friends.filter((f) =>
-    f.username.toLowerCase().includes(friendFilter.trim().toLowerCase())
-  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -414,7 +403,7 @@ const FriendsScreen = () => {
             adjustsFontSizeToFit
             minimumFontScale={0.85}
           >
-            Bạn bè ({friends.length})
+            Bạn bè ({totalFriendsCount})
           </Text>
         </TouchableOpacity>
 
@@ -454,69 +443,70 @@ const FriendsScreen = () => {
             <Feather name="search" size={18} color={C.primary} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Tìm bạn bè trong danh sách..."
-              placeholderTextColor="#A0938C"
+              placeholder="Tìm bạn bè theo tên tài khoản..."
+              placeholderTextColor={colors.textMuted}
               value={friendFilter}
-              onChangeText={setFriendFilter}
+              onChangeText={handleFilterFriends}
             />
-            {friendFilter.length > 0 && (
-              <TouchableOpacity onPress={() => setFriendFilter('')}>
-                <Ionicons name="close-circle" size={18} color="#A0938C" />
+            {isFilteringFriends ? (
+              <ActivityIndicator size="small" color={C.primary} />
+            ) : friendFilter.length > 0 ? (
+              <TouchableOpacity onPress={() => handleFilterFriends('')}>
+                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
               </TouchableOpacity>
-            )}
+            ) : null}
           </View>
 
           <ScrollView
             contentContainerStyle={styles.listContent}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                tintColor={C.primary}
+                colors={[C.primary]}
+              />
+            }
           >
             {loading ? (
               <ListLoadingState message="Đang tải danh sách bạn bè..." count={3} />
             ) : loadError ? (
-              <View style={styles.emptyBox}>
-                <Ionicons name="alert-circle-outline" size={34} color={C.danger} />
-                <Text style={styles.emptyTitle}>Lỗi kết nối</Text>
-                <Text selectable style={styles.emptySub}>{loadError}</Text>
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-                  <TouchableOpacity
-                    style={styles.acceptBtn}
-                    onPress={() => {
-                      setLoading(true);
-                      loadAllFriendData();
-                    }}
-                  >
-                    <Text style={styles.acceptBtnText}>Thử lại</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.rejectBtn}
-                    onPress={() => {
-                      void copyOrShareErrorReport('Lỗi tải danh sách bạn bè', loadError);
-                    }}
-                  >
-                    <Text style={styles.rejectBtnText}>Sao chép lỗi</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : filteredFriends.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons name="people-outline" size={34} color={C.primary} />
-                </View>
-                <Text style={styles.emptyTitle}>
-                  {friendFilter.trim() ? 'Không tìm thấy bạn bè' : 'Chưa có bạn bè nào'}
-                </Text>
-                <Text style={styles.emptySub}>
-                  {friendFilter.trim()
+              <EmptyState
+                icon="alert-circle-outline"
+                title="Lỗi kết nối"
+                message={loadError}
+                actionLabel="Thử lại"
+                onAction={() => {
+                  setLoading(true);
+                  loadAllFriendData();
+                }}
+              />
+            ) : friendFilterError ? (
+              <EmptyState
+                icon="alert-circle-outline"
+                title="Không thể tìm bạn bè"
+                message={friendFilterError}
+                actionLabel="Thử lại"
+                onAction={() => handleFilterFriends(friendFilter)}
+              />
+            ) : friends.length === 0 ? (
+              <EmptyState
+                icon="people-outline"
+                title={friendFilter.trim() ? 'Không tìm thấy bạn bè' : 'Chưa có bạn bè nào'}
+                message={
+                  friendFilter.trim()
                     ? `Không có ai khớp với từ khoá "${friendFilter}".`
-                    : 'Hãy chuyển sang tab Tìm bạn để kết nối với đồng đội trên Road2D.'}
-                </Text>
-              </View>
+                    : 'Hãy chuyển sang tab Tìm bạn để kết nối với đồng đội trên Road2D.'
+                }
+              />
             ) : (
-              filteredFriends.map((f) => (
+              friends.map((f) => (
                 <View key={f.userId} style={styles.itemCard}>
                   <TouchableOpacity
                     style={styles.itemLeft}
-                    onPress={() => handleOpenUserProfile(f.userId, f.username)}
+                    onPress={() => handleOpenUserProfile(f.userId, f.username, f.avatar)}
                   >
                     <Avatar uri={f.avatar || null} name={f.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
@@ -524,7 +514,7 @@ const FriendsScreen = () => {
                         @{f.username}
                       </Text>
                       <Text style={styles.subText} numberOfLines={1}>
-                        Bạn bè, nhấn để xem hồ sơ
+                        Bạn bè
                       </Text>
                     </View>
                   </TouchableOpacity>
@@ -539,10 +529,10 @@ const FriendsScreen = () => {
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.unfriendBtn}
-                      disabled={actionUserId === f.userId}
+                      disabled={actionBusyKey === `unfriend:${f.userId}`}
                       onPress={() => triggerUnfriendConfirm(f)}
                     >
-                      {actionUserId === f.userId ? (
+                      {actionBusyKey === `unfriend:${f.userId}` ? (
                         <ActivityIndicator size="small" color={C.danger} />
                       ) : (
                         <Ionicons name="person-remove-outline" size={16} color={C.danger} />
@@ -580,54 +570,43 @@ const FriendsScreen = () => {
 
           <ScrollView
             contentContainerStyle={styles.listContent}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.primary]} />}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                tintColor={C.primary}
+                colors={[C.primary]}
+              />
+            }
           >
             {loading ? (
               <ListLoadingState message="Đang tải lời mời kết bạn..." count={3} />
             ) : loadError ? (
-              <View style={styles.emptyBox}>
-                <Ionicons name="alert-circle-outline" size={34} color={C.danger} />
-                <Text style={styles.emptyTitle}>Lỗi kết nối</Text>
-                <Text selectable style={styles.emptySub}>{loadError}</Text>
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-                  <TouchableOpacity
-                    style={styles.acceptBtn}
-                    onPress={() => {
-                      setLoading(true);
-                      loadAllFriendData();
-                    }}
-                  >
-                    <Text style={styles.acceptBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
-                      Thử lại
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.rejectBtn}
-                    onPress={() => {
-                      void copyOrShareErrorReport('Lỗi tải lời mời kết bạn', loadError);
-                    }}
-                  >
-                    <Text style={styles.rejectBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
-                      Sao chép lỗi
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
+              <EmptyState
+                icon="alert-circle-outline"
+                title="Lỗi kết nối"
+                message={loadError}
+                actionLabel="Thử lại"
+                onAction={() => {
+                  setLoading(true);
+                  loadAllFriendData();
+                }}
+              />
             ) : requestBox === 'in' ? (
               incomingReqs.length === 0 ? (
-                <View style={styles.emptyBox}>
-                  <View style={styles.emptyIconCircle}>
-                    <Ionicons name="mail-open-outline" size={34} color={C.primary} />
-                  </View>
-                  <Text style={styles.emptyTitle}>Không có lời mời kết bạn</Text>
-                  <Text style={styles.emptySub}>Hiện tại bạn không có lời mời kết bạn nào đang chờ duyệt.</Text>
-                </View>
+                <EmptyState
+                  icon="mail-open-outline"
+                  title="Không có lời mời kết bạn"
+                  message="Hiện tại bạn không có lời mời kết bạn nào đang chờ duyệt."
+                />
               ) : (
                 incomingReqs.map((req) => (
                   <View key={req.userId} style={styles.itemCard}>
                     <TouchableOpacity
                       style={styles.itemLeft}
-                      onPress={() => handleOpenUserProfile(req.userId, req.username)}
+                      onPress={() => handleOpenUserProfile(req.userId, req.username, req.avatar)}
                     >
                       <Avatar uri={req.avatar || null} name={req.username} size="md" style={styles.avatar} />
                       <View style={{ flex: 1 }}>
@@ -639,41 +618,49 @@ const FriendsScreen = () => {
                     </TouchableOpacity>
                     <View style={styles.actionGroup}>
                       <TouchableOpacity
-                        style={[styles.acceptBtn, actionUserId === req.userId && { opacity: 0.6 }]}
-                        disabled={actionUserId === req.userId}
+                        style={[
+                          styles.acceptBtn,
+                          (actionBusyKey === `accept:${req.userId}` || actionBusyKey === `reject:${req.userId}`) && { opacity: 0.6 },
+                        ]}
+                        disabled={Boolean(actionBusyKey)}
                         onPress={() => handleRespondRequest(req, 'accept')}
                       >
-                        {actionUserId === req.userId ? (
+                        {actionBusyKey === `accept:${req.userId}` ? (
                           <ActivityIndicator size="small" color="#FFF" />
                         ) : (
                           <Text style={styles.acceptBtnText}>Chấp nhận</Text>
                         )}
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={[styles.rejectBtn, actionUserId === req.userId && { opacity: 0.6 }]}
-                        disabled={actionUserId === req.userId}
+                        style={[
+                          styles.rejectBtn,
+                          (actionBusyKey === `accept:${req.userId}` || actionBusyKey === `reject:${req.userId}`) && { opacity: 0.6 },
+                        ]}
+                        disabled={Boolean(actionBusyKey)}
                         onPress={() => handleRespondRequest(req, 'reject')}
                       >
-                        <Text style={styles.rejectBtnText}>Từ chối</Text>
+                        {actionBusyKey === `reject:${req.userId}` ? (
+                          <ActivityIndicator size="small" color={C.sub} />
+                        ) : (
+                          <Text style={styles.rejectBtnText}>Từ chối</Text>
+                        )}
                       </TouchableOpacity>
                     </View>
                   </View>
                 ))
               )
             ) : outgoingReqs.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons name="paper-plane-outline" size={34} color={C.primary} />
-                </View>
-                <Text style={styles.emptyTitle}>Chưa gửi lời mời nào</Text>
-                <Text style={styles.emptySub}>Các lời mời kết bạn bạn đã gửi sẽ hiển thị tại đây.</Text>
-              </View>
+              <EmptyState
+                icon="paper-plane-outline"
+                title="Chưa gửi lời mời nào"
+                message="Các lời mời kết bạn bạn đã gửi sẽ hiển thị tại đây."
+              />
             ) : (
               outgoingReqs.map((req) => (
                 <View key={req.userId} style={styles.itemCard}>
                   <TouchableOpacity
                     style={styles.itemLeft}
-                    onPress={() => handleOpenUserProfile(req.userId, req.username)}
+                    onPress={() => handleOpenUserProfile(req.userId, req.username, req.avatar)}
                   >
                     <Avatar uri={req.avatar || null} name={req.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
@@ -684,11 +671,11 @@ const FriendsScreen = () => {
                     </View>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[styles.rejectBtn, actionUserId === req.userId && { opacity: 0.6 }]}
-                    disabled={actionUserId === req.userId}
+                    style={[styles.rejectBtn, actionBusyKey === `cancel:${req.userId}` && { opacity: 0.6 }]}
+                    disabled={actionBusyKey === `cancel:${req.userId}`}
                     onPress={() => handleCancelRequest(req.userId)}
                   >
-                    {actionUserId === req.userId ? (
+                    {actionBusyKey === `cancel:${req.userId}` ? (
                       <ActivityIndicator size="small" color={C.sub} />
                     ) : (
                       <Text style={styles.rejectBtnText}>Huỷ lời mời</Text>
@@ -708,8 +695,8 @@ const FriendsScreen = () => {
             <Feather name="search" size={18} color={C.primary} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Tìm theo username hoặc số điện thoại đầy đủ..."
-              placeholderTextColor={C.sub}
+              placeholder="Nhập tên tài khoản hoặc đủ số điện thoại..."
+              placeholderTextColor={colors.textMuted}
               value={searchQuery}
               onChangeText={handleSearchUsers}
               maxLength={64}
@@ -720,57 +707,42 @@ const FriendsScreen = () => {
               <ActivityIndicator size="small" color={C.primary} />
             ) : searchQuery.length > 0 ? (
               <TouchableOpacity onPress={() => handleSearchUsers('')}>
-                <Ionicons name="close-circle" size={18} color="#A0938C" />
+                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
               </TouchableOpacity>
             ) : null}
           </View>
 
-          <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+          >
             {!searchQuery.trim() ? (
-              <View style={styles.emptyBox}>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons name="search-outline" size={34} color={C.primary} />
-                </View>
-                <Text style={styles.emptyTitle}>Tìm kiếm đồng đội</Text>
-                <Text style={styles.emptySub}>
-                  Nhập username của bạn bè để tìm kiếm và gửi lời mời kết bạn.
-                </Text>
-              </View>
+              <EmptyState
+                icon="search-outline"
+                title="Tìm kiếm đồng đội"
+                message="Nhập tên tài khoản của bạn bè để tìm kiếm và gửi lời mời kết bạn."
+              />
             ) : searchError && !isSearching ? (
-              <View style={styles.emptyBox}>
-                <Ionicons name="alert-circle-outline" size={34} color={C.danger} />
-                <Text style={styles.emptyTitle}>Không thể tìm kiếm</Text>
-                <Text selectable style={styles.emptySub}>{searchError}</Text>
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-                  <TouchableOpacity
-                    style={styles.acceptBtn}
-                    onPress={() => handleSearchUsers(searchQuery)}
-                  >
-                    <Text style={styles.acceptBtnText}>Thử lại</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.rejectBtn}
-                    onPress={() => {
-                      void copyOrShareErrorReport('Lỗi tìm kiếm bạn bè', searchError);
-                    }}
-                  >
-                    <Text style={styles.rejectBtnText}>Sao chép lỗi</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
+              <EmptyState
+                icon="alert-circle-outline"
+                title="Không thể tìm kiếm"
+                message={searchError}
+                actionLabel="Thử lại"
+                onAction={() => handleSearchUsers(searchQuery)}
+              />
             ) : searchResults.length === 0 && !isSearching ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyTitle}>Không tìm thấy người dùng</Text>
-                <Text style={styles.emptySub}>
-                  Không có tài khoản nào khớp với từ khoá "{searchQuery}".
-                </Text>
-              </View>
+              <EmptyState
+                icon="person-outline"
+                title="Không tìm thấy người dùng"
+                message={`Không có tài khoản nào khớp với từ khoá "${searchQuery}".`}
+              />
             ) : (
               searchResults.map((hit) => (
                 <View key={hit.userId} style={styles.itemCard}>
                   <TouchableOpacity
                     style={styles.itemLeft}
-                    onPress={() => handleOpenUserProfile(hit.userId, hit.username)}
+                    onPress={() => handleOpenUserProfile(hit.userId, hit.username, hit.avatar)}
                   >
                     <Avatar uri={hit.avatar || null} name={hit.username} size="md" style={styles.avatar} />
                     <View style={{ flex: 1 }}>
@@ -795,11 +767,11 @@ const FriendsScreen = () => {
                     </View>
                   ) : hit.relation === 'outgoing' ? (
                     <TouchableOpacity
-                      style={[styles.rejectBtn, actionUserId === hit.userId && { opacity: 0.65 }]}
-                      disabled={actionUserId === hit.userId}
+                      style={[styles.rejectBtn, actionBusyKey === `cancel:${hit.userId}` && { opacity: 0.65 }]}
+                      disabled={actionBusyKey === `cancel:${hit.userId}`}
                       onPress={() => handleCancelRequest(hit.userId)}
                     >
-                      {actionUserId === hit.userId ? (
+                      {actionBusyKey === `cancel:${hit.userId}` ? (
                         <ActivityIndicator size="small" color={C.primary} />
                       ) : (
                         <Text style={styles.rejectBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
@@ -810,8 +782,11 @@ const FriendsScreen = () => {
                   ) : hit.relation === 'incoming' ? (
                     <View style={styles.actionGroup}>
                       <TouchableOpacity
-                        style={[styles.acceptBtn, actionUserId === hit.userId && { opacity: 0.65 }]}
-                        disabled={actionUserId === hit.userId}
+                        style={[
+                          styles.acceptBtn,
+                          (actionBusyKey === `accept:${hit.userId}` || actionBusyKey === `reject:${hit.userId}`) && { opacity: 0.65 },
+                        ]}
+                        disabled={Boolean(actionBusyKey)}
                         onPress={() =>
                           handleRespondRequest(
                             { userId: hit.userId, username: hit.username, status: 'pending' },
@@ -819,7 +794,7 @@ const FriendsScreen = () => {
                           )
                         }
                       >
-                        {actionUserId === hit.userId ? (
+                        {actionBusyKey === `accept:${hit.userId}` ? (
                           <ActivityIndicator size="small" color="#FFFFFF" />
                         ) : (
                           <Text style={styles.acceptBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
@@ -828,8 +803,11 @@ const FriendsScreen = () => {
                         )}
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={styles.rejectBtn}
-                        disabled={actionUserId === hit.userId}
+                        style={[
+                          styles.rejectBtn,
+                          (actionBusyKey === `accept:${hit.userId}` || actionBusyKey === `reject:${hit.userId}`) && { opacity: 0.65 },
+                        ]}
+                        disabled={Boolean(actionBusyKey)}
                         onPress={() =>
                           handleRespondRequest(
                             { userId: hit.userId, username: hit.username, status: 'pending' },
@@ -837,16 +815,26 @@ const FriendsScreen = () => {
                           )
                         }
                       >
-                        <Text style={styles.rejectBtnText}>Từ chối</Text>
+                        {actionBusyKey === `reject:${hit.userId}` ? (
+                          <ActivityIndicator size="small" color={C.sub} />
+                        ) : (
+                          <Text style={styles.rejectBtnText}>Từ chối</Text>
+                        )}
                       </TouchableOpacity>
                     </View>
                   ) : (
                     <TouchableOpacity
-                      style={styles.acceptBtn}
-                      disabled={actionUserId === hit.userId}
+                      style={[styles.acceptBtn, actionBusyKey === `send:${hit.userId}` && { opacity: 0.65 }]}
+                      disabled={actionBusyKey === `send:${hit.userId}`}
                       onPress={() => handleSendRequest(hit)}
                     >
-                      <Text style={styles.acceptBtnText}>Kết bạn</Text>
+                      {actionBusyKey === `send:${hit.userId}` ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.acceptBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                          Kết bạn
+                        </Text>
+                      )}
                     </TouchableOpacity>
                   )}
                 </View>
@@ -856,150 +844,20 @@ const FriendsScreen = () => {
         </>
       )}
 
-      {/* Modal xem hồ sơ người dùng (GET /v1/auth/user/:id) */}
-      <Modal
+      {/* Modal xem hồ sơ người dùng (dùng chung UserProfileModal) */}
+      <UserProfileModal
         visible={viewingUser.visible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewingUser({ visible: false, loading: false })}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalBox, styles.profileModalBox]}>
-            {viewingUser.loading ? (
-              <ActivityIndicator size="large" color={C.primary} style={{ marginVertical: 28 }} />
-            ) : (
-              <>
-                <View style={styles.profileModalCover}>
-                  {viewingUser.coverUrl ? (
-                    <ResilientImage
-                      uri={viewingUser.coverUrl}
-                      style={StyleSheet.absoluteFill}
-                      containerStyle={StyleSheet.absoluteFill}
-                      overlay={
-                        <CardScrimGradient
-                          id="friendProfileCoverScrim"
-                          opacityTop={0.28}
-                          opacityMid={0.18}
-                          opacityBottom={0.45}
-                        />
-                      }
-                      fallback={
-                        <TerracottaCoverGradient variant="hero" id="friendProfileCoverGrad" />
-                      }
-                    />
-                  ) : (
-                    <TerracottaCoverGradient variant="hero" id="friendProfileCoverGrad" />
-                  )}
-                  <TouchableOpacity
-                    style={styles.profileModalCoverClose}
-                    onPress={() => setViewingUser({ visible: false, loading: false })}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    accessibilityLabel="Đóng hồ sơ"
-                  >
-                    <Ionicons name="close" size={18} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.profileModalInner}>
-                  <Avatar
-                    uri={viewingUser.avatarUrl || null}
-                    name={viewingUser.displayName || viewingUser.username || 'User'}
-                    size="lg"
-                    style={[styles.profileModalAvatar, styles.profileModalAvatarOverlap]}
-                  />
-                  <Text style={styles.modalTitle} numberOfLines={2}>
-                    {viewingUser.displayName || viewingUser.username}
-                  </Text>
-                  {viewingUser.username ? (
-                    <Text style={styles.profileUsernameSub}>@{viewingUser.username}</Text>
-                  ) : null}
-                  {viewingUser.error ? (
-                    <Text selectable style={[styles.modalMessage, { color: C.danger }]}>{viewingUser.error}</Text>
-                  ) : null}
-                  {viewingUser.bio?.trim() ? (
-                    <Text style={styles.modalMessage}>{viewingUser.bio.trim()}</Text>
-                  ) : null}
-                  {viewingUser.vehicleName?.trim() ? (
-                    <Text style={styles.profileMetaLine}>
-                      Phương tiện: {viewingUser.vehicleName.trim()}
-                    </Text>
-                  ) : null}
-                  {typeof viewingUser.followerCount === 'number' ||
-                    typeof viewingUser.followingCount === 'number' ? (
-                    <View style={styles.profileStatsRow}>
-                      <View style={styles.profileStatItem}>
-                        <Text style={styles.profileStatNum}>
-                          {viewingUser.followerCount ?? 0}
-                        </Text>
-                        <Text style={styles.profileStatLbl}>Người theo dõi</Text>
-                      </View>
-                      <View style={styles.profileStatDivider} />
-                      <View style={styles.profileStatItem}>
-                        <Text style={styles.profileStatNum}>
-                          {viewingUser.followingCount ?? 0}
-                        </Text>
-                        <Text style={styles.profileStatLbl}>Đang theo dõi</Text>
-                      </View>
-                    </View>
-                  ) : null}
-                  {viewingUser.email?.trim() ? (
-                    <Text style={styles.modalMessage}>Email: {viewingUser.email.trim()}</Text>
-                  ) : null}
-                  {viewingUser.numberPhone?.trim() ? (
-                    <Text style={styles.modalMessage}>SĐT: {viewingUser.numberPhone.trim()}</Text>
-                  ) : null}
-                  {viewingUser.userId && !isSameId(viewingUser.userId, currentUserId) ? (
-                    <TouchableOpacity
-                      style={[
-                        viewingUser.viewerIsFollowing
-                          ? styles.profileFollowOutlineBtn
-                          : styles.profileFollowBtn,
-                        busyViewingFollow && { opacity: 0.65 },
-                      ]}
-                      disabled={busyViewingFollow}
-                      onPress={() => void handleToggleFollowViewingUser()}
-                    >
-                      {busyViewingFollow ? (
-                        <ActivityIndicator
-                          size="small"
-                          color={viewingUser.viewerIsFollowing ? C.primary : '#FFFFFF'}
-                        />
-                      ) : (
-                        <Text
-                          style={
-                            viewingUser.viewerIsFollowing
-                              ? styles.profileFollowOutlineBtnText
-                              : styles.modalPrimaryBtnText
-                          }
-                        >
-                          {viewingUser.viewerIsFollowing ? 'Đang theo dõi' : 'Theo dõi'}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  ) : null}
-                  <Text style={styles.modalSubText}>Thành viên cộng đồng phượt thủ Road2D</Text>
-                  <TouchableOpacity
-                    style={styles.modalPrimaryBtn}
-                    onPress={() => setViewingUser({ visible: false, loading: false })}
-                  >
-                    <Text style={styles.modalPrimaryBtnText}>Đóng</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
-            {viewingUser.loading ? (
-              <View style={styles.profileModalFooterPad}>
-                <TouchableOpacity
-                  style={styles.modalPrimaryBtn}
-                  onPress={() => setViewingUser({ visible: false, loading: false })}
-                >
-                  <Text style={styles.modalPrimaryBtnText}>Đóng</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-          </View>
-        </View>
-        <AppToast inModal active={viewingUser.visible} />
-      </Modal>
+        userId={viewingUser.userId}
+        fallbackUsername={viewingUser.username}
+        fallbackAvatarUrl={viewingUser.avatarUrl}
+        onClose={() => setViewingUser({ visible: false, userId: null })}
+        onFriendChanged={(uid, relation) => {
+          setSearchResults((prev) =>
+            prev.map((u) => (isSameId(u.userId, uid) ? { ...u, relation } : u))
+          );
+          void loadAllFriendData();
+        }}
+      />
 
       {/* Modal xác nhận */}
       <Modal
@@ -1084,14 +942,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: C.heading,
   },
-  headerRightBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#FAF5EE',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   tabsRow: {
     flexDirection: 'row',
     paddingHorizontal: 20,
@@ -1171,46 +1021,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 8,
     paddingBottom: 32,
-  },
-  centerBox: {
-    paddingVertical: 40,
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 10,
-    fontSize: 13,
-    color: C.sub,
-  },
-  emptyBox: {
-    backgroundColor: C.card,
-    borderRadius: 16,
-    padding: 28,
-    alignItems: 'center',
-    marginTop: 16,
-    borderWidth: 1,
-    borderColor: C.borderLight,
-    overflow: 'hidden',
-  },
-  emptyIconCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#FAF5EE',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: C.heading,
-    marginBottom: 6,
-  },
-  emptySub: {
-    fontSize: 13,
-    color: C.sub,
-    textAlign: 'center',
-    lineHeight: 18,
+    flexGrow: 1,
   },
   itemCard: {
     flexDirection: 'row',
@@ -1351,7 +1162,7 @@ const styles = StyleSheet.create({
   },
   profileModalBox: {
     padding: 0,
-    paddingBottom: 20,
+    maxHeight: '85%',
     alignItems: 'stretch',
   },
   profileModalCover: {
@@ -1375,10 +1186,8 @@ const styles = StyleSheet.create({
   },
   profileModalInner: {
     paddingHorizontal: 22,
+    paddingBottom: 20,
     alignItems: 'center',
-  },
-  profileModalFooterPad: {
-    paddingHorizontal: 22,
   },
   profileModalAvatarOverlap: {
     marginTop: -38,
@@ -1398,12 +1207,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 20,
     marginBottom: 4,
-  },
-  modalSubText: {
-    fontSize: 12,
-    color: C.sub,
-    marginTop: 4,
-    marginBottom: 16,
   },
   modalPrimaryBtn: {
     width: '100%',

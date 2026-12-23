@@ -33,6 +33,7 @@ import { showToast } from '../../store/useToastStore';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { isSameId } from '../../utils/idUtils';
 import authService from '../../services/api/authService';
 import friendService from '../../services/api/friendService';
@@ -114,6 +115,17 @@ const ProfileScreen = () => {
   const [busyFollowUserId, setBusyFollowUserId] = useState<string | null>(null);
   const followSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const followReqIdRef = useRef(0);
+  const reopenFollowModalRef = useRef(false);
+  const openUserTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // UserProfileModal state (khi bấm vào avatar/tên người khác trong danh sách theo dõi)
+  const [selectedUserModal, setSelectedUserModal] = useState<{
+    visible: boolean;
+    userId: string | null;
+    username?: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
 
   // SOS Emergency Contacts Modal (trống mặc định cho tài khoản mới, lưu riêng theo user)
   const [showSosModal, setShowSosModal] = useState(false);
@@ -125,6 +137,9 @@ const ProfileScreen = () => {
     return () => {
       if (followSearchTimerRef.current) {
         clearTimeout(followSearchTimerRef.current);
+      }
+      if (openUserTimerRef.current) {
+        clearTimeout(openUserTimerRef.current);
       }
     };
   }, []);
@@ -344,7 +359,6 @@ const ProfileScreen = () => {
   const hasVehicleInfo = Boolean(profileVehicle || profileVehicleNote);
   const avatarUri = user?.avatarUrl || (user?.avatar && user.avatar.startsWith('http') ? user.avatar : '');
   const displayAvatar = avatarUri;
-  const userInitial = (displayName.charAt(0) || 'R').toUpperCase();
 
   const openEditProfileModal = () => {
     setEditNickname(user?.displayName || user?.nickname || user?.name || '');
@@ -354,6 +368,44 @@ const ProfileScreen = () => {
     setShowEditModal(true);
   };
 
+  const handleOpenFollowUserProfile = (targetUser: FollowItem['user']) => {
+    if (!targetUser?.id) return;
+    if (isSameId(targetUser.id, user?.id)) return;
+    reopenFollowModalRef.current = true;
+    setFollowModalVisible(false);
+    if (openUserTimerRef.current) clearTimeout(openUserTimerRef.current);
+    const delay = Platform.OS === 'ios' ? 220 : 0;
+    openUserTimerRef.current = setTimeout(() => {
+      setSelectedUserModal({
+        visible: true,
+        userId: targetUser.id,
+        username: targetUser.username,
+        displayName: targetUser.displayName,
+        avatarUrl: targetUser.avatarUrl ?? null,
+      });
+    }, delay);
+  };
+
+  const handleCloseUserModal = (opts?: { navigating?: boolean }) => {
+    setSelectedUserModal({ visible: false, userId: null });
+    const shouldReopen = reopenFollowModalRef.current;
+    reopenFollowModalRef.current = false;
+    if (!opts?.navigating && shouldReopen) {
+      const delay = Platform.OS === 'ios' ? 220 : 0;
+      if (openUserTimerRef.current) clearTimeout(openUserTimerRef.current);
+      openUserTimerRef.current = setTimeout(() => {
+        setFollowModalVisible(true);
+      }, delay);
+    }
+    authService
+      .getMe()
+      .then((me) => {
+        setFollowerCount(me.followerCount);
+        setFollowingCount(me.followingCount);
+      })
+      .catch(() => { });
+  };
+
   // Upload Avatar thật lên Backend Object Storage (chờ modal Edit đóng hẳn trên iOS)
   const handlePickAndUploadAvatar = async () => {
     if (showEditModal) {
@@ -361,6 +413,11 @@ const ProfileScreen = () => {
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
     try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Thiếu quyền truy cập', 'Vui lòng cấp quyền thư viện ảnh để đổi ảnh đại diện.');
+        return;
+      }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: true,
@@ -704,10 +761,10 @@ const ProfileScreen = () => {
           </Text>
 
           {isLoadingProfile && friendsCount === null ? (
-            <ListLoadingState message="Đang đồng bộ hồ sơ..." withSkeleton={false} />
+            <ListLoadingState message="Đang tải hồ sơ..." withSkeleton={false} />
           ) : null}
 
-          {/* Unified Profile Metrics Card */}
+          {/* Social Stats Card (1 hàng gọn gàng) */}
           <View style={styles.metricsCard}>
             <View style={styles.metricsTopRow}>
               <TouchableOpacity
@@ -749,98 +806,112 @@ const ProfileScreen = () => {
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
 
-            <View style={styles.metricsHorizontalDivider} />
+          {/* Action buttons (đặt trên thẻ chuyến đi / km / loại xe) */}
+          <View style={styles.actionsRow}>
+            <TouchableOpacity
+              style={styles.editBtn}
+              onPress={openEditProfileModal}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="pencil-outline" size={15} color={colors.textLight} />
+              <Text style={styles.editBtnText} numberOfLines={1} allowFontScaling={false}>
+                Chỉnh sửa
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.followBtn}
+              onPress={() => navigation.navigate('Friends', { initialTab: 'search' })}
+              activeOpacity={0.82}
+              accessibilityLabel="Tìm bạn bè"
+            >
+              <Ionicons name="person-add-outline" size={17} color={C.primary} />
+            </TouchableOpacity>
+          </View>
 
-            <View style={styles.metricsBottomRow}>
+          {/* Gộp Chuyến đi + Km đã đi + Loại xe vào 1 thẻ gọn */}
+          <View style={styles.rideVehicleCard}>
+            <View style={styles.rideStatsRow}>
               <TouchableOpacity
-                style={styles.metricsRideTile}
+                style={styles.rideStatItem}
                 onPress={() => navigation.navigate('AllUpcomingTrips')}
-                activeOpacity={0.78}
+                activeOpacity={0.75}
               >
-                <View style={styles.metricsRideIconWrap}>
-                  <Ionicons name="map-outline" size={16} color={C.primary} />
+                <View style={styles.rideStatIconWrap}>
+                  <Ionicons name="map-outline" size={14} color={C.primary} />
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.metricsRideValue}>{trips.length}</Text>
+                <View style={styles.rideStatTextCol}>
+                  <Text style={styles.metricsRideValue} numberOfLines={1}>
+                    {trips.filter((t) => !t.hidden).length}
+                  </Text>
                   <Text style={styles.metricsRideLabel} numberOfLines={1}>
                     Chuyến đi
                   </Text>
                 </View>
               </TouchableOpacity>
 
+              <View style={styles.rideStatVerticalDivider} />
+
               <TouchableOpacity
-                style={styles.metricsRideTile}
+                style={styles.rideStatItem}
                 onPress={() => navigation.navigate('TripHistory', { initialTab: 'completed' })}
-                activeOpacity={0.78}
+                activeOpacity={0.75}
               >
-                <View style={styles.metricsRideIconWrap}>
-                  <Ionicons name="speedometer-outline" size={16} color={C.primary} />
+                <View style={styles.rideStatIconWrap}>
+                  <Ionicons name="speedometer-outline" size={14} color={C.primary} />
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.metricsRideValue}>{totalKm.toLocaleString()}</Text>
+                <View style={styles.rideStatTextCol}>
+                  <Text style={styles.metricsRideValue} numberOfLines={1}>
+                    {totalKm.toLocaleString()} km
+                  </Text>
                   <Text style={styles.metricsRideLabel} numberOfLines={1}>
                     Km đã đi
                   </Text>
                 </View>
               </TouchableOpacity>
             </View>
-          </View>
 
-          {/* Action buttons */}
-          <View style={styles.actionsRow}>
+            <View style={styles.metricsHorizontalDivider} />
+
             <TouchableOpacity
-              style={styles.editBtn}
+              style={styles.vehicleRowInner}
+              activeOpacity={0.8}
               onPress={openEditProfileModal}
             >
-              <Ionicons name="pencil-outline" size={16} color="#FFFFFF" />
-              <Text style={styles.editBtnText}>Chỉnh sửa hồ sơ</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.followBtn}
-              onPress={() => navigation.navigate('Friends', { initialTab: 'search' })}
-            >
-              <Ionicons name="person-add-outline" size={15} color={C.primary} />
-              <Text style={styles.followBtnText}>Tìm bạn bè</Text>
+              <View style={styles.vehicleIconWrap}>
+                <MaterialCommunityIcons name="motorbike" size={18} color={C.primary} />
+              </View>
+              <View style={styles.vehicleInfoCol}>
+                <Text style={styles.vehicleName} numberOfLines={1}>
+                  {hasVehicleInfo ? profileVehicle || 'Chưa nhập tên xe' : 'Chưa cập nhật phương tiện'}
+                </Text>
+                <Text style={styles.vehicleId} numberOfLines={1}>
+                  {hasVehicleInfo
+                    ? profileVehicleNote || 'Phương tiện cá nhân'
+                    : 'Bấm để cập nhật thông tin xe'}
+                </Text>
+              </View>
+              <Text style={styles.changeVehicle} numberOfLines={1}>
+                {hasVehicleInfo ? 'Đổi xe' : 'Thêm xe'}
+              </Text>
+              <Ionicons name="chevron-forward" size={14} color={C.primary} style={styles.vehicleChevron} />
             </TouchableOpacity>
           </View>
-
-          {/* Vehicle */}
-          <TouchableOpacity
-            style={styles.vehicleCard}
-            activeOpacity={0.82}
-            onPress={openEditProfileModal}
-          >
-            <View style={styles.vehicleIconWrap}>
-              <MaterialCommunityIcons name="motorbike" size={22} color={C.primary} />
-            </View>
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.vehicleName}>
-                {hasVehicleInfo ? profileVehicle || 'Chưa nhập tên xe' : 'Chưa cập nhật phương tiện'}
-              </Text>
-              <Text style={styles.vehicleId}>
-                {hasVehicleInfo
-                  ? profileVehicleNote || 'Phương tiện cá nhân'
-                  : 'Bấm để cập nhật thông tin xe của bạn'}
-              </Text>
-            </View>
-            <Text style={styles.changeVehicle}>{hasVehicleInfo ? 'Đổi xe' : 'Thêm xe'}</Text>
-            <Ionicons name="chevron-forward" size={16} color={C.primary} style={{ marginLeft: 4 }} />
-          </TouchableOpacity>
 
           {/* Recent trips */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Chuyến đi của bạn</Text>
+              <Text style={styles.sectionTitle} numberOfLines={1}>Chuyến đi của bạn</Text>
               {recentTrips.length > 0 && (
                 <TouchableOpacity onPress={() => navigation.navigate('AllUpcomingTrips')}>
-                  <Text style={styles.seeAll}>Xem tất cả</Text>
+                  <Text style={styles.seeAll} numberOfLines={1}>Xem tất cả</Text>
                 </TouchableOpacity>
               )}
             </View>
             {recentTrips.length === 0 ? (
               <Text style={styles.emptyTripsHint}>
-                Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới!
+                Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới.
               </Text>
             ) : (
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -871,18 +942,11 @@ const ProfileScreen = () => {
                       ) : (
                         <TerracottaCoverGradient variant="route" id={`profTripGrad_${trip.id}`} />
                       )}
-                      {trip.distanceKm > 0 ? (
-                        <View style={styles.tripDistOverlayPill}>
-                          <Text style={styles.tripDistOverlayText} numberOfLines={1} allowFontScaling={false}>
-                            {trip.distanceKm} km
-                          </Text>
-                        </View>
-                      ) : null}
                     </View>
                     <Text style={styles.tripName} numberOfLines={1}>
                       {trip.name}
                     </Text>
-                    <Text style={styles.tripKm}>
+                    <Text style={styles.tripKm} numberOfLines={1}>
                       {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính lộ trình'}
                     </Text>
                   </TouchableOpacity>
@@ -903,7 +967,7 @@ const ProfileScreen = () => {
                 <View style={styles.menuIconWrap}>
                   <Ionicons name="bookmark-outline" size={20} color={C.primary} />
                 </View>
-                <Text style={styles.menuText}>Lịch sử chuyến đi</Text>
+                <Text style={styles.menuText} numberOfLines={1}>Lịch sử chuyến đi</Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={C.border} />
             </TouchableOpacity>
@@ -916,7 +980,7 @@ const ProfileScreen = () => {
                 <View style={styles.menuIconWrap}>
                   <Ionicons name="notifications-outline" size={20} color={C.primary} />
                 </View>
-                <Text style={styles.menuText}>Thông báo</Text>
+                <Text style={styles.menuText} numberOfLines={1}>Thông báo</Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={C.border} />
             </TouchableOpacity>
@@ -929,7 +993,7 @@ const ProfileScreen = () => {
                 <View style={styles.menuIconWrap}>
                   <Ionicons name="shield-checkmark-outline" size={20} color={C.primary} />
                 </View>
-                <Text style={styles.menuText}>Danh bạ khẩn cấp SOS</Text>
+                <Text style={styles.menuText} numberOfLines={1}>Danh bạ khẩn cấp SOS</Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={C.border} />
             </TouchableOpacity>
@@ -938,7 +1002,7 @@ const ProfileScreen = () => {
             <TouchableOpacity
               style={[styles.menuItem, { borderBottomWidth: 0 }]}
               onPress={() =>
-                Alert.alert('Đăng xuất', 'Bạn có chắc chắn muốn đăng xuất không?', [
+                Alert.alert('Đăng xuất', 'Bạn muốn đăng xuất khỏi tài khoản trên thiết bị này?', [
                   { text: 'Huỷ', style: 'cancel' },
                   { text: 'Đăng xuất', style: 'destructive', onPress: handleLogout },
                 ])
@@ -948,7 +1012,7 @@ const ProfileScreen = () => {
                 <View style={[styles.menuIconWrap, { backgroundColor: C.dangerBg }]}>
                   <Ionicons name="log-out-outline" size={20} color={C.danger} />
                 </View>
-                <Text style={[styles.menuText, { color: C.danger }]}>Đăng xuất</Text>
+                <Text style={[styles.menuText, { color: C.danger }]} numberOfLines={1}>Đăng xuất</Text>
               </View>
             </TouchableOpacity>
           </View>
@@ -999,52 +1063,35 @@ const ProfileScreen = () => {
               nestedScrollEnabled
             >
               {!isKeyboardVisible && (
-                <>
-                  <View style={styles.modalAvatarRow}>
+                <View style={styles.modalAvatarRow}>
+                  <Avatar
+                    uri={displayAvatar || null}
+                    name={displayName || user?.username || 'R'}
+                    size="lg"
+                    style={styles.modalAvatar}
+                  />
+                  <View style={{ flex: 1, gap: 8 }}>
+                    <TouchableOpacity
+                      style={[styles.avatarActionBtn, uploadingAvatar && { opacity: 0.65 }]}
+                      onPress={handlePickAndUploadAvatar}
+                      disabled={uploadingAvatar}
+                    >
+                      <Ionicons name="image-outline" size={16} color="#FFF" />
+                      <Text style={styles.avatarActionText} numberOfLines={1}>
+                        {uploadingAvatar ? 'Đang tải ảnh...' : 'Tải ảnh đại diện mới'}
+                      </Text>
+                    </TouchableOpacity>
                     {displayAvatar ? (
-                      <ResilientImage
-                        uri={displayAvatar}
-                        style={styles.modalAvatar}
-                        containerStyle={styles.modalAvatar}
-                        compact
-                        fallback={
-                          <View style={[styles.modalAvatar, styles.avatarFallback]}>
-                            <Text style={styles.editAvatarFallbackText}>{userInitial}</Text>
-                          </View>
-                        }
-                      />
-                    ) : (
-                      <View style={[styles.modalAvatar, styles.avatarFallback]}>
-                        <Text style={styles.editAvatarFallbackText}>{userInitial}</Text>
-                      </View>
-                    )}
-                    <View style={{ flex: 1, gap: 8 }}>
                       <TouchableOpacity
-                        style={[styles.avatarActionBtn, uploadingAvatar && { opacity: 0.65 }]}
-                        onPress={handlePickAndUploadAvatar}
+                        style={[styles.avatarDeleteBtn, uploadingAvatar && { opacity: 0.65 }]}
+                        onPress={handleDeleteAvatar}
                         disabled={uploadingAvatar}
                       >
-                        <Ionicons name="image-outline" size={16} color="#FFF" />
-                        <Text style={styles.avatarActionText}>
-                          {uploadingAvatar ? 'Đang tải ảnh...' : 'Tải ảnh đại diện mới'}
-                        </Text>
+                        <Text style={styles.avatarDeleteText} numberOfLines={1}>Gỡ ảnh hiện tại</Text>
                       </TouchableOpacity>
-                      {displayAvatar ? (
-                        <TouchableOpacity
-                          style={[styles.avatarDeleteBtn, uploadingAvatar && { opacity: 0.65 }]}
-                          onPress={handleDeleteAvatar}
-                          disabled={uploadingAvatar}
-                        >
-                          <Text style={styles.avatarDeleteText}>Gỡ ảnh hiện tại</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
+                    ) : null}
                   </View>
-
-                  <Text style={styles.localOnlyHint}>
-                    Thông tin hồ sơ được đồng bộ trực tiếp lên tài khoản của bạn. Biển số và ghi chú xe chỉ hiển thị cho riêng bạn.
-                  </Text>
-                </>
+                </View>
               )}
 
               <Text style={styles.fieldLabel}>Tên hiển thị</Text>
@@ -1053,8 +1100,8 @@ const ProfileScreen = () => {
                 value={editNickname}
                 onChangeText={setEditNickname}
                 maxLength={100}
-                placeholder="Nhập tên hiển thị (tuỳ chọn)"
-                placeholderTextColor="#A0938C"
+                placeholder="Nhập tên hiển thị"
+                placeholderTextColor={colors.textMuted}
               />
 
               <Text style={styles.fieldLabel}>Giới thiệu bản thân</Text>
@@ -1064,8 +1111,8 @@ const ProfileScreen = () => {
                 onChangeText={setEditBio}
                 multiline
                 maxLength={500}
-                placeholder="Sở thích, cung đường yêu thích (tuỳ chọn)"
-                placeholderTextColor="#A0938C"
+                placeholder="Sở thích, cung đường yêu thích"
+                placeholderTextColor={colors.textMuted}
               />
 
               <Text style={styles.fieldLabel}>Phương tiện di chuyển</Text>
@@ -1074,8 +1121,8 @@ const ProfileScreen = () => {
                 value={editVehicle}
                 onChangeText={setEditVehicle}
                 maxLength={100}
-                placeholder="Nhập tên xe của bạn (tuỳ chọn)"
-                placeholderTextColor="#A0938C"
+                placeholder="Nhập tên xe của bạn"
+                placeholderTextColor={colors.textMuted}
               />
 
               <Text style={styles.fieldLabel}>Biển số hoặc ghi chú xe</Text>
@@ -1084,8 +1131,8 @@ const ProfileScreen = () => {
                 value={editVehicleId}
                 onChangeText={setEditVehicleId}
                 maxLength={200}
-                placeholder="Nhập biển số hoặc ghi chú xe (tuỳ chọn)"
-                placeholderTextColor="#A0938C"
+                placeholder="Nhập biển số hoặc ghi chú xe"
+                placeholderTextColor={colors.textMuted}
               />
 
               <TouchableOpacity
@@ -1096,7 +1143,7 @@ const ProfileScreen = () => {
                 {savingProfile ? (
                   <ActivityIndicator size="small" color="#FFF" />
                 ) : (
-                  <Text style={styles.saveModalBtnText}>Lưu hồ sơ</Text>
+                  <Text style={styles.saveModalBtnText} numberOfLines={1}>Lưu hồ sơ</Text>
                 )}
               </TouchableOpacity>
             </ScrollView>
@@ -1175,8 +1222,8 @@ const ProfileScreen = () => {
                 style={styles.followSearchInput}
                 value={followSearch}
                 onChangeText={handleFollowSearchChange}
-                placeholder="Tìm theo tên hiển thị hoặc username..."
-                placeholderTextColor="#A0938C"
+                placeholder="Tìm theo tên hiển thị hoặc tên tài khoản..."
+                placeholderTextColor={colors.textMuted}
                 maxLength={100}
               />
               {followSearch.length > 0 && (
@@ -1235,20 +1282,26 @@ const ProfileScreen = () => {
                     const isBusy = busyFollowUserId === u.id;
                     return (
                       <View key={u.id} style={styles.followRowItem}>
-                        <Avatar
-                          uri={u.avatarUrl || null}
-                          name={labelName}
-                          size="md"
-                          style={styles.followRowAvatar}
-                        />
-                        <View style={{ flex: 1, marginRight: 10 }}>
-                          <Text style={styles.followRowName} numberOfLines={1}>
-                            {labelName}
-                          </Text>
-                          <Text style={styles.followRowUsername} numberOfLines={1}>
-                            @{u.username}
-                          </Text>
-                        </View>
+                        <TouchableOpacity
+                          style={styles.followRowMainTap}
+                          activeOpacity={0.72}
+                          onPress={() => handleOpenFollowUserProfile(u)}
+                        >
+                          <Avatar
+                            uri={u.avatarUrl || null}
+                            name={labelName}
+                            size="md"
+                            style={styles.followRowAvatar}
+                          />
+                          <View style={styles.followRowIdentity}>
+                            <Text style={styles.followRowName} numberOfLines={1}>
+                              {labelName}
+                            </Text>
+                            <Text style={styles.followRowUsername} numberOfLines={1}>
+                              @{u.username}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
                         {!isSameId(u.id, user?.id) && (
                           <TouchableOpacity
                             style={[
@@ -1272,6 +1325,7 @@ const ProfileScreen = () => {
                                     ? styles.followRowBtnOutlineText
                                     : styles.followRowBtnPrimaryText
                                 }
+                                numberOfLines={1}
                               >
                                 {isFollowingThis ? 'Đang theo dõi' : 'Theo dõi'}
                               </Text>
@@ -1314,15 +1368,16 @@ const ProfileScreen = () => {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={[styles.modalOverlay, isKeyboardVisible && { paddingTop: 28 }]}
         >
-          <View style={[styles.modalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
+          <View style={[styles.modalSheet, styles.sosModalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
             <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
-              <Text style={styles.modalTitle}>Danh bạ khẩn cấp SOS</Text>
+              <Text style={styles.modalTitle} numberOfLines={1}>Danh bạ khẩn cấp SOS</Text>
               <TouchableOpacity onPress={() => setShowSosModal(false)}>
                 <Ionicons name="close" size={24} color={C.sub} />
               </TouchableOpacity>
             </View>
 
             <ScrollView
+              style={styles.sosModalScroll}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}
@@ -1332,7 +1387,7 @@ const ProfileScreen = () => {
             >
               {!isKeyboardVisible && (
                 <Text style={styles.localOnlyHint}>
-                  Danh bạ SOS được lưu trực tiếp trên thiết bị này để bạn tra cứu nhanh ngay cả khi mất mạng.
+                  Danh bạ SOS được lưu trên thiết bị này để tra cứu nhanh khi cần.
                 </Text>
               )}
 
@@ -1376,26 +1431,50 @@ const ProfileScreen = () => {
               <TextInput
                 style={styles.input}
                 placeholder="Tên người liên hệ"
-                placeholderTextColor="#A0938C"
+                placeholderTextColor={colors.textMuted}
                 value={newSosName}
                 onChangeText={setNewSosName}
               />
               <TextInput
                 style={[styles.input, { marginTop: 8 }]}
                 placeholder="Số điện thoại"
-                placeholderTextColor="#A0938C"
+                placeholderTextColor={colors.textMuted}
                 keyboardType="phone-pad"
                 value={newSosPhone}
                 onChangeText={setNewSosPhone}
               />
               <TouchableOpacity style={styles.saveModalBtn} onPress={handleAddSosContact}>
-                <Text style={styles.saveModalBtnText}>Thêm vào danh bạ SOS</Text>
+                <Text style={styles.saveModalBtnText} numberOfLines={1}>Thêm vào danh bạ SOS</Text>
               </TouchableOpacity>
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
         <AppToast inModal active={showSosModal} />
       </Modal>
+
+      <UserProfileModal
+        visible={selectedUserModal.visible}
+        userId={selectedUserModal.userId}
+        fallbackUsername={selectedUserModal.username}
+        fallbackDisplayName={selectedUserModal.displayName}
+        fallbackAvatarUrl={selectedUserModal.avatarUrl}
+        onClose={handleCloseUserModal}
+        onFollowChanged={(targetId, isFollowing) => {
+          setMyFollowingIds((prev) => ({ ...prev, [targetId]: isFollowing }));
+          if (!isFollowing && followTab === 'following') {
+            setFollowItems((prev) => prev.filter((item) => item.user.id !== targetId));
+          }
+        }}
+        onFriendChanged={() => {
+          friendService
+            .getFriends()
+            .then((res) => {
+              setFriendsCount(res.count ?? res.friends.length);
+              setFriendsCountError(false);
+            })
+            .catch(() => { });
+        }}
+      />
     </SafeAreaView>
   );
 };
@@ -1408,85 +1487,61 @@ const styles = StyleSheet.create({
   },
   coverContainer: {
     width: '100%',
-    height: 148,
+    height: 116,
     position: 'relative',
     backgroundColor: C.primaryDark,
     overflow: 'hidden',
   },
-  coverBannerPattern: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'flex-start',
-    justifyContent: 'center',
-    paddingLeft: 24,
-  },
   coverEditBtn: {
     position: 'absolute',
-    bottom: 34,
-    right: 16,
+    bottom: 28,
+    right: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     backgroundColor: 'rgba(0,0,0,0.34)',
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.28)',
     overflow: 'hidden',
   },
   coverEditBtnText: {
     color: '#FFFFFF',
-    fontSize: 11.5,
+    fontSize: 11,
     fontWeight: '700',
     includeFontPadding: false,
   },
   body: {
     backgroundColor: C.bg,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    marginTop: -24,
-    paddingHorizontal: 20,
-    paddingTop: 18,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    marginTop: -20,
+    paddingHorizontal: 16,
+    paddingTop: 12,
   },
   avatarRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    marginBottom: 14,
+    marginBottom: 10,
   },
   avatarContainer: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
+    width: 74,
+    height: 74,
+    borderRadius: 37,
     borderWidth: 3,
     borderColor: C.bg,
-    marginTop: -46,
+    marginTop: -38,
     position: 'relative',
     backgroundColor: C.card,
     shadowColor: C.heading,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 6,
+    elevation: 5,
   },
-  avatar: { width: '100%', height: '100%', borderRadius: 41 },
-  avatarFallback: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 41,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarFallbackText: {
-    color: '#FFFFFF',
-    fontSize: 32,
-    fontWeight: '800',
-  },
-  editAvatarFallbackText: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '800',
-  },
+  avatar: { width: '100%', height: '100%', borderRadius: 34 },
   emptyTripsHint: {
     fontSize: 13,
     color: C.sub,
@@ -1495,9 +1550,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: C.primary,
     justifyContent: 'center',
     alignItems: 'center',
@@ -1505,25 +1560,25 @@ const styles = StyleSheet.create({
     borderColor: C.bg,
   },
   nameBlock: {
-    marginLeft: 14,
+    marginLeft: 12,
     flex: 1,
-    paddingTop: 6,
+    paddingTop: 4,
   },
-  name: { fontSize: 20, fontWeight: '800', color: C.heading },
-  username: { fontSize: 13.5, color: C.primary, fontWeight: '600', marginTop: 2 },
-  emailSub: { fontSize: 12.5, color: C.sub, marginTop: 2 },
+  name: { fontSize: 18.5, fontWeight: '800', color: C.heading },
+  username: { fontSize: 13, color: C.primary, fontWeight: '600', marginTop: 1 },
+  emailSub: { fontSize: 12, color: C.sub, marginTop: 1 },
   bio: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: C.sub,
-    marginBottom: 16,
-    lineHeight: 20,
+    marginBottom: 10,
+    lineHeight: 19,
   },
   bioPlaceholder: {
-    fontSize: 13,
-    color: '#A0938C',
+    fontSize: 12.5,
+    color: colors.textMuted,
     fontStyle: 'italic',
-    marginBottom: 16,
-    lineHeight: 19,
+    marginBottom: 10,
+    lineHeight: 18,
   },
   localOnlyHint: {
     fontSize: 12,
@@ -1536,21 +1591,21 @@ const styles = StyleSheet.create({
   },
   metricsCard: {
     backgroundColor: C.card,
-    borderRadius: 18,
-    marginBottom: 16,
+    borderRadius: 14,
+    marginBottom: 10,
     borderWidth: 1,
     borderColor: colors.borderLight,
     overflow: 'hidden',
     shadowColor: C.heading,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 5,
     elevation: 2,
   },
   metricsTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 14,
+    paddingVertical: 10,
   },
   metricsSocialItem: {
     flex: 1,
@@ -1560,111 +1615,145 @@ const styles = StyleSheet.create({
   metricsHorizontalDivider: {
     height: 1,
     backgroundColor: colors.borderLight,
-    marginHorizontal: 14,
+    marginHorizontal: 10,
   },
-  metricsBottomRow: {
+  rideVehicleCard: {
+    backgroundColor: C.card,
+    borderRadius: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    overflow: 'hidden',
+    shadowColor: C.heading,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 5,
+    elevation: 2,
+  },
+  rideStatsRow: {
     flexDirection: 'row',
-    gap: 10,
-    padding: 12,
+    alignItems: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
   },
-  metricsRideTile: {
+  rideStatItem: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
+    paddingHorizontal: 4,
+  },
+  rideStatIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
     backgroundColor: colors.surface,
-    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.borderLight,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    overflow: 'hidden',
-  },
-  metricsRideIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: colors.cardBg,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
+  rideStatTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  rideStatVerticalDivider: {
+    width: 1,
+    height: 26,
+    backgroundColor: colors.borderLight,
+    marginHorizontal: 8,
+  },
   metricsRideValue: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: C.heading,
+    lineHeight: 20,
   },
   metricsRideLabel: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontWeight: '600',
     color: C.sub,
   },
-  statValue: { fontSize: 18, fontWeight: '800', color: C.heading, marginBottom: 2 },
-  statLabel: { fontSize: 11.5, color: C.sub, fontWeight: '600' },
-  statDivider: { width: 1, height: 28, backgroundColor: colors.borderLight },
-  actionsRow: { flexDirection: 'row', marginBottom: 16, gap: 10 },
+  statValue: { fontSize: 16.5, fontWeight: '800', color: C.heading, marginBottom: 1 },
+  statLabel: { fontSize: 11, color: C.sub, fontWeight: '600' },
+  statDivider: { width: 1, height: 24, backgroundColor: colors.borderLight },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+    gap: 8,
+  },
   editBtn: {
     flex: 1,
     flexDirection: 'row',
     backgroundColor: C.primary,
-    height: 46,
-    borderRadius: 14,
+    height: 38,
+    borderRadius: 11,
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
     shadowColor: C.primary,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.35,
-    shadowRadius: 6,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 2,
+    overflow: 'hidden',
   },
-  editBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  editBtnText: { color: colors.textLight, fontWeight: '700', fontSize: 13.5, includeFontPadding: false },
   followBtn: {
-    flexDirection: 'row',
+    width: 42,
+    height: 38,
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 16,
-    height: 46,
+    justifyContent: 'center',
     backgroundColor: C.card,
-    borderRadius: 14,
+    borderRadius: 11,
     borderWidth: 1.5,
     borderColor: C.primary,
+    overflow: 'hidden',
   },
-  followBtnText: { color: C.primary, fontWeight: '700', fontSize: 14 },
-  vehicleCard: {
+  vehicleRowInner: {
     flexDirection: 'row',
     alignItems: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  vehicleInfoCol: {
+    flex: 1,
+    marginLeft: 10,
+    marginRight: 8,
+    minWidth: 0,
+  },
+  vehicleIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#FDF0E6',
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  vehicleName: { fontSize: 13.5, fontWeight: '700', color: C.text },
+  vehicleId: { fontSize: 11.5, color: C.sub, marginTop: 1 },
+  changeVehicle: { fontSize: 12, color: C.primary, fontWeight: '600' },
+  vehicleChevron: { marginLeft: 3 },
+  followRowMainTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 10,
+    minWidth: 0,
+  },
+  followRowIdentity: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sectionCard: {
     backgroundColor: C.card,
     width: '100%',
     borderRadius: 16,
     padding: 14,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: C.border,
-    shadowColor: C.heading,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-    elevation: 2,
-    overflow: 'hidden',
-  },
-  vehicleIconWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#FDF0E6',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  vehicleName: { fontSize: 14, fontWeight: '700', color: C.text },
-  vehicleId: { fontSize: 12, color: C.sub, marginTop: 2 },
-  changeVehicle: { fontSize: 13, color: C.primary, fontWeight: '600' },
-  sectionCard: {
-    backgroundColor: C.card,
-    width: '100%',
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 16,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: C.border,
   },
@@ -1672,19 +1761,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 14,
+    marginBottom: 10,
+    gap: 8,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '800', color: C.heading },
-  seeAll: { fontSize: 13, color: C.primaryDark, fontWeight: '600' },
-  tripCard: { width: 130, marginRight: 12 },
-  tripImage: { width: 130, height: 90, borderRadius: 12, marginBottom: 6 },
-  tripName: { fontSize: 13, fontWeight: '700', color: C.text, marginBottom: 2 },
-  tripKm: { fontSize: 11, color: C.sub, marginBottom: 3 },
+  sectionTitle: { fontSize: 15.5, fontWeight: '800', color: C.heading, flexShrink: 1 },
+  seeAll: { fontSize: 12.5, color: C.primaryDark, fontWeight: '600', flexShrink: 0 },
+  tripCard: { width: 124, marginRight: 10 },
+  tripImage: { width: '100%', height: '100%', borderRadius: 12 },
+  tripName: { fontSize: 12.5, fontWeight: '700', color: C.text, marginBottom: 2 },
+  tripKm: { fontSize: 11, color: C.sub, marginBottom: 2 },
   menuContainer: {
     backgroundColor: C.card,
     width: '100%',
-    borderRadius: 20,
-    padding: 16,
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
     borderColor: C.border,
   },
@@ -1702,7 +1792,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F5F0EC',
   },
-  menuItemLeft: { flexDirection: 'row', alignItems: 'center' },
+  menuItemLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 8 },
   menuIconWrap: {
     width: 36,
     height: 36,
@@ -1711,8 +1801,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
+    flexShrink: 0,
   },
-  menuText: { fontSize: 15, fontWeight: '500', color: C.text },
+  menuText: { fontSize: 15, fontWeight: '500', color: C.text, flexShrink: 1 },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
@@ -1730,6 +1821,13 @@ const styles = StyleSheet.create({
   editModalSheet: {
     height: '92%',
     maxHeight: '95%',
+  },
+  sosModalSheet: {
+    height: '78%',
+    maxHeight: '85%',
+  },
+  sosModalScroll: {
+    flex: 1,
   },
   modalSheetKeyboardOpen: {
     paddingBottom: 12,
@@ -1749,26 +1847,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     backgroundColor: colors.surface,
     marginBottom: 6,
-  },
-  tripDistOverlayPill: {
-    position: 'absolute',
-    bottom: 6,
-    left: 6,
-    backgroundColor: 'rgba(28, 17, 10, 0.62)',
-    borderRadius: 8,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    overflow: 'hidden',
-  },
-  tripDistOverlayText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: colors.textLight,
-  },
-  tripImageFallback: {
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   emptySosText: {
     fontSize: 13,
@@ -1929,16 +2007,6 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     marginRight: 10,
     backgroundColor: colors.surface,
-  },
-  followRowAvatarFallback: {
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  followRowAvatarText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
   },
   followRowName: {
     fontSize: 14.5,

@@ -8,6 +8,7 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { WebView as MediaWebView } from 'react-native-webview';
 import { ResilientImage } from './ResilientImage';
@@ -18,7 +19,6 @@ import { colors } from '../../theme/colors';
 export interface LightboxMediaAsset {
   url: string;
   assetId?: string;
-  assetName?: string;
   contentType?: string;
   subtitle?: string;
 }
@@ -51,6 +51,7 @@ export const MediaLightboxModal = ({
   allowSave = true,
   onClose,
 }: MediaLightboxModalProps) => {
+  const insets = useSafeAreaInsets();
   const gallery = assets && assets.length > 0 ? assets : asset ? [asset] : [];
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const [saving, setSaving] = useState(false);
@@ -106,42 +107,54 @@ export const MediaLightboxModal = ({
 
   const content = (
     <View style={inline ? styles.inlineOverlay : styles.overlay}>
-      {canSave ? (
-        <TouchableOpacity
-          style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
-          onPress={() => void handleSaveCurrent()}
-          disabled={saving}
-          activeOpacity={0.82}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          accessibilityLabel="Lưu về máy"
-        >
-          {saving ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <Ionicons name="download-outline" size={18} color="#FFFFFF" />
-          )}
-          <Text style={styles.saveBtnText} numberOfLines={1} allowFontScaling={false}>
-            {saving ? 'Đang lưu...' : 'Lưu về máy'}
-          </Text>
-        </TouchableOpacity>
-      ) : null}
-
-      <TouchableOpacity
-        style={styles.closeBtn}
-        onPress={onClose}
-        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        accessibilityLabel="Đóng"
+      <View
+        style={[styles.topBar, { top: Math.max(insets.top, 14) + 8 }]}
+        pointerEvents="box-none"
       >
-        <Ionicons name="close" size={26} color="#FFFFFF" />
-      </TouchableOpacity>
-
-      {gallery.length > 1 ? (
-        <View style={styles.counterPill}>
-          <Text style={styles.counterText} numberOfLines={1} allowFontScaling={false}>
-            {activeIndex + 1} / {gallery.length}
-          </Text>
+        <View style={styles.topBarLeft}>
+          {canSave ? (
+            <TouchableOpacity
+              style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
+              onPress={() => void handleSaveCurrent()}
+              disabled={saving}
+              activeOpacity={0.82}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel="Lưu về máy"
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="download-outline" size={18} color="#FFFFFF" />
+              )}
+              <Text
+                style={styles.saveBtnText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
+                {saving ? 'Đang lưu...' : 'Lưu về máy'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
-      ) : null}
+
+        {gallery.length > 1 ? (
+          <View style={styles.counterPill}>
+            <Text style={styles.counterText} numberOfLines={1} allowFontScaling={false}>
+              {activeIndex + 1} / {gallery.length}
+            </Text>
+          </View>
+        ) : null}
+
+        <TouchableOpacity
+          style={styles.closeBtn}
+          onPress={onClose}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityLabel="Đóng"
+        >
+          <Ionicons name="close" size={26} color="#FFFFFF" />
+        </TouchableOpacity>
+      </View>
 
       {currentAsset ? (
         isVideo ? (
@@ -184,6 +197,8 @@ export const MediaLightboxModal = ({
             style={[styles.navArrowBtn, !hasPrev && styles.navArrowBtnDisabled]}
             disabled={!hasPrev}
             onPress={() => hasPrev && setActiveIndex((i) => i - 1)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityLabel="Mục trước"
           >
             <Ionicons name="chevron-back" size={24} color="#FFFFFF" />
           </TouchableOpacity>
@@ -191,6 +206,8 @@ export const MediaLightboxModal = ({
             style={[styles.navArrowBtn, !hasNext && styles.navArrowBtnDisabled]}
             disabled={!hasNext}
             onPress={() => hasNext && setActiveIndex((i) => i + 1)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityLabel="Mục tiếp theo"
           >
             <Ionicons name="chevron-forward" size={24} color="#FFFFFF" />
           </TouchableOpacity>
@@ -249,10 +266,22 @@ const styles = StyleSheet.create({
     zIndex: 9999,
     elevation: 99,
   },
-  saveBtn: {
+  topBar: {
     position: 'absolute',
-    top: Platform.OS === 'ios' ? 52 : 36,
-    left: 18,
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    zIndex: 10,
+  },
+  topBarLeft: {
+    flexShrink: 1,
+    minWidth: 40,
+    alignItems: 'flex-start',
+  },
+  saveBtn: {
     height: 40,
     borderRadius: 20,
     paddingHorizontal: 14,
@@ -260,7 +289,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     backgroundColor: 'rgba(255,255,255,0.18)',
-    zIndex: 10,
     overflow: 'hidden',
   },
   saveBtnDisabled: {
@@ -270,6 +298,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
+    flexShrink: 1,
   },
   savedToastPill: {
     position: 'absolute',
@@ -295,18 +324,16 @@ const styles = StyleSheet.create({
     color: colors.heading,
     fontSize: 12.5,
     fontWeight: '600',
+    flexShrink: 1,
   },
   closeBtn: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 52 : 36,
-    right: 18,
     width: 40,
     height: 40,
     borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+    flexShrink: 0,
     overflow: 'hidden',
   },
   image: {
@@ -345,14 +372,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   counterPill: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 58 : 42,
-    alignSelf: 'center',
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
     backgroundColor: 'rgba(255,255,255,0.16)',
-    zIndex: 10,
+    flexShrink: 0,
     overflow: 'hidden',
   },
   counterText: {
@@ -384,6 +408,7 @@ const styles = StyleSheet.create({
   subtitle: {
     color: 'rgba(255,255,255,0.72)',
     fontSize: 12,
+    lineHeight: 18,
   },
 });
 

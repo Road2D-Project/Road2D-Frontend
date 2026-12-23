@@ -21,11 +21,31 @@ export const Card = ({
   style,
   ...props
 }: CardProps) => {
+  if (shadow !== 'none') {
+    const outerStyle: StyleProp<ViewStyle> = [
+      { backgroundColor: bgColor },
+      styles[`shadow_${shadow}`],
+      styles[`radius_${radius}`],
+      style,
+    ];
+    const innerStyle: StyleProp<ViewStyle> = [
+      styles.base,
+      bordered && styles.bordered,
+      styles[`radius_${radius}`],
+      styles[`padding_${padding}`],
+    ];
+    return (
+      <View style={outerStyle} {...props}>
+        <View style={innerStyle}>{children}</View>
+      </View>
+    );
+  }
+
   const containerStyle: StyleProp<ViewStyle> = [
     styles.base,
     { backgroundColor: bgColor },
     bordered && styles.bordered,
-    styles[`shadow_${shadow}`],
+    styles.shadow_none,
     styles[`radius_${radius}`],
     styles[`padding_${padding}`],
     style,

@@ -182,7 +182,12 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
           {!compact ? (
             <View style={styles.retryRow}>
               <Ionicons name="refresh-outline" size={12} color={colors.primaryDark} />
-              <Text style={styles.retryText} numberOfLines={1}>
+              <Text
+                style={styles.retryText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+              >
                 Tải lại ảnh
               </Text>
             </View>

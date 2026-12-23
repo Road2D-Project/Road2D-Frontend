@@ -24,7 +24,7 @@ const C = {
   bg: colors.background,
   card: colors.card,
   border: colors.border,
-  disabled: '#C4B5A5',
+  disabled: colors.textMuted,
   todayRing: colors.primary,
 };
 
@@ -221,7 +221,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
               <Feather
                 name="calendar"
                 size={15}
-                color={activeTab === 'date' ? '#FFF' : C.sub}
+                color={activeTab === 'date' ? colors.textLight : C.sub}
                 style={{ marginRight: 6 }}
               />
               <Text style={[styles.tabBtnText, activeTab === 'date' && styles.tabBtnTextActive]}>
@@ -236,7 +236,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
               <Feather
                 name="clock"
                 size={15}
-                color={activeTab === 'time' ? '#FFF' : C.sub}
+                color={activeTab === 'time' ? colors.textLight : C.sub}
                 style={{ marginRight: 6 }}
               />
               <Text style={[styles.tabBtnText, activeTab === 'time' && styles.tabBtnTextActive]}>
@@ -328,11 +328,13 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
             /* Tab 2: Time Picker (Hour & Minute - Hệ 24h dạng 2 cột trực quan) */
             <View style={styles.timeWrap}>
               <View style={styles.timeCol}>
-                <Text style={styles.timeColLabel}>Giờ (0 - 23h)</Text>
+                <Text style={styles.timeColLabel}>Giờ</Text>
                 <ScrollView
                   style={styles.timeScroll}
                   showsVerticalScrollIndicator={false}
                   nestedScrollEnabled
+                  bounces={false}
+                  overScrollMode="never"
                 >
                   {HOURS.map((h) => {
                     const isSelected = h === selectedHour;
@@ -345,7 +347,7 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
                         <Text
                           style={[styles.timeItemText, isSelected && styles.timeItemTextSelected]}
                         >
-                          {pad(h)}:00
+                          {pad(h)}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -358,11 +360,13 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
               </View>
 
               <View style={styles.timeCol}>
-                <Text style={styles.timeColLabel}>Phút (0 - 55p)</Text>
+                <Text style={styles.timeColLabel}>Phút</Text>
                 <ScrollView
                   style={styles.timeScroll}
                   showsVerticalScrollIndicator={false}
                   nestedScrollEnabled
+                  bounces={false}
+                  overScrollMode="never"
                 >
                   {MINUTES.map((m) => {
                     const isSelected = m === selectedMinute;
@@ -437,14 +441,14 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#EAE1D7',
+    backgroundColor: colors.cardBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
   previewBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F5ECE3',
+    backgroundColor: colors.surface,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -461,7 +465,7 @@ const styles = StyleSheet.create({
   },
   tabContainer: {
     flexDirection: 'row',
-    backgroundColor: '#EAE1D7',
+    backgroundColor: colors.cardBg,
     borderRadius: 12,
     padding: 3,
     marginBottom: 14,
@@ -489,7 +493,7 @@ const styles = StyleSheet.create({
     color: C.sub,
   },
   tabBtnTextActive: {
-    color: '#FFF',
+    color: colors.textLight,
     fontWeight: '700',
   },
   calendarWrap: {
@@ -510,7 +514,7 @@ const styles = StyleSheet.create({
   navArrow: {
     padding: 6,
     borderRadius: 8,
-    backgroundColor: '#F7F3EE',
+    backgroundColor: colors.surface,
   },
   monthTitle: {
     fontSize: 15,
@@ -522,7 +526,7 @@ const styles = StyleSheet.create({
     width: '100%',
     marginBottom: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#F0E6DE',
+    borderBottomColor: colors.borderLight,
     paddingBottom: 6,
   },
   weekdayCol: {
@@ -560,7 +564,7 @@ const styles = StyleSheet.create({
     color: C.heading,
   },
   dayTextSelected: {
-    color: '#FFF',
+    color: colors.textLight,
     fontWeight: '800',
   },
   timeWrap: {
@@ -604,7 +608,7 @@ const styles = StyleSheet.create({
     color: C.text,
   },
   timeItemTextSelected: {
-    color: '#FFF',
+    color: colors.textLight,
     fontWeight: '800',
   },
   timeCenterDivider: {
@@ -654,7 +658,7 @@ const styles = StyleSheet.create({
   confirmBtnText: {
     fontSize: 14.5,
     fontWeight: '700',
-    color: '#FFF',
+    color: colors.textLight,
   },
 });
 

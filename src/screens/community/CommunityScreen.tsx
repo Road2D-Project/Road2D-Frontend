@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TouchableOpacity,
   Pressable,
   TextInput,
@@ -19,7 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { AppToast } from '../../components/common/AppToast';
@@ -27,7 +26,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { showToast } from '../../store/useToastStore';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
-import { saveMediaToGallery } from '../../utils/saveMedia';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -37,22 +36,21 @@ import socialService, {
   PostAudience,
   PostType,
   SocialAsset,
+  SocialRouteEndpoint,
 } from '../../services/api/socialService';
 import assetService, {
   inferMimeTypeFromFileName,
   MAX_IMAGE_BYTES,
-  MAX_POST_TOTAL_BYTES,
   MAX_VIDEO_BYTES,
 } from '../../services/api/assetService';
-import authService from '../../services/api/authService';
 import planningService from '../../services/api/planningService';
 import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
-import { cleanNote } from '../../services/api/tripService';
+import tripService, { cleanNote } from '../../services/api/tripService';
 import { ExploreComboTrip, isValidExploreCoord } from '../../services/api/exploreService';
 import { decodeHtmlEntities } from '../../utils/htmlEntities';
 import { getApiErrorMessage, showErrorAlert } from '../../utils/apiError';
 import { isSameId } from '../../utils/idUtils';
-import type { CommunityScreenNavigationProp } from '../../types/navigation';
+import type { CommunityScreenNavigationProp, TabParamList } from '../../types/navigation';
 
 type FeedTab = 'explore' | 'home' | 'bookmarks';
 
@@ -112,13 +110,6 @@ const POST_TYPE_FILTERS: Array<{ key?: PostType; label: string }> = [
   { key: 'trip', label: 'Khoảnh khắc' },
 ];
 
-const REPORT_REASONS: string[] = [
-  'Nội dung sai sự thật',
-  'Ngôn từ công kích / Spam',
-  'Thông tin lộ trình nguy hiểm',
-  'Khác',
-];
-
 function getTripStatusLabel(status?: string): string {
   const s = (status || '').toUpperCase();
   if (s === 'ACTIVE' || s === 'STAY') return 'Đang diễn ra';
@@ -126,26 +117,6 @@ function getTripStatusLabel(status?: string): string {
   if (s === 'LOCKED') return 'Đã chốt đoàn';
   if (s === 'CANCELLED') return 'Đã huỷ';
   return 'Lập kế hoạch';
-}
-
-function formatTripDaysNights(startIso?: string, endIso?: string): string | null {
-  const startTs = startIso ? new Date(startIso).getTime() : NaN;
-  const endTs = endIso ? new Date(endIso).getTime() : NaN;
-  const startStr = Number.isFinite(startTs)
-    ? new Date(startTs).toLocaleDateString('vi-VN')
-    : null;
-  const endStr = Number.isFinite(endTs)
-    ? new Date(endTs).toLocaleDateString('vi-VN')
-    : null;
-
-  if (Number.isFinite(startTs) && Number.isFinite(endTs) && endTs > startTs) {
-    const days = Math.max(1, Math.round((endTs - startTs) / (24 * 60 * 60 * 1000)));
-    const nights = Math.max(0, days - 1);
-    const durationText = days === 1 ? '1 ngày' : `${days} ngày ${nights} đêm`;
-    return `${durationText} (${startStr} - ${endStr})`;
-  }
-  if (startStr && endStr) return `${startStr} - ${endStr}`;
-  return startStr || endStr || null;
 }
 
 const formatRelativeTime = (iso?: string): string => {
@@ -182,16 +153,23 @@ function parseTripDaysNights(startIso?: string, endIso?: string): { days: number
   return { days: 1, nights: 0, label: startStr || endStr || null };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function getExposedTripMeta(post: PostItem) {
   const att = post.tripAttachment;
   const fields = Array.isArray(post.tripDisplayFields) ? post.tripDisplayFields : [];
-  const hasExplicitFields = fields.length > 0;
-  const allow = (f: string) => !hasExplicitFields || fields.includes(f as any);
+  // Per BE docs/specifications/social-posts.md: empty [] hides optional fields.
+  const allow = (f: string) => fields.includes(f as any);
 
+  const allowsEndpoints = Boolean(att?.available) && allow('routeEndpoints');
   const showEndpoints =
-    Boolean(att?.available) &&
-    allow('routeEndpoints') &&
-    Boolean(att?.origin?.name || att?.destination?.name);
+    allowsEndpoints &&
+    Boolean(
+      att?.origin?.name ||
+      att?.destination?.name ||
+      isValidExploreCoord(att?.origin?.lat, att?.origin?.lng) ||
+      isValidExploreCoord(att?.destination?.lat, att?.destination?.lng)
+    );
   const showDistance =
     Boolean(att?.available) &&
     allow('totalDistance') &&
@@ -216,6 +194,7 @@ function getExposedTripMeta(post: PostItem) {
       : 0;
 
   return {
+    allowsEndpoints,
     showEndpoints,
     showDistance,
     distanceKm,
@@ -235,25 +214,25 @@ function buildSharedExploreComboFromPost(post: PostItem): ExploreComboTrip | nul
   );
   const origin =
     meta.showEndpoints &&
-    att.origin &&
-    isValidExploreCoord(att.origin.lat, att.origin.lng)
+      att.origin &&
+      isValidExploreCoord(att.origin.lat, att.origin.lng)
       ? {
-          locationId: att.origin.locationId,
-          name: decodeHtmlEntities(att.origin.name || 'Điểm xuất phát'),
-          lat: att.origin.lat,
-          lng: att.origin.lng,
-        }
+        locationId: att.origin.locationId,
+        name: decodeHtmlEntities(att.origin.name || 'Điểm xuất phát'),
+        lat: att.origin.lat,
+        lng: att.origin.lng,
+      }
       : null;
   const destination =
     meta.showEndpoints &&
-    att.destination &&
-    isValidExploreCoord(att.destination.lat, att.destination.lng)
+      att.destination &&
+      isValidExploreCoord(att.destination.lat, att.destination.lng)
       ? {
-          locationId: att.destination.locationId,
-          name: decodeHtmlEntities(att.destination.name || 'Điểm đến'),
-          lat: att.destination.lat,
-          lng: att.destination.lng,
-        }
+        locationId: att.destination.locationId,
+        name: decodeHtmlEntities(att.destination.name || 'Điểm đến'),
+        lat: att.destination.lat,
+        lng: att.destination.lng,
+      }
       : null;
 
   return {
@@ -280,7 +259,13 @@ function buildSharedExploreComboFromPost(post: PostItem): ExploreComboTrip | nul
 
 const CommunityScreen = () => {
   const navigation = useNavigation<CommunityScreenNavigationProp>();
+  const route = useRoute<RouteProp<TabParamList, 'TabCommunity'>>();
   const currentUser = useAuthStore((s) => s.user);
+  const feedScrollRef = useRef<ScrollView>(null);
+  const handledFocusNonceRef = useRef<number | null>(null);
+  const pinnedFocusPostRef = useRef<PostItem | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<FeedTab>('explore');
   const [filterType, setFilterType] = useState<PostType | undefined>(undefined);
@@ -302,11 +287,6 @@ const CommunityScreen = () => {
   // Menu ... modal cho bài viết
   const [menuPost, setMenuPost] = useState<PostItem | null>(null);
 
-  // Modal Báo cáo bài viết (chờ BE mở API)
-  const [reportPost, setReportPost] = useState<PostItem | null>(null);
-  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
-  const [reportDetail, setReportDetail] = useState<string>('');
-
   // Modal lọc theo địa điểm xác thực
   const [locationFilterModalVisible, setLocationFilterModalVisible] = useState(false);
   const [locationFilterQuery, setLocationFilterQuery] = useState('');
@@ -315,22 +295,15 @@ const CommunityScreen = () => {
   const [resolvingLocationId, setResolvingLocationId] = useState<string | null>(null);
   const locationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Modal xem hồ sơ công khai của tác giả
+  // Modal xem hồ sơ công khai của người dùng (dùng chung UserProfileModal)
   const [authorModal, setAuthorModal] = useState<{
     visible: boolean;
-    loading: boolean;
-    userId?: string;
+    userId: string | null;
     username?: string;
-    displayName?: string;
-    bio?: string;
-    vehicleName?: string;
-    avatarUrl?: string;
-    coverUrl?: string;
-    followerCount?: number;
-    followingCount?: number;
-    viewerIsFollowing?: boolean;
-    error?: string;
-  }>({ visible: false, loading: false });
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
+  const reopenCommentPostRef = useRef<PostItem | null>(null);
+  const authorModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Modal xem ảnh / video theo gallery (hỗ trợ xem cả ảnh #5+ sau badge +N)
   const [previewGallery, setPreviewGallery] = useState<{
@@ -342,7 +315,17 @@ const CommunityScreen = () => {
     assets: LightboxMediaAsset[];
     index: number;
   } | null>(null);
-  const [savingAssetId, setSavingAssetId] = useState<string | null>(null);
+  const [openingMapPostId, setOpeningMapPostId] = useState<string | null>(null);
+  const hydratedTripEndpointsRef = useRef<
+    Map<
+      string,
+      {
+        origin?: SocialRouteEndpoint;
+        destination?: SocialRouteEndpoint;
+        totalDistance?: number;
+      } | null
+    >
+  >(new Map());
   const feedReqIdRef = useRef(0);
   const postsCountRef = useRef(0);
 
@@ -361,13 +344,178 @@ const CommunityScreen = () => {
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const commentOpIdRef = useRef<string>(generateUuidV4());
 
+  const resolveTripAttachmentEndpoints = useCallback(
+    async (
+      tripId: string
+    ): Promise<{
+      origin?: SocialRouteEndpoint;
+      destination?: SocialRouteEndpoint;
+      totalDistance?: number;
+    } | null> => {
+      if (hydratedTripEndpointsRef.current.has(tripId)) {
+        return hydratedTripEndpointsRef.current.get(tripId) ?? null;
+      }
+
+      let origin: SocialRouteEndpoint | undefined;
+      let destination: SocialRouteEndpoint | undefined;
+      let totalDistance: number | undefined;
+
+      try {
+        const viewerTrip = await tripService.getTripById(tripId);
+        if (viewerTrip?.origin && isValidExploreCoord(viewerTrip.origin.lat, viewerTrip.origin.lng)) {
+          origin = {
+            destinationId: viewerTrip.origin.destinationId,
+            locationId: viewerTrip.origin.locationId,
+            name: viewerTrip.origin.name || 'Điểm xuất phát',
+            lat: viewerTrip.origin.lat,
+            lng: viewerTrip.origin.lng,
+          };
+        }
+        if (
+          viewerTrip?.destination &&
+          isValidExploreCoord(viewerTrip.destination.lat, viewerTrip.destination.lng)
+        ) {
+          destination = {
+            destinationId: viewerTrip.destination.destinationId,
+            locationId: viewerTrip.destination.locationId,
+            name: viewerTrip.destination.name || 'Điểm đến',
+            lat: viewerTrip.destination.lat,
+            lng: viewerTrip.destination.lng,
+          };
+        }
+        if (typeof viewerTrip?.distanceKm === 'number' && viewerTrip.distanceKm > 0) {
+          totalDistance = viewerTrip.distanceKm * 1000;
+        }
+      } catch {
+        // Thử đọc graph bên dưới nếu GET /trips/:id không có đủ thông tin
+      }
+
+      if (!origin || !destination) {
+        try {
+          const graph = await tripService.getTripGraph(tripId);
+          const mainBranch =
+            graph?.branches?.find(
+              (b) =>
+                !(b as { isDraft?: boolean }).isDraft &&
+                Array.isArray(b.stops) &&
+                b.stops.length >= 2
+            ) ?? graph?.branches?.[0];
+          const stops = mainBranch?.stops ?? [];
+          if (stops.length >= 1) {
+            const first = stops[0];
+            const last = stops[stops.length - 1];
+            if (!origin && first && isValidExploreCoord(first.lat, first.lng)) {
+              origin = {
+                destinationId: first.destinationId,
+                name: first.name || 'Điểm xuất phát',
+                lat: first.lat,
+                lng: first.lng,
+              };
+            }
+            if (!destination && last && isValidExploreCoord(last.lat, last.lng)) {
+              destination = {
+                destinationId: last.destinationId,
+                name: last.name || 'Điểm đến',
+                lat: last.lat,
+                lng: last.lng,
+              };
+            }
+          }
+        } catch {
+          // Người xem không phải thành viên hoặc chuyến đi chưa có graph
+        }
+      }
+
+      const resolved =
+        origin || destination || totalDistance !== undefined
+          ? { origin, destination, totalDistance }
+          : null;
+      hydratedTripEndpointsRef.current.set(tripId, resolved);
+      return resolved;
+    },
+    []
+  );
+
+  const patchPostWithResolvedEndpoints = useCallback(
+    (
+      post: PostItem,
+      resolved: {
+        origin?: SocialRouteEndpoint;
+        destination?: SocialRouteEndpoint;
+        totalDistance?: number;
+      }
+    ): PostItem => {
+      const att = post.tripAttachment;
+      if (!att || !att.available) return post;
+      const exposed = getExposedTripMeta(post);
+      if (!exposed.allowsEndpoints) return post;
+
+      const hasOrigin = Boolean(att.origin && isValidExploreCoord(att.origin.lat, att.origin.lng));
+      const hasDest = Boolean(
+        att.destination && isValidExploreCoord(att.destination.lat, att.destination.lng)
+      );
+      const nextOrigin = hasOrigin ? att.origin : resolved.origin ?? att.origin;
+      const nextDest = hasDest ? att.destination : resolved.destination ?? att.destination;
+      if (nextOrigin === att.origin && nextDest === att.destination) {
+        return post;
+      }
+      return {
+        ...post,
+        tripAttachment: {
+          ...att,
+          origin: nextOrigin,
+          destination: nextDest,
+        },
+      };
+    },
+    []
+  );
+
+  const hydratePostsMissingEndpoints = useCallback(
+    async (_loadedPosts: PostItem[], _reqId: number) => {
+      // BE /v1/feed đã trả sẵn origin/destination cho bài có routeEndpoints trong tripDisplayFields.
+      // Không tự gọi /trips/:id hay /trips/:id/graph nền để tránh lộ trường bị ẩn và tránh bão HTTP 403.
+      return;
+    },
+    []
+  );
+
   const handleOpenRouteInExplore = useCallback(
-    (post: PostItem) => {
-      const previewCombo = buildSharedExploreComboFromPost(post);
+    async (post: PostItem) => {
+      if (openingMapPostId) return;
+      let targetPost = post;
+      let previewCombo = buildSharedExploreComboFromPost(targetPost);
+      const att = targetPost.tripAttachment;
+
+      if (
+        (!previewCombo || !previewCombo.origin || !previewCombo.destination) &&
+        att?.available &&
+        att.id &&
+        UUID_REGEX.test(att.id) &&
+        getExposedTripMeta(targetPost).allowsEndpoints
+      ) {
+        setOpeningMapPostId(post.id);
+        try {
+          const resolved = await resolveTripAttachmentEndpoints(att.id);
+          if (resolved) {
+            targetPost = patchPostWithResolvedEndpoints(targetPost, resolved);
+            setPosts((prev) =>
+              prev.map((p) => (p.id === targetPost.id ? targetPost : p))
+            );
+            setSharedTripModalPost((prev) =>
+              prev && prev.id === targetPost.id ? targetPost : prev
+            );
+            previewCombo = buildSharedExploreComboFromPost(targetPost);
+          }
+        } finally {
+          setOpeningMapPostId(null);
+        }
+      }
+
       if (!previewCombo || !previewCombo.origin || !previewCombo.destination) {
         Alert.alert(
-          'Chưa có toạ độ lộ trình',
-          'Tác giả chưa chia sẻ đầy đủ điểm xuất phát và điểm đến có toạ độ cho bài viết này.'
+          'Chưa có lộ trình trên bản đồ',
+          'Chuyến đi này chưa có đủ điểm xuất phát và điểm đến có toạ độ để hiển thị trên bản đồ.'
         );
         return;
       }
@@ -378,7 +526,7 @@ const CommunityScreen = () => {
         previewNonce: Date.now(),
       });
     },
-    [navigation]
+    [navigation, openingMapPostId, resolveTripAttachmentEndpoints, patchPostWithResolvedEndpoints]
   );
 
   const loadPosts = useCallback(
@@ -420,12 +568,17 @@ const CommunityScreen = () => {
 
         if (reqId !== feedReqIdRef.current) return;
         setPosts((prev) => {
-          const next = appendCursor ? [...prev, ...page.items] : page.items;
+          let next = appendCursor ? [...prev, ...page.items] : page.items;
+          const pinned = pinnedFocusPostRef.current;
+          if (!appendCursor && pinned && tab === 'explore') {
+            next = [pinned, ...next.filter((p) => !isSameId(p.id, pinned.id))];
+          }
           postsCountRef.current = next.length;
           return next;
         });
         setHasMore(page.hasMore);
         setNextCursor(page.nextCursor);
+        void hydratePostsMissingEndpoints(page.items, reqId);
 
         if (tab === 'home' && !usePostsFilterApi) {
           setFollowedAuthors((prev) => {
@@ -474,7 +627,7 @@ const CommunityScreen = () => {
         }
       }
     },
-    [currentUser?.id, filterLocation, filterType]
+    [currentUser?.id, filterLocation, filterType, hydratePostsMissingEndpoints]
   );
 
   useFocusEffect(
@@ -488,8 +641,75 @@ const CommunityScreen = () => {
       if (locationTimerRef.current) {
         clearTimeout(locationTimerRef.current);
       }
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+      if (authorModalTimerRef.current) {
+        clearTimeout(authorModalTimerRef.current);
+      }
     };
   }, []);
+
+  const focusSpecificPost = useCallback(async (postOrId: PostItem | string) => {
+    setActiveTab('explore');
+    setFilterType(undefined);
+    setFilterLocation(null);
+    setRatingPopoverPostId(null);
+
+    let targetPost: PostItem | null = typeof postOrId === 'string' ? null : postOrId;
+    const targetId = typeof postOrId === 'string' ? postOrId : postOrId.id;
+
+    if (!targetPost) {
+      targetPost = posts.find((p) => isSameId(p.id, targetId)) ?? null;
+    }
+    if (!targetPost) {
+      try {
+        targetPost = await socialService.getPostById(targetId);
+      } catch (err: unknown) {
+        showErrorAlert('Không thể mở bài viết', err, 'Bài viết có thể đã bị xoá hoặc giới hạn quyền xem.');
+        return;
+      }
+    } else if (typeof postOrId !== 'string') {
+      // Đồng bộ lại bản mới nhất từ BE ở nền nếu có thay đổi tương tác
+      void socialService
+        .getPostById(targetId)
+        .then((fresh) => {
+          if (!fresh) return;
+          if (pinnedFocusPostRef.current && isSameId(pinnedFocusPostRef.current.id, fresh.id)) {
+            pinnedFocusPostRef.current = fresh;
+          }
+          setPosts((prev) => prev.map((p) => (isSameId(p.id, fresh.id) ? fresh : p)));
+        })
+        .catch(() => { });
+    }
+
+    pinnedFocusPostRef.current = targetPost;
+    setPosts((prev) => {
+      const merged = [targetPost!, ...prev.filter((p) => !isSameId(p.id, targetPost!.id))];
+      postsCountRef.current = merged.length;
+      return merged;
+    });
+    setHighlightedPostId(targetPost.id);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedPostId((curr) => (isSameId(curr, targetPost!.id) ? null : curr));
+    }, 2800);
+
+    requestAnimationFrame(() => {
+      feedScrollRef.current?.scrollTo({ y: 0, animated: true });
+    });
+    setTimeout(() => {
+      feedScrollRef.current?.scrollTo({ y: 0, animated: true });
+    }, 150);
+  }, [posts]);
+
+  React.useEffect(() => {
+    const focusPostId = route.params?.focusPostId;
+    const focusNonce = route.params?.focusNonce ?? -1;
+    if (!focusPostId || focusNonce === handledFocusNonceRef.current) return;
+    handledFocusNonceRef.current = focusNonce;
+    void focusSpecificPost(focusPostId);
+  }, [route.params?.focusPostId, route.params?.focusNonce, focusSpecificPost]);
 
   const handleTabChange = (nextTab: FeedTab) => {
     setRatingPopoverPostId(null);
@@ -590,55 +810,47 @@ const CommunityScreen = () => {
     }
   };
 
-  const handleOpenReportModal = (post: PostItem) => {
-    setMenuPost(null);
-    setReportReason(REPORT_REASONS[0]);
-    setReportDetail('');
-    setReportPost(post);
-  };
-
-  const handleSubmitReport = () => {
-    setReportPost(null);
-    setReportDetail('');
-    Alert.alert(
-      'Tính năng đang được phát triển',
-      'Hệ thống tiếp nhận báo cáo bài viết hiện chưa sẵn sàng. Vui lòng thử lại sau.'
-    );
-  };
-
-  const handleOpenAuthorProfile = async (userId: string, fallbackUsername: string) => {
+  const handleOpenAuthorProfile = (
+    userId: string,
+    fallbackUsername: string,
+    fallbackAvatarUrl?: string | null,
+    fromCommentModal = false
+  ) => {
+    if (!userId) return;
+    if (fromCommentModal && commentPost) {
+      reopenCommentPostRef.current = commentPost;
+      setCommentPost(null);
+      const delay = Platform.OS === 'ios' ? 220 : 0;
+      if (authorModalTimerRef.current) clearTimeout(authorModalTimerRef.current);
+      authorModalTimerRef.current = setTimeout(() => {
+        setAuthorModal({
+          visible: true,
+          userId,
+          username: fallbackUsername,
+          avatarUrl: fallbackAvatarUrl ?? null,
+        });
+      }, delay);
+      return;
+    }
+    reopenCommentPostRef.current = null;
     setAuthorModal({
       visible: true,
-      loading: true,
       userId,
       username: fallbackUsername,
+      avatarUrl: fallbackAvatarUrl ?? null,
     });
-    try {
-      const profile = await authService.getUserById(userId);
-      setAuthorModal({
-        visible: true,
-        loading: false,
-        userId,
-        username: profile.username || fallbackUsername,
-        displayName: profile.displayName || profile.username || fallbackUsername,
-        bio: profile.bio || '',
-        vehicleName: profile.vehicleName || '',
-        avatarUrl: profile.avatarUrl,
-        coverUrl: profile.coverUrl,
-        followerCount: profile.followerCount,
-        followingCount: profile.followingCount,
-        viewerIsFollowing: profile.viewerIsFollowing,
-      });
-      setFollowedAuthors((prev) => ({
-        ...prev,
-        [userId]: profile.viewerIsFollowing,
-      }));
-    } catch (err: unknown) {
-      setAuthorModal((prev) => ({
-        ...prev,
-        loading: false,
-        error: getApiErrorMessage(err, 'Không thể tải hồ sơ người dùng.'),
-      }));
+  };
+
+  const handleCloseAuthorProfile = (opts?: { navigating?: boolean }) => {
+    setAuthorModal({ visible: false, userId: null });
+    const prevCommentPost = reopenCommentPostRef.current;
+    reopenCommentPostRef.current = null;
+    if (!opts?.navigating && prevCommentPost) {
+      const delay = Platform.OS === 'ios' ? 220 : 0;
+      if (authorModalTimerRef.current) clearTimeout(authorModalTimerRef.current);
+      authorModalTimerRef.current = setTimeout(() => {
+        setCommentPost(prevCommentPost);
+      }, delay);
     }
   };
 
@@ -816,11 +1028,9 @@ const CommunityScreen = () => {
         const isVideo = normalizedMime.startsWith('video/');
         const limit = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
         if (a.fileSize > limit) {
-          const mb = (a.fileSize / 1_000_000).toFixed(2);
-          const limitLabel = isVideo ? '25 MB' : '50 MB';
           Alert.alert(
             'Tệp vượt giới hạn dung lượng',
-            `Tệp "${fileName}" (${mb} MB) vượt quá giới hạn tối đa ${limitLabel} của hệ thống.`
+            'Ảnh/video vượt quá dung lượng cho phép (tối đa 50 MB cho ảnh, 25 MB cho video). Vui lòng chọn tệp nhẹ hơn.'
           );
           return;
         }
@@ -974,29 +1184,6 @@ const CommunityScreen = () => {
     ]);
   };
 
-  const handleQuickSaveAsset = useCallback(
-    async (asset: SocialAsset) => {
-      if (!asset.url || savingAssetId) return;
-      setSavingAssetId(asset.assetId);
-      try {
-        const result = await saveMediaToGallery({
-          url: asset.url,
-          assetId: asset.assetId,
-          contentType: asset.contentType,
-        });
-        if (result === 'saved') {
-          const isVideo = Boolean(asset.contentType?.startsWith('video/'));
-          showToast(isVideo ? 'Đã lưu video về máy' : 'Đã lưu ảnh về máy');
-        }
-      } catch (err: unknown) {
-        showErrorAlert('Không thể lưu tệp', err, 'Vui lòng thử lại sau.');
-      } finally {
-        setSavingAssetId(null);
-      }
-    },
-    [savingAssetId]
-  );
-
   const renderAssetGrid = (
     assets: SocialAsset[],
     onOpenGallery?: (list: SocialAsset[], index: number) => void
@@ -1009,7 +1196,6 @@ const CommunityScreen = () => {
     const renderTile = (asset: SocialAsset, idx: number, tileStyle: any) => {
       const isVideo = asset.contentType?.startsWith('video/');
       const showExtraBadge = idx === 3 && extraCount > 0;
-      const isSavingThis = savingAssetId === asset.assetId;
       return (
         <TouchableOpacity
           key={asset.assetId}
@@ -1037,25 +1223,6 @@ const CommunityScreen = () => {
               showRetry
             />
           )}
-          {!isVideo && !showExtraBadge ? (
-            <TouchableOpacity
-              style={styles.quickSaveBtn}
-              activeOpacity={0.8}
-              disabled={isSavingThis}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              accessibilityLabel="Lưu ảnh về máy"
-              onPress={(e) => {
-                e.stopPropagation();
-                void handleQuickSaveAsset(asset);
-              }}
-            >
-              {isSavingThis ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Ionicons name="download-outline" size={14} color="#FFFFFF" />
-              )}
-            </TouchableOpacity>
-          ) : null}
           {showExtraBadge && (
             <View style={styles.extraMediaOverlay}>
               <Text style={styles.extraMediaText}>+{extraCount}</Text>
@@ -1103,11 +1270,18 @@ const CommunityScreen = () => {
     const exposed = getExposedTripMeta(post);
     const canPreviewMap = Boolean(
       att?.available &&
-      exposed.showEndpoints &&
+      exposed.allowsEndpoints &&
       att.origin &&
       att.destination &&
       isValidExploreCoord(att.origin.lat, att.origin.lng) &&
       isValidExploreCoord(att.destination.lat, att.destination.lng)
+    );
+    const canResolveMapOnTap = Boolean(
+      att?.available &&
+      exposed.allowsEndpoints &&
+      att.id &&
+      UUID_REGEX.test(att.id) &&
+      hydratedTripEndpointsRef.current.get(att.id) !== null
     );
     const isRatingPopoverOpen = ratingPopoverPostId === post.id;
     const hasRatingOrRated = post.viewerRating != null || post.ratingCount > 0;
@@ -1119,7 +1293,10 @@ const CommunityScreen = () => {
     return (
       <Pressable
         key={post.id}
-        style={styles.postCard}
+        style={[
+          styles.postCard,
+          isSameId(highlightedPostId, post.id) && styles.postCardHighlighted,
+        ]}
         onPress={() => {
           if (ratingPopoverPostId) {
             setRatingPopoverPostId(null);
@@ -1195,7 +1372,7 @@ const CommunityScreen = () => {
                 />
                 <Text style={styles.audienceTagText}>{audienceMeta.label}</Text>
               </View>
-              {post.type === 'trip' ? (
+              {post.type === 'trip' && !att ? (
                 <View style={styles.momentInlineBadge}>
                   <Ionicons name="map-outline" size={10} color={colors.primaryDark} style={{ marginRight: 3 }} />
                   <Text style={styles.momentInlineBadgeText}>Khoảnh khắc</Text>
@@ -1291,7 +1468,7 @@ const CommunityScreen = () => {
               <Text style={styles.routeStoryTitle} numberOfLines={1}>
                 {att.available
                   ? decodeHtmlEntities(att.name || 'Lộ trình chuyến đi')
-                  : 'Chuyến đi không còn khả dụng'}
+                  : 'Chuyến đi riêng tư hoặc không còn khả dụng'}
               </Text>
             </View>
 
@@ -1364,19 +1541,29 @@ const CommunityScreen = () => {
                     </Text>
                   </View>
 
-                  {canPreviewMap ? (
+                  {canPreviewMap || canResolveMapOnTap ? (
                     <TouchableOpacity
-                      style={styles.routeStoryMapBtn}
+                      style={[
+                        styles.routeStoryMapBtn,
+                        openingMapPostId === post.id && { opacity: 0.75 },
+                      ]}
+                      disabled={openingMapPostId === post.id}
                       activeOpacity={0.82}
                       onPress={(e) => {
                         e.stopPropagation();
-                        handleOpenRouteInExplore(post);
+                        void handleOpenRouteInExplore(post);
                       }}
                     >
-                      <Ionicons name="map-outline" size={13} color={colors.textLight} />
-                      <Text style={styles.routeStoryMapBtnText} numberOfLines={1} allowFontScaling={false}>
-                        Xem bản đồ
-                      </Text>
+                      {openingMapPostId === post.id ? (
+                        <ActivityIndicator size="small" color={colors.textLight} />
+                      ) : (
+                        <>
+                          <Ionicons name="map-outline" size={13} color={colors.textLight} />
+                          <Text style={styles.routeStoryMapBtnText} numberOfLines={1} allowFontScaling={false}>
+                            Xem bản đồ
+                          </Text>
+                        </>
+                      )}
                     </TouchableOpacity>
                   ) : null}
                 </View>
@@ -1680,6 +1867,7 @@ const CommunityScreen = () => {
 
       {/* Feed Content */}
       <ScrollView
+        ref={feedScrollRef}
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -1708,25 +1896,42 @@ const CommunityScreen = () => {
             onAction={() => loadPosts(activeTab)}
           />
         ) : posts.length === 0 ? (
-          <EmptyState
-            icon={activeTab === 'bookmarks' ? 'bookmark-outline' : 'newspaper-outline'}
-            title={
-              activeTab === 'bookmarks'
-                ? 'Chưa có bài viết đã lưu'
-                : activeTab === 'home'
-                  ? 'Chưa có bài viết từ người bạn theo dõi'
-                  : 'Chưa có bài viết nào'
-            }
-            subtitle={
-              activeTab === 'bookmarks'
-                ? 'Những bài viết bạn đánh dấu lưu sẽ xuất hiện tại đây.'
-                : activeTab === 'home'
-                  ? 'Hãy chuyển sang mục Khám phá để theo dõi những thành viên khác.'
-                  : 'Hãy là người đầu tiên chia sẻ hành trình của bạn tới cộng đồng.'
-            }
-            actionLabel={activeTab === 'explore' ? 'Đăng bài mới' : undefined}
-            onAction={activeTab === 'explore' ? openCreatePostScreen : undefined}
-          />
+          filterLocation || filterType ? (
+            <EmptyState
+              icon="search-outline"
+              title="Không tìm thấy bài viết phù hợp"
+              subtitle="Không có bài viết nào khớp với bộ lọc hiện tại."
+              actionLabel="Xoá bộ lọc"
+              onAction={() => {
+                setRatingPopoverPostId(null);
+                setFilterLocation(null);
+                setFilterType(undefined);
+                setPosts([]);
+                setNextCursor(undefined);
+                setHasMore(false);
+              }}
+            />
+          ) : (
+            <EmptyState
+              icon={activeTab === 'bookmarks' ? 'bookmark-outline' : 'newspaper-outline'}
+              title={
+                activeTab === 'bookmarks'
+                  ? 'Chưa có bài viết đã lưu'
+                  : activeTab === 'home'
+                    ? 'Chưa có bài viết từ người bạn theo dõi'
+                    : 'Chưa có bài viết nào'
+              }
+              subtitle={
+                activeTab === 'bookmarks'
+                  ? 'Những bài viết bạn đánh dấu lưu sẽ xuất hiện tại đây.'
+                  : activeTab === 'home'
+                    ? 'Hãy chuyển sang mục Khám phá để theo dõi những thành viên khác.'
+                    : 'Hãy là người đầu tiên chia sẻ hành trình của bạn tới cộng đồng.'
+              }
+              actionLabel={activeTab === 'explore' ? 'Đăng bài mới' : undefined}
+              onAction={activeTab === 'explore' ? openCreatePostScreen : undefined}
+            />
+          )
         ) : (
           <>
             {posts.map(renderPostCard)}
@@ -1785,33 +1990,24 @@ const CommunityScreen = () => {
                 </TouchableOpacity>
 
                 {menuPost.author?.id && !isSameId(menuPost.author.id, currentUser?.id) ? (
-                  <>
-                    <TouchableOpacity
-                      style={styles.menuRow}
-                      onPress={() => {
-                        const aid = menuPost.author.id;
-                        setMenuPost(null);
-                        void handleToggleFollow(aid);
-                      }}
-                    >
-                      <Ionicons
-                        name={followedAuthors[menuPost.author.id] ? 'person-remove-outline' : 'person-add-outline'}
-                        size={20}
-                        color={colors.heading}
-                        style={{ marginRight: 12 }}
-                      />
-                      <Text style={styles.menuRowText}>
-                        {followedAuthors[menuPost.author.id] ? 'Bỏ theo dõi tác giả' : 'Theo dõi tác giả'}
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.menuRow}
-                      onPress={() => handleOpenReportModal(menuPost)}
-                    >
-                      <Ionicons name="flag-outline" size={20} color={colors.danger} style={{ marginRight: 12 }} />
-                      <Text style={[styles.menuRowText, { color: colors.danger }]}>Báo cáo bài viết</Text>
-                    </TouchableOpacity>
-                  </>
+                  <TouchableOpacity
+                    style={styles.menuRow}
+                    onPress={() => {
+                      const aid = menuPost.author.id;
+                      setMenuPost(null);
+                      void handleToggleFollow(aid);
+                    }}
+                  >
+                    <Ionicons
+                      name={followedAuthors[menuPost.author.id] ? 'person-remove-outline' : 'person-add-outline'}
+                      size={20}
+                      color={colors.heading}
+                      style={{ marginRight: 12 }}
+                    />
+                    <Text style={styles.menuRowText}>
+                      {followedAuthors[menuPost.author.id] ? 'Bỏ theo dõi tác giả' : 'Theo dõi tác giả'}
+                    </Text>
+                  </TouchableOpacity>
                 ) : null}
 
                 {menuPost.canEdit ? (
@@ -1888,16 +2084,46 @@ const CommunityScreen = () => {
                   return (
                     <View key={c.id} style={styles.commentCard}>
                       <View style={styles.commentTopRow}>
-                        <Avatar
-                          uri={c.author?.avatarUrl || null}
-                          name={c.author?.username || 'R'}
-                          size="sm"
-                          style={styles.commentAvatar}
-                        />
+                        <TouchableOpacity
+                          activeOpacity={!isDeleted && c.author?.id ? 0.75 : 1}
+                          disabled={isDeleted || !c.author?.id}
+                          onPress={() => {
+                            if (c.author?.id) {
+                              handleOpenAuthorProfile(
+                                c.author.id,
+                                c.author.username || 'Thành viên',
+                                c.author.avatarUrl ?? null,
+                                true
+                              );
+                            }
+                          }}
+                        >
+                          <Avatar
+                            uri={c.author?.avatarUrl || null}
+                            name={c.author?.username || 'R'}
+                            size="sm"
+                            style={styles.commentAvatar}
+                          />
+                        </TouchableOpacity>
                         <View style={styles.commentBubble}>
-                          <Text style={styles.commentAuthor} numberOfLines={1}>
-                            {isDeleted ? 'Bình luận đã bị xoá' : c.author?.username || 'Thành viên'}
-                          </Text>
+                          <TouchableOpacity
+                            activeOpacity={!isDeleted && c.author?.id ? 0.75 : 1}
+                            disabled={isDeleted || !c.author?.id}
+                            onPress={() => {
+                              if (c.author?.id) {
+                                handleOpenAuthorProfile(
+                                  c.author.id,
+                                  c.author.username || 'Thành viên',
+                                  c.author.avatarUrl ?? null,
+                                  true
+                                );
+                              }
+                            }}
+                          >
+                            <Text style={styles.commentAuthor} numberOfLines={1}>
+                              {isDeleted ? 'Bình luận đã bị xoá' : c.author?.username || 'Thành viên'}
+                            </Text>
+                          </TouchableOpacity>
                           {!isDeleted && c.body ? (
                             <Text style={styles.commentBody}>{c.body}</Text>
                           ) : null}
@@ -1976,16 +2202,46 @@ const CommunityScreen = () => {
 
                       {replies.map((rep) => (
                         <View key={rep.id} style={styles.replyCard}>
-                          <Avatar
-                            uri={rep.author?.avatarUrl || null}
-                            name={rep.author?.username || 'R'}
-                            size="sm"
-                            style={styles.replyAvatar}
-                          />
+                          <TouchableOpacity
+                            activeOpacity={rep.author?.id ? 0.75 : 1}
+                            disabled={!rep.author?.id}
+                            onPress={() => {
+                              if (rep.author?.id) {
+                                handleOpenAuthorProfile(
+                                  rep.author.id,
+                                  rep.author.username || 'Thành viên',
+                                  rep.author.avatarUrl ?? null,
+                                  true
+                                );
+                              }
+                            }}
+                          >
+                            <Avatar
+                              uri={rep.author?.avatarUrl || null}
+                              name={rep.author?.username || 'R'}
+                              size="sm"
+                              style={styles.replyAvatar}
+                            />
+                          </TouchableOpacity>
                           <View style={{ flex: 1, marginLeft: 8 }}>
-                            <Text style={styles.commentAuthor} numberOfLines={1}>
-                              {rep.author?.username || 'Thành viên'}
-                            </Text>
+                            <TouchableOpacity
+                              activeOpacity={rep.author?.id ? 0.75 : 1}
+                              disabled={!rep.author?.id}
+                              onPress={() => {
+                                if (rep.author?.id) {
+                                  handleOpenAuthorProfile(
+                                    rep.author.id,
+                                    rep.author.username || 'Thành viên',
+                                    rep.author.avatarUrl ?? null,
+                                    true
+                                  );
+                                }
+                              }}
+                            >
+                              <Text style={styles.commentAuthor} numberOfLines={1}>
+                                {rep.author?.username || 'Thành viên'}
+                              </Text>
+                            </TouchableOpacity>
                             {rep.body ? <Text style={styles.commentBody}>{rep.body}</Text> : null}
                             {renderAssetGrid(rep.assets || [], (list, idx) =>
                               setCommentPreviewGallery({
@@ -1997,7 +2253,7 @@ const CommunityScreen = () => {
                                 index: idx,
                               })
                             )}
-                            <View style={styles.commentMetaActions}>
+                            <View style={[styles.commentMetaActions, { marginLeft: 0 }]}>
                               <Text style={styles.commentTime}>{formatRelativeTime(rep.createdTime)}</Text>
                               {rep.canEdit ? (
                                 <TouchableOpacity
@@ -2087,10 +2343,12 @@ const CommunityScreen = () => {
                       <Ionicons name="play-circle" size={22} color="#FFFFFF" />
                     </View>
                   ) : (
-                    <Image
-                      source={{ uri: commentMedia.uri }}
+                    <ResilientImage
+                      uri={commentMedia.uri}
+                      assetId={commentMedia.existingAssetId}
                       style={styles.commentMediaImgThumb}
-                      resizeMode="cover"
+                      containerStyle={styles.commentMediaImgThumb}
+                      compact
                     />
                   )}
                 </TouchableOpacity>
@@ -2099,9 +2357,9 @@ const CommunityScreen = () => {
                     {commentMedia.contentType.startsWith('video/') ? 'Video đính kèm' : 'Ảnh đính kèm'}
                   </Text>
                   <Text style={styles.commentMediaSub}>
-                    {commentMedia.sizeBytes && commentMedia.sizeBytes > 0
-                      ? `${(commentMedia.sizeBytes / 1_000_000).toFixed(1)} MB`
-                      : 'Sẵn sàng gửi'}
+                    {commentMedia.contentType.startsWith('video/')
+                      ? 'Sẵn sàng gửi'
+                      : 'Chạm ảnh để xem trước'}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -2195,7 +2453,7 @@ const CommunityScreen = () => {
               {locationPredictions.length === 0 ? (
                 <Text style={styles.emptyCommentsText}>
                   {locationFilterQuery.trim().length < 2
-                    ? 'Nhập ít nhất 2 ký tự để tìm địa điểm.'
+                    ? 'Nhập tên tỉnh, thành phố hoặc địa điểm cần tìm.'
                     : 'Không tìm thấy địa điểm phù hợp.'}
                 </Text>
               ) : (
@@ -2228,204 +2486,20 @@ const CommunityScreen = () => {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Modal Báo cáo bài viết */}
-      <Modal
-        visible={!!reportPost}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setReportPost(null)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={[styles.modalOverlay, { paddingTop: Platform.OS === 'ios' ? 40 : 28 }]}
-        >
-          <View style={styles.reportModalSheet}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Báo cáo bài viết</Text>
-              <TouchableOpacity onPress={() => setReportPost(null)}>
-                <Ionicons name="close" size={24} color={colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              bounces={false}
-              overScrollMode="never"
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
-              <Text style={styles.reportFieldLabel}>Chọn lý do báo cáo</Text>
-              <View style={styles.reportReasonGrid}>
-                {REPORT_REASONS.map((reason) => {
-                  const active = reportReason === reason;
-                  return (
-                    <TouchableOpacity
-                      key={reason}
-                      style={[styles.reportReasonChip, active && styles.reportReasonChipActive]}
-                      onPress={() => setReportReason(reason)}
-                      activeOpacity={0.8}
-                    >
-                      <Text
-                        style={[
-                          styles.reportReasonText,
-                          active && styles.reportReasonTextActive,
-                        ]}
-                      >
-                        {reason}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <Text style={styles.reportFieldLabel}>Mô tả chi tiết</Text>
-              <TextInput
-                style={styles.reportDetailInput}
-                placeholder="Nhập thông tin bổ sung về vi phạm (tuỳ chọn)..."
-                placeholderTextColor={colors.textMuted}
-                value={reportDetail}
-                onChangeText={setReportDetail}
-                multiline
-                maxLength={500}
-              />
-
-              <TouchableOpacity
-                style={styles.reportSubmitBtn}
-                onPress={handleSubmitReport}
-                activeOpacity={0.85}
-              >
-                <Text
-                  style={styles.reportSubmitBtnText}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  allowFontScaling={false}
-                >
-                  Gửi báo cáo
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Modal Hồ sơ công khai của tác giả */}
-      <Modal
+      {/* Modal Hồ sơ công khai của người dùng (dùng chung UserProfileModal) */}
+      <UserProfileModal
         visible={authorModal.visible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAuthorModal({ visible: false, loading: false })}
-      >
-        <View style={styles.authorModalOverlay}>
-          <View style={[styles.authorModalCard, styles.authorModalCardFlush]}>
-            {authorModal.loading ? (
-              <ActivityIndicator size="large" color={colors.primary} style={{ marginVertical: 28 }} />
-            ) : (
-              <>
-                <View style={styles.authorModalCover}>
-                  {authorModal.coverUrl ? (
-                    <ResilientImage
-                      uri={authorModal.coverUrl}
-                      style={StyleSheet.absoluteFill}
-                      containerStyle={StyleSheet.absoluteFill}
-                      fallback={
-                        <TerracottaCoverGradient variant="hero" id="communityAuthorCoverGrad" />
-                      }
-                    />
-                  ) : (
-                    <TerracottaCoverGradient variant="hero" id="communityAuthorCoverGrad" />
-                  )}
-                </View>
-                <View style={styles.authorModalInner}>
-                  <Avatar
-                    uri={authorModal.avatarUrl || null}
-                    name={authorModal.displayName || authorModal.username || 'R'}
-                    size="lg"
-                    style={[styles.authorModalAvatar, styles.authorModalAvatarOverlap]}
-                  />
-                <Text style={styles.authorModalTitle} numberOfLines={2}>
-                  {authorModal.displayName || authorModal.username}
-                </Text>
-                {authorModal.username ? (
-                  <Text style={styles.authorModalSub}>@{authorModal.username}</Text>
-                ) : null}
-                {authorModal.error ? (
-                  <Text selectable style={[styles.postMetaText, { color: colors.danger, marginVertical: 6 }]}>
-                    {authorModal.error}
-                  </Text>
-                ) : null}
-                {authorModal.bio ? (
-                  <Text style={styles.authorModalBio}>{authorModal.bio}</Text>
-                ) : null}
-                {authorModal.vehicleName ? (
-                  <Text style={styles.authorModalVehicle}>
-                    Phương tiện: {authorModal.vehicleName}
-                  </Text>
-                ) : null}
-                <View style={styles.authorStatsRow}>
-                  <View style={{ flex: 1, alignItems: 'center' }}>
-                    <Text style={styles.authorStatNum}>{authorModal.followerCount ?? 0}</Text>
-                    <Text style={styles.authorStatLbl}>Người theo dõi</Text>
-                  </View>
-                  <View style={styles.authorStatDivider} />
-                  <View style={{ flex: 1, alignItems: 'center' }}>
-                    <Text style={styles.authorStatNum}>{authorModal.followingCount ?? 0}</Text>
-                    <Text style={styles.authorStatLbl}>Đang theo dõi</Text>
-                  </View>
-                </View>
-                {authorModal.userId && !isSameId(authorModal.userId, currentUser?.id) ? (
-                  <TouchableOpacity
-                    style={[
-                      authorModal.viewerIsFollowing
-                        ? styles.authorModalFollowOutline
-                        : styles.authorModalFollowBtn,
-                    ]}
-                    onPress={async () => {
-                      const uid = authorModal.userId!;
-                      const ok = await handleToggleFollow(uid);
-                      if (!ok) return;
-                      setAuthorModal((prev) => ({
-                        ...prev,
-                        viewerIsFollowing: !prev.viewerIsFollowing,
-                        followerCount:
-                          typeof prev.followerCount === 'number'
-                            ? Math.max(0, prev.followerCount + (!prev.viewerIsFollowing ? 1 : -1))
-                            : prev.followerCount,
-                      }));
-                    }}
-                  >
-                    <Text
-                      style={
-                        authorModal.viewerIsFollowing
-                          ? styles.authorModalFollowOutlineText
-                          : styles.authorModalFollowBtnText
-                      }
-                    >
-                      {authorModal.viewerIsFollowing ? 'Đang theo dõi' : 'Theo dõi'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                  <TouchableOpacity
-                    style={styles.authorModalCloseBtn}
-                    onPress={() => setAuthorModal({ visible: false, loading: false })}
-                  >
-                    <Text style={styles.authorModalCloseText}>Đóng</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
-            {authorModal.loading ? (
-              <View style={styles.authorModalFooterPad}>
-                <TouchableOpacity
-                  style={styles.authorModalCloseBtn}
-                  onPress={() => setAuthorModal({ visible: false, loading: false })}
-                >
-                  <Text style={styles.authorModalCloseText}>Đóng</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-          </View>
-        </View>
-        <AppToast inModal active={authorModal.visible} />
-      </Modal>
+        userId={authorModal.userId}
+        fallbackUsername={authorModal.username}
+        fallbackAvatarUrl={authorModal.avatarUrl}
+        onClose={handleCloseAuthorProfile}
+        onPressPost={(post) => {
+          void focusSpecificPost(post);
+        }}
+        onFollowChanged={(uid, isFollowing) => {
+          setFollowedAuthors((prev) => ({ ...prev, [uid]: isFollowing }));
+        }}
+      />
 
       {/* Modal xem chi tiết lộ trình chia sẻ (CHỈ hiển thị các trường tác giả công khai, kể cả bài của mình) */}
       <Modal
@@ -2443,14 +2517,22 @@ const CommunityScreen = () => {
               const firstImg = (post.assets || []).find(
                 (a) => !a.contentType?.startsWith('video/') && Boolean(a.url)
               );
-              const canApply = Boolean(
+              const canPreviewMap = Boolean(
                 att.available &&
-                exposed.showEndpoints &&
+                exposed.allowsEndpoints &&
                 att.origin &&
                 att.destination &&
                 isValidExploreCoord(att.origin.lat, att.origin.lng) &&
                 isValidExploreCoord(att.destination.lat, att.destination.lng)
               );
+              const canResolveMapOnTap = Boolean(
+                att.available &&
+                exposed.allowsEndpoints &&
+                att.id &&
+                UUID_REGEX.test(att.id) &&
+                hydratedTripEndpointsRef.current.get(att.id) !== null
+              );
+              const canApply = canPreviewMap || canResolveMapOnTap;
 
               return (
                 <>
@@ -2595,31 +2677,39 @@ const CommunityScreen = () => {
                         </View>
                       </>
                     ) : null}
-
-                    <View style={styles.sharedPrivacyHint}>
-                      <Ionicons name="shield-checkmark-outline" size={14} color={colors.textSecondary} />
-                      <Text style={styles.sharedPrivacyHintText}>
-                        Chỉ hiển thị các thông tin do tác giả lựa chọn chia sẻ trong bài viết.
-                      </Text>
-                    </View>
                   </ScrollView>
 
                   <View style={styles.sharedTripFooter}>
                     <TouchableOpacity
-                      style={[styles.sharedApplyBtn, !canApply && { opacity: 0.55 }]}
-                      disabled={!canApply}
+                      style={[
+                        styles.sharedApplyBtn,
+                        (!canApply || openingMapPostId === post.id) && { opacity: 0.55 },
+                      ]}
+                      disabled={!canApply || openingMapPostId === post.id}
                       activeOpacity={0.85}
-                      onPress={() => handleOpenRouteInExplore(post)}
+                      onPress={() => void handleOpenRouteInExplore(post)}
                     >
-                      <Ionicons name="map-outline" size={17} color={colors.textLight} />
-                      <Text
-                        style={styles.sharedApplyBtnText}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        allowFontScaling={false}
-                      >
-                        Áp dụng & xem trên bản đồ
-                      </Text>
+                      {openingMapPostId === post.id ? (
+                        <ActivityIndicator size="small" color={colors.textLight} />
+                      ) : (
+                        <>
+                          <Ionicons
+                            name={canApply ? 'map-outline' : 'alert-circle-outline'}
+                            size={17}
+                            color={colors.textLight}
+                          />
+                          <Text
+                            style={styles.sharedApplyBtnText}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            allowFontScaling={false}
+                          >
+                            {canApply
+                              ? 'Áp dụng & xem trên bản đồ'
+                              : 'Chuyến đi chưa có lộ trình bản đồ'}
+                          </Text>
+                        </>
+                      )}
                     </TouchableOpacity>
                   </View>
                 </>
@@ -2634,10 +2724,10 @@ const CommunityScreen = () => {
         assets={
           previewGallery
             ? previewGallery.assets.map((a) => ({
-                url: a.url,
-                assetId: a.assetId,
-                contentType: a.contentType,
-              }))
+              url: a.url,
+              assetId: a.assetId,
+              contentType: a.contentType,
+            }))
             : undefined
         }
         initialIndex={previewGallery?.index ?? 0}
@@ -2671,7 +2761,7 @@ const styles = StyleSheet.create({
   },
   headerSubtitle: {
     fontSize: 11.5,
-    lineHeight: 16,
+    lineHeight: 17,
     fontWeight: '500',
     color: colors.textMuted,
     marginTop: 1,
@@ -2688,7 +2778,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 6,
     elevation: 3,
-    overflow: 'hidden',
   },
   createBtnText: {
     color: '#FFFFFF',
@@ -2746,17 +2835,21 @@ const styles = StyleSheet.create({
   },
   postCard: {
     backgroundColor: colors.card,
-    borderRadius: 22,
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: colors.borderLight,
     padding: 16,
     marginBottom: 16,
-    overflow: 'hidden',
     elevation: 3,
     shadowColor: colors.heading,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.07,
     shadowRadius: 12,
+  },
+  postCardHighlighted: {
+    borderColor: colors.primary,
+    borderWidth: 2,
+    backgroundColor: colors.surface,
   },
   postHeader: {
     flexDirection: 'row',
@@ -3081,6 +3174,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: colors.textSecondary,
+    flexShrink: 1,
   },
   routeStoryMapBtn: {
     flexDirection: 'row',
@@ -3165,18 +3259,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 22,
     fontWeight: '800',
-  },
-  quickSaveBtn: {
-    position: 'absolute',
-    right: 8,
-    bottom: 8,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(28, 17, 10, 0.58)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
   },
   postActionsRow: {
     flexDirection: 'row',
@@ -3436,35 +3518,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  lightboxOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  lightboxCloseBtn: {
-    position: 'absolute',
-    top: 48,
-    right: 20,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 10,
-  },
-  lightboxImage: {
-    width: '94%',
-    height: '76%',
-  },
-  videoPlayerWrap: {
-    width: '96%',
-    height: 300,
-    borderRadius: 14,
-    overflow: 'hidden',
-    backgroundColor: '#000',
-  },
   filterSection: {
     paddingVertical: 8,
     backgroundColor: colors.background,
@@ -3501,87 +3554,20 @@ const styles = StyleSheet.create({
   filterChipTextActive: {
     color: '#FFFFFF',
   },
-  postTypeBadgeRow: {
-    flexDirection: 'row',
-    marginBottom: 8,
-  },
-  postTypeBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    overflow: 'hidden',
-  },
-  postTypeBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
-  tripAttHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 2,
-    gap: 6,
-  },
-  tripAttStatusPill: {
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    overflow: 'hidden',
-  },
-  tripAttStatusText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: colors.heading,
-  },
-  tripAttRouteRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 3,
-    flexWrap: 'wrap',
-  },
-  tripAttRouteText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.heading,
-    flexShrink: 1,
-  },
-  tripAttMetaText: {
-    fontSize: 12,
-    color: colors.textSecondary,
-    marginTop: 2,
-  },
-  tripAttNoteText: {
-    fontSize: 12,
-    color: colors.textPrimary,
-    marginTop: 4,
-    lineHeight: 16,
-  },
   ratingPopoverBar: {
-    position: 'absolute',
-    bottom: 50,
-    left: 12,
-    right: 12,
-    zIndex: 30,
     backgroundColor: colors.card,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.border,
     paddingHorizontal: 12,
     paddingVertical: 9,
+    marginBottom: 8,
     overflow: 'hidden',
-    elevation: 6,
+    elevation: 2,
     shadowColor: colors.heading,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
   },
   sharedTripModalSheet: {
     height: '80%',
@@ -3773,24 +3759,6 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.textPrimary,
   },
-  sharedPrivacyHint: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-    backgroundColor: colors.surface,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    overflow: 'hidden',
-  },
-  sharedPrivacyHintText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 17,
-    color: colors.textSecondary,
-  },
   sharedTripFooter: {
     backgroundColor: colors.card,
     paddingHorizontal: 20,
@@ -3813,7 +3781,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 6,
     elevation: 3,
-    overflow: 'hidden',
   },
   sharedApplyBtnText: {
     fontSize: 14.5,
@@ -3884,78 +3851,6 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     color: colors.textPrimary,
     paddingVertical: 0,
-  },
-  reportModalSheet: {
-    backgroundColor: colors.card,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingTop: 18,
-    paddingHorizontal: 18,
-    paddingBottom: Platform.OS === 'ios' ? 30 : 18,
-    maxHeight: '86%',
-    overflow: 'hidden',
-  },
-  reportFieldLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.heading,
-    marginBottom: 8,
-    marginTop: 4,
-  },
-  reportReasonGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 14,
-  },
-  reportReasonChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
-  reportReasonChipActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
-  reportReasonText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: colors.heading,
-  },
-  reportReasonTextActive: {
-    color: '#FFFFFF',
-  },
-  reportDetailInput: {
-    minHeight: 90,
-    maxHeight: 140,
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13.5,
-    color: colors.textPrimary,
-    textAlignVertical: 'top',
-    marginBottom: 14,
-  },
-  reportSubmitBtn: {
-    backgroundColor: colors.danger,
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  reportSubmitBtnText: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    includeFontPadding: false,
   },
   authorModalOverlay: {
     flex: 1,

@@ -53,6 +53,7 @@ export const Typography = ({
 const styles = StyleSheet.create({
   label: {
     fontSize: 14,
+    lineHeight: 20,
     fontWeight: '500',
   },
 });

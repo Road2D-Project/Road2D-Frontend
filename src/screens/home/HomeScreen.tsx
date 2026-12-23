@@ -22,6 +22,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 
 import type { HomeScreenNavigationProp } from '../../types/navigation';
 import { LoadingScreen, ListLoadingState } from '../../components/common/LoadingScreen';
+import { EmptyState } from '../../components/common/EmptyState';
 import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/PaginationBar';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
@@ -31,6 +32,9 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import tripService from '../../services/api/tripService';
 import friendService from '../../services/api/friendService';
+import notificationService from '../../services/api/notificationService';
+import { buildChatWsUrl } from '../../services/api/chatService';
+import tokenStorage from '../../services/storage/tokenStorage';
 import { getTripErrorMessage } from '../../utils/tripError';
 import { copyOrShareErrorReport } from '../../utils/apiError';
 import { colors } from '../../theme/colors';
@@ -96,32 +100,70 @@ const HomeScreen = () => {
     message: '',
   });
 
-  // Auto fetch when screen gains focus
+  // Auto fetch when screen gains focus + realtime personal notification badge
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      let ws: WebSocket | null = null;
       fetchTrips();
-      Promise.all([
-        tripService.listMyTripInvitations().catch(() => []),
-        friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
-      ]).then(([tInvs, fReqs]) => {
-        if (!active) return;
-        setHasUnreadNotifications(tInvs.length + fReqs.length > 0);
-      });
+
+      const refreshBadge = () => {
+        Promise.all([
+          tripService.listMyTripInvitations().catch(() => []),
+          friendService.getFriendRequests('in').then((r) => r.requests || []).catch(() => []),
+          notificationService.getUnreadCount().catch(() => 0),
+        ]).then(([tInvs, fReqs, inboxUnread]) => {
+          if (!active) return;
+          setHasUnreadNotifications(tInvs.length + fReqs.length + inboxUnread > 0);
+        });
+      };
+
+      refreshBadge();
+
+      tokenStorage
+        .getAccessToken()
+        .then((token) => {
+          if (!active || !token) return;
+          ws = new WebSocket(buildChatWsUrl('/realtime/me', token));
+          ws.onmessage = (event) => {
+            if (!active) return;
+            try {
+              const frame = JSON.parse(event.data);
+              if (
+                frame?.type === 'notification.created' ||
+                frame?.type === 'notification.readUpdated'
+              ) {
+                refreshBadge();
+              }
+            } catch {
+              // Bỏ qua khung tin nhắn không hợp lệ
+            }
+          };
+        })
+        .catch(() => {
+          // Giữ badge từ lần fetch HTTP gần nhất
+        });
+
       return () => {
         active = false;
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
       };
     }, [fetchTrips])
   );
 
   const checkUnreadNotifications = useCallback(async () => {
-    const [tInvsRes, fReqsRes] = await Promise.allSettled([
+    const [tInvsRes, fReqsRes, inboxRes] = await Promise.allSettled([
       tripService.listMyTripInvitations(),
       friendService.getFriendRequests('in').then((r) => r.requests || []),
+      notificationService.getUnreadCount(),
     ]);
     const tInvs = tInvsRes.status === 'fulfilled' ? tInvsRes.value : [];
     const fReqs = fReqsRes.status === 'fulfilled' ? fReqsRes.value : [];
-    setHasUnreadNotifications(tInvs.length + fReqs.length > 0);
+    const inboxUnread = inboxRes.status === 'fulfilled' ? inboxRes.value : 0;
+    setHasUnreadNotifications(tInvs.length + fReqs.length + inboxUnread > 0);
   }, []);
 
   const onRefresh = useCallback(async () => {
@@ -166,7 +208,7 @@ const HomeScreen = () => {
         setHomeAlertModal({
           visible: true,
           type: 'notice',
-          title: 'Đã gửi yêu cầu tham gia!',
+          title: 'Đã gửi yêu cầu tham gia',
           message: `Yêu cầu tham gia chuyến đi "${joinedTrip.name || 'Road2D'}" đã được gửi tới Trưởng đoàn. Bạn sẽ vào được chuyến đi ngay sau khi được duyệt.`,
         });
       } else {
@@ -174,7 +216,7 @@ const HomeScreen = () => {
           visible: true,
           type: 'success',
           title: 'Thành công',
-          message: `Bạn đã tham gia chuyến đi "${joinedTrip.name}"!`,
+          message: `Bạn đã tham gia chuyến đi "${joinedTrip.name}".`,
           primaryBtnText: joinedTrip.id ? 'Xem chi tiết' : undefined,
           onPrimaryPress: joinedTrip.id
             ? () => navigation.navigate('TripDetails', { tripId: joinedTrip.id })
@@ -191,7 +233,7 @@ const HomeScreen = () => {
           visible: true,
           type: 'notice',
           title: 'Đã tham gia',
-          message: 'Bạn đã là thành viên trong chuyến đi này rồi!',
+          message: 'Bạn đã là thành viên trong chuyến đi này rồi.',
           primaryBtnText: existingTrip ? 'Xem chi tiết' : undefined,
           onPrimaryPress: existingTrip
             ? () => navigation.navigate('TripDetails', { tripId: existingTrip.id })
@@ -337,7 +379,14 @@ const HomeScreen = () => {
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
       >
         {/* Header Section */}
         <View style={styles.header}>
@@ -488,7 +537,7 @@ const HomeScreen = () => {
             </View>
             <Text style={styles.emptyWelcomeTitle}>Sẵn sàng cho chuyến đi mới?</Text>
             <Text style={styles.emptyWelcomeSub}>
-              Bạn chưa tham gia chuyến đi nào. Tạo chuyến đi mới hoặc quét mã QR cùng bạn bè ngay hôm nay!
+              Bạn chưa tham gia chuyến đi nào. Tạo chuyến đi mới hoặc quét mã QR cùng bạn bè ngay hôm nay.
             </Text>
             <TouchableOpacity
               style={styles.emptyCreateBtn}
@@ -514,7 +563,7 @@ const HomeScreen = () => {
             <TextInput
               style={styles.homeSearchInput}
               placeholder="Tìm kiếm chuyến đi sắp tới..."
-              placeholderTextColor="#A0938C"
+              placeholderTextColor={colors.textMuted}
               value={searchUpcoming}
               onChangeText={(text) => {
                 setSearchUpcoming(text);
@@ -530,7 +579,7 @@ const HomeScreen = () => {
                 }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Ionicons name="close-circle" size={18} color="#A0938C" />
+                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
               </TouchableOpacity>
             )}
           </View>
@@ -545,7 +594,7 @@ const HomeScreen = () => {
             {otherActiveTrips.map((trip) => (
               <TouchableOpacity
                 key={trip.id}
-                style={[styles.upcomingCard, { borderColor: '#4CAF50', borderWidth: 1.5 }]}
+                style={[styles.upcomingCard, { borderColor: colors.border, borderWidth: 1.5 }]}
                 activeOpacity={0.88}
                 onPress={() => navigation.navigate('LiveTracking', { tripId: trip.id })}
               >
@@ -574,21 +623,21 @@ const HomeScreen = () => {
                   <View style={styles.upcomingInfoLeft}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
                       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success, marginRight: 6 }} />
-                      <Text style={styles.otherActiveBadgeText}>Đang diễn ra</Text>
+                      <Text style={styles.otherActiveBadgeText} numberOfLines={1}>Đang diễn ra</Text>
                     </View>
                     <Text style={styles.upcomingTitle} numberOfLines={1}>
                       {trip.name}
                     </Text>
                     <View style={styles.dateRow}>
-                      <Feather name="calendar" size={14} color="#EAEAEA" />
-                      <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                      <Feather name="calendar" size={14} color="rgba(255,255,255,0.88)" />
+                      <Text style={styles.dateText} numberOfLines={1}>{formatTripDate(trip.startAt)}</Text>
                     </View>
                   </View>
                 </View>
 
                 <View style={styles.upcomingBottomRow}>
                   <View style={styles.bottomMetaRow}>
-                    <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
+                    <Feather name="users" size={14} color="rgba(255,255,255,0.88)" style={{ marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
                       {(() => {
                         const mc =
@@ -602,15 +651,15 @@ const HomeScreen = () => {
                           : `Tối đa ${trip.maxMembers || 15}`;
                       })()}
                     </Text>
-                    <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
+                    <MaterialCommunityIcons name="motorbike" size={14} color="rgba(255,255,255,0.88)" style={{ marginLeft: 10, marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
                       {trip.vehicle || 'Xe máy'}
                     </Text>
                   </View>
 
                   <View style={styles.distanceRow}>
-                    <MaterialCommunityIcons name="map-marker-path" size={16} color="#EAEAEA" />
-                    <Text style={styles.distanceText}>
+                    <MaterialCommunityIcons name="map-marker-path" size={16} color="rgba(255,255,255,0.88)" />
+                    <Text style={styles.distanceText} numberOfLines={1}>
                       {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
                     </Text>
                   </View>
@@ -628,7 +677,7 @@ const HomeScreen = () => {
               onPress={() => navigation.navigate('AllUpcomingTrips')}
               activeOpacity={0.7}
             >
-              <Text style={styles.seeAll}>Xem tất cả</Text>
+              <Text style={styles.seeAll} numberOfLines={1}>Xem tất cả</Text>
             </TouchableOpacity>
             {/* Nút dấu 3 chấm: Chuyến đi đã đi, Chuyến đi đã ẩn */}
             <TouchableOpacity
@@ -645,52 +694,18 @@ const HomeScreen = () => {
         {tripsLoading && trips.length === 0 ? (
           <ListLoadingState message="Đang tải danh sách chuyến đi..." count={2} />
         ) : tripsError && trips.length === 0 ? (
-          <View style={styles.emptyUpcomingBox}>
-            <Ionicons name="alert-circle-outline" size={36} color={colors.danger} />
-            <Text style={styles.emptyUpcomingTitle}>Không thể tải danh sách chuyến đi</Text>
-            <Text selectable style={styles.emptyUpcomingSub}>
-              {tripsError}
-            </Text>
-            <View style={styles.emptyErrorActionRow}>
-              <TouchableOpacity
-                style={styles.emptyRetryBtn}
-                onPress={() => {
-                  void fetchTrips();
-                }}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="refresh" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
-                <Text style={styles.emptyRetryBtnText}>Thử lại</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.emptyCopyErrBtn}
-                onPress={() => {
-                  void copyOrShareErrorReport('Không thể tải danh sách chuyến đi', tripsError);
-                }}
-                activeOpacity={0.8}
-              >
-                <Feather name="copy" size={13} color={colors.primary} style={{ marginRight: 5 }} />
-                <Text style={styles.emptyCopyErrBtnText}>Sao chép lỗi</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
+          <EmptyState
+            icon="alert-circle-outline"
+            title="Không thể tải danh sách chuyến đi"
+            message={tripsError}
+            actionLabel="Thử lại"
+            onAction={() => {
+              void fetchTrips();
+            }}
+          />
         ) : filteredUpcomingTrips.length === 0 ? (
           activeTrips.length === 0 && upcomingTrips.length === 0 ? null :
-            !activeTrip && upcomingTrips.length === 1 && !searchUpcoming.trim() ? (
-              <View style={styles.featuredHintCard}>
-                <Ionicons name="compass-outline" size={20} color={colors.primary} style={{ marginRight: 10 }} />
-                <Text style={styles.featuredHintText}>
-                  Chuyến đi sắp tới của bạn đang hiển thị ở thẻ nổi bật phía trên.
-                </Text>
-                <TouchableOpacity
-                  onPress={() => navigation.navigate('CreateTrip')}
-                  activeOpacity={0.75}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Text style={styles.featuredHintLink}>Tạo thêm</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
+            !activeTrip && upcomingTrips.length === 1 && !searchUpcoming.trim() ? null : (
               <View style={styles.emptyUpcomingBox}>
                 <Ionicons
                   name={searchUpcoming.trim() ? 'search-outline' : 'calendar-outline'}
@@ -743,15 +758,15 @@ const HomeScreen = () => {
                       {trip.name}
                     </Text>
                     <View style={styles.dateRow}>
-                      <Feather name="calendar" size={14} color="#EAEAEA" />
-                      <Text style={styles.dateText}>{formatTripDate(trip.startAt)}</Text>
+                      <Feather name="calendar" size={14} color="rgba(255,255,255,0.88)" />
+                      <Text style={styles.dateText} numberOfLines={1}>{formatTripDate(trip.startAt)}</Text>
                     </View>
                   </View>
                 </View>
 
                 <View style={styles.upcomingBottomRow}>
                   <View style={styles.bottomMetaRow}>
-                    <Feather name="users" size={14} color="#EAEAEA" style={{ marginRight: 4 }} />
+                    <Feather name="users" size={14} color="rgba(255,255,255,0.88)" style={{ marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
                       {(() => {
                         const mc =
@@ -765,15 +780,15 @@ const HomeScreen = () => {
                           : `Tối đa ${trip.maxMembers || 15}`;
                       })()}
                     </Text>
-                    <MaterialCommunityIcons name="motorbike" size={14} color="#EAEAEA" style={{ marginLeft: 10, marginRight: 4 }} />
+                    <MaterialCommunityIcons name="motorbike" size={14} color="rgba(255,255,255,0.88)" style={{ marginLeft: 10, marginRight: 4 }} />
                     <Text style={styles.bottomMetaText} numberOfLines={1}>
                       {trip.vehicle || 'Xe máy'}
                     </Text>
                   </View>
 
                   <View style={styles.distanceRow}>
-                    <MaterialCommunityIcons name="map-marker-path" size={16} color="#EAEAEA" />
-                    <Text style={styles.distanceText}>
+                    <MaterialCommunityIcons name="map-marker-path" size={16} color="rgba(255,255,255,0.88)" />
+                    <Text style={styles.distanceText} numberOfLines={1}>
                       {trip.distanceKm > 0 ? `${trip.distanceKm} km` : 'Chưa tính km'}
                     </Text>
                   </View>
@@ -816,7 +831,7 @@ const HomeScreen = () => {
               navigation.navigate('ScanQR');
             }}
           >
-            <Text style={styles.fabMenuItemText}>Quét mã QR</Text>
+            <Text style={styles.fabMenuItemText} numberOfLines={1}>Quét mã QR</Text>
             <View style={styles.fabMenuIcon}>
               <MaterialCommunityIcons name="qrcode-scan" size={20} color={colors.primary} />
             </View>
@@ -835,7 +850,7 @@ const HomeScreen = () => {
               setShowInviteModal(true);
             }}
           >
-            <Text style={styles.fabMenuItemText}>Nhập mã mời</Text>
+            <Text style={styles.fabMenuItemText} numberOfLines={1}>Nhập mã mời</Text>
             <View style={styles.fabMenuIcon}>
               <MaterialCommunityIcons name="ticket-confirmation-outline" size={20} color={colors.primary} />
             </View>
@@ -854,7 +869,7 @@ const HomeScreen = () => {
               navigation.navigate('CreateTrip');
             }}
           >
-            <Text style={styles.fabMenuItemText}>Tạo chuyến đi mới</Text>
+            <Text style={styles.fabMenuItemText} numberOfLines={1}>Tạo chuyến đi mới</Text>
             <View style={styles.fabMenuIcon}>
               <Feather name="plus" size={20} color={colors.primary} />
             </View>
@@ -905,14 +920,14 @@ const HomeScreen = () => {
                 </View>
               )}
 
-              <Text style={styles.inviteModalTitle}>Nhập Mã Chuyến Đi</Text>
+              <Text style={styles.inviteModalTitle}>Nhập mã chuyến đi</Text>
               <Text style={[styles.inviteModalSub, isKeyboardVisible && { marginBottom: 12 }]}>
-                Nhập mã mời hoặc token bạn nhận được từ bạn bè để tham gia chuyến đi.
+                Nhập mã mời bạn nhận được từ bạn bè để tham gia chuyến đi.
               </Text>
 
               <TextInput
                 style={[styles.inviteModalInput, isKeyboardVisible && { marginBottom: 12 }]}
-                placeholder="Nhập mã mời (UUID)..."
+                placeholder="Nhập mã mời..."
                 placeholderTextColor={colors.textMuted}
                 value={inputInviteCode}
                 onChangeText={setInputInviteCode}
@@ -928,7 +943,7 @@ const HomeScreen = () => {
                 {joiningTrip ? (
                   <ActivityIndicator size="small" color="#FFF" />
                 ) : (
-                  <Text style={styles.inviteModalSubmitText}>Tham gia ngay</Text>
+                  <Text style={styles.inviteModalSubmitText} numberOfLines={1}>Tham gia ngay</Text>
                 )}
               </TouchableOpacity>
             </ScrollView>
@@ -985,7 +1000,7 @@ const HomeScreen = () => {
                   }}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.alertModalPrimaryBtnText}>{homeAlertModal.primaryBtnText}</Text>
+                  <Text style={styles.alertModalPrimaryBtnText} numberOfLines={1}>{homeAlertModal.primaryBtnText}</Text>
                 </TouchableOpacity>
               )}
 
@@ -997,7 +1012,7 @@ const HomeScreen = () => {
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.alertModalSecondaryBtnText}>Sao chép / Gửi lỗi</Text>
+                  <Text style={styles.alertModalSecondaryBtnText} numberOfLines={1}>Sao chép / Gửi lỗi</Text>
                 </TouchableOpacity>
               )}
 
@@ -1012,6 +1027,7 @@ const HomeScreen = () => {
                       ? styles.alertModalSecondaryBtnText
                       : styles.alertModalPrimaryBtnText
                   }
+                  numberOfLines={1}
                 >
                   {homeAlertModal.primaryBtnText ? 'Đóng' : 'Đã hiểu'}
                 </Text>
@@ -1036,7 +1052,7 @@ const HomeScreen = () => {
           <TouchableWithoutFeedback>
             <View style={styles.historyMenuBox}>
               <View style={styles.modalHeaderRow}>
-                <Text style={styles.modalHeaderTitle}>Tùy chọn chuyến đi</Text>
+                <Text style={styles.modalHeaderTitle}>Tuỳ chọn chuyến đi</Text>
                 <TouchableOpacity
                   onPress={() => setShowHistoryMenuModal(false)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -1069,7 +1085,7 @@ const HomeScreen = () => {
 
               {/* Mục 2: Chuyến đi đã ẩn */}
               <TouchableOpacity
-                style={styles.menuActionBtn}
+                style={[styles.menuActionBtn, { marginBottom: 0 }]}
                 onPress={() => {
                   setShowHistoryMenuModal(false);
                   navigation.navigate('TripHistory', { initialTab: 'hidden' });
@@ -1087,17 +1103,6 @@ const HomeScreen = () => {
                     {hiddenTripsCount}
                   </Text>
                 </View>
-              </TouchableOpacity>
-
-              {/* Nút Đóng dày dặn */}
-              <TouchableOpacity
-                style={styles.menuCloseBtn}
-                onPress={() => setShowHistoryMenuModal(false)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.menuCloseBtnText} numberOfLines={1} allowFontScaling={false}>
-                  Đóng
-                </Text>
               </TouchableOpacity>
             </View>
           </TouchableWithoutFeedback>
@@ -1130,6 +1135,7 @@ const styles = StyleSheet.create({
   },
   name: {
     fontSize: 26,
+    lineHeight: 32,
     fontWeight: '800',
     color: colors.heading,
   },
@@ -1174,16 +1180,6 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     borderWidth: 1.5,
     borderColor: colors.border,
-  },
-  avatarPlaceholder: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
 
   // Active / Featured Card
@@ -1294,30 +1290,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     includeFontPadding: false,
   },
-  featuredHintCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 12,
-    overflow: 'hidden',
-  },
-  featuredHintText: {
-    flex: 1,
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    marginRight: 8,
-  },
-  featuredHintLink: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
 
   // Empty Welcome Card
   emptyWelcomeCard: {
@@ -1426,7 +1398,7 @@ const styles = StyleSheet.create({
     paddingBottom: 14,
     marginBottom: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#F5ECE3',
+    borderBottomColor: colors.borderLight,
   },
   modalHeaderTitle: {
     fontSize: 17,
@@ -1463,25 +1435,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
   },
-  menuCloseBtn: {
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 6,
-  },
-  menuCloseBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.textSecondary,
-  },
   otherActiveBadgeText: {
     fontSize: 11,
     fontWeight: '700',
-    color: colors.cardBg,
+    color: 'rgba(255,255,255,0.88)',
   },
   homeSearchContainer: {
     flexDirection: 'row',
@@ -1531,43 +1488,6 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     paddingHorizontal: 12,
   },
-  emptyErrorActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    marginTop: 14,
-  },
-  emptyRetryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  emptyRetryBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  emptyCopyErrBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FAF5EE',
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  emptyCopyErrBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.primary,
-  },
   upcomingCard: {
     borderRadius: 14,
     padding: 18,
@@ -1603,7 +1523,7 @@ const styles = StyleSheet.create({
   },
   dateText: {
     fontSize: 12,
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
   },
   upcomingBottomRow: {
     flexDirection: 'row',
@@ -1618,7 +1538,7 @@ const styles = StyleSheet.create({
   },
   bottomMetaText: {
     fontSize: 12,
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
     fontWeight: '500',
     flexShrink: 1,
   },
@@ -1630,7 +1550,7 @@ const styles = StyleSheet.create({
   distanceText: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#EAEAEA',
+    color: 'rgba(255,255,255,0.88)',
   },
 
   // FAB Menu
@@ -1854,7 +1774,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F5ECE3',
+    backgroundColor: colors.surface,
   },
   alertModalSecondaryBtnText: {
     color: colors.heading,

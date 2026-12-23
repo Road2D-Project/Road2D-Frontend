@@ -233,12 +233,25 @@ export const useTripStore = create<TripState>()((set, get) => ({
   setCurrentTrip: (id) => set({ currentTripId: id }),
 
   startTrip: async (id: string) => {
-    // Ràng buộc quy định: Mỗi thời điểm chỉ được phép CÓ DUY NHẤT 1 chuyến đi đang hoạt động
-    const currentTrips = get().trips;
-    const existingActive = currentTrips.find(
+    // Luôn kiểm tra dữ liệu mới nhất từ Backend trước khi xuất phát
+    // (phòng trường hợp trip ẩn hoặc trưởng đoàn khác vừa kích hoạt chuyến khác)
+    const freshTrips = await tripService
+      .getTrips({ hidden: 'include' })
+      .catch(() => get().trips);
+    const existingActive = freshTrips.find(
       (t) => isLiveTripStatus(t.status) && !isSameId(t.id, id)
     );
     if (existingActive) {
+      const sortedFresh = sortTrips(
+        freshTrips.map((t) => ({ ...t, status: normalizeTripStatus(t.status) }))
+      );
+      set({
+        trips: sortedFresh,
+        activeTripId: existingActive.id,
+        completedTripIds: sortedFresh
+          .filter((t) => normalizeTripStatus(t.status) === 'COMPLETED')
+          .map((t) => t.id),
+      });
       throw new Error(
         `Bạn đang có chuyến đi "${existingActive.name}" đang diễn ra. Mỗi thời điểm chỉ được phép có 1 chuyến đi hoạt động. Vui lòng hoàn thành chuyến đi đó trước khi bắt đầu chuyến mới!`
       );

@@ -15,7 +15,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -388,10 +387,6 @@ const CreatePostScreen = () => {
     });
   }, [completedTrips, tripSearchQuery]);
 
-  const totalMediaBytes = useMemo(
-    () => draftMedia.reduce((sum, item) => sum + (item.sizeBytes || 0), 0),
-    [draftMedia]
-  );
 
   const canSubmit =
     draftType === 'normal'
@@ -453,7 +448,7 @@ const CreatePostScreen = () => {
       if (result.canceled || !result.assets?.length) return;
 
       const accepted: DraftMediaItem[] = [];
-      const oversizedNames: string[] = [];
+      let oversizedCount = 0;
 
       result.assets.slice(0, remaining).forEach((asset, idx) => {
         const fileName =
@@ -471,9 +466,7 @@ const CreatePostScreen = () => {
           const isVideo = normalizedMime.startsWith('video/');
           const limit = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
           if (asset.fileSize > limit) {
-            const mb = (asset.fileSize / 1_000_000).toFixed(2);
-            const limitMb = isVideo ? '25 MB' : '50 MB (50.000.000 bytes)';
-            oversizedNames.push(`${fileName} (${mb} MB / tối đa ${limitMb})`);
+            oversizedCount += 1;
             return;
           }
         }
@@ -491,10 +484,10 @@ const CreatePostScreen = () => {
         setDraftMedia((prev) => [...prev, ...accepted].slice(0, 6));
       }
 
-      if (oversizedNames.length > 0) {
+      if (oversizedCount > 0) {
         Alert.alert(
           'Tệp vượt giới hạn dung lượng',
-          `Các tệp sau vượt quá giới hạn tối đa cho phép và không thể đính kèm:\n${oversizedNames.join('\n')}`
+          `Có ${oversizedCount} ảnh/video vượt quá dung lượng cho phép (tối đa 50 MB cho ảnh, 25 MB cho video) và đã được bỏ qua.`
         );
       }
     } catch (err: unknown) {
@@ -825,6 +818,8 @@ const CreatePostScreen = () => {
                             styles.subChipText,
                             active && styles.subChipTextActive,
                           ]}
+                          numberOfLines={1}
+                          allowFontScaling={false}
                         >
                           {opt.label}
                         </Text>
@@ -832,9 +827,6 @@ const CreatePostScreen = () => {
                     );
                   })}
                 </View>
-                <Text style={styles.momentDisplayHint}>
-                  Các tuỳ chọn này quyết định đúng những gì người đọc (kể cả bạn) thấy trên thẻ lộ trình chia sẻ.
-                </Text>
               </View>
             )}
           </View>
@@ -851,9 +843,6 @@ const CreatePostScreen = () => {
             maxLength={5000}
             autoFocus={!editingPost}
           />
-          {draftBody.length > 0 && (
-            <Text style={styles.charCounter}>{draftBody.length}/5000</Text>
-          )}
 
           {/* Địa điểm gắn thẻ */}
           {draftLocation ? (
@@ -926,18 +915,8 @@ const CreatePostScreen = () => {
             <View style={styles.mediaSection}>
               <View style={styles.mediaSectionHeaderRow}>
                 <Text style={styles.mediaSectionLabel}>
-                  Ảnh / Video đính kèm ({draftMedia.length}/6)
+                  Ảnh / Video đính kèm ({draftMedia.length})
                 </Text>
-                {totalMediaBytes > 0 ? (
-                  <Text
-                    style={[
-                      styles.mediaTotalSizeText,
-                      totalMediaBytes > MAX_POST_TOTAL_BYTES && { color: colors.danger },
-                    ]}
-                  >
-                    {`${(totalMediaBytes / 1_000_000).toFixed(1)} / 100 MB`}
-                  </Text>
-                ) : null}
               </View>
               <View style={styles.mediaGrid}>
                 {draftMedia.map((m) => {
@@ -952,17 +931,18 @@ const CreatePostScreen = () => {
                           </Text>
                         </View>
                       ) : (
-                        <Image source={{ uri: m.uri }} style={styles.mediaPreviewImg} />
+                        <ResilientImage
+                          uri={m.uri}
+                          assetId={m.existingAssetId}
+                          style={styles.mediaPreviewImg}
+                          containerStyle={styles.mediaPreviewImg}
+                          compact
+                          showRetry
+                        />
                       )}
-                      {m.sizeBytes && m.sizeBytes > 0 ? (
-                        <View style={styles.mediaSizePill}>
-                          <Text style={styles.mediaSizeText}>
-                            {(m.sizeBytes / 1_000_000).toFixed(1)} MB
-                          </Text>
-                        </View>
-                      ) : null}
                       <TouchableOpacity
                         style={styles.removeMediaBtn}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         onPress={() =>
                           setDraftMedia((prev) => prev.filter((item) => item.key !== m.key))
                         }
@@ -997,7 +977,7 @@ const CreatePostScreen = () => {
                 adjustsFontSizeToFit
                 allowFontScaling={false}
               >
-                {draftMedia.length > 0 ? `Ảnh (${draftMedia.length}/6)` : 'Ảnh / Video'}
+                {draftMedia.length > 0 ? `Ảnh / Video (${draftMedia.length})` : 'Ảnh / Video'}
               </Text>
             </TouchableOpacity>
 
@@ -1075,7 +1055,10 @@ const CreatePostScreen = () => {
                 returnKeyType="search"
               />
               {tripSearchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => setTripSearchQuery('')}>
+                <TouchableOpacity
+                  onPress={() => setTripSearchQuery('')}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
                   <Ionicons name="close-circle" size={18} color={colors.textMuted} />
                 </TouchableOpacity>
               )}
@@ -1157,7 +1140,7 @@ const CreatePostScreen = () => {
                       {t.coverImage ? (
                         <ResilientImage
                           uri={t.coverImage}
-                          style={styles.tripRowCover}
+                          style={{ width: '100%', height: '100%' }}
                           containerStyle={styles.tripRowCover}
                           compact
                           fallback={
@@ -1176,7 +1159,7 @@ const CreatePostScreen = () => {
                           {t.name}
                         </Text>
                         <Text style={styles.tripRowSub} numberOfLines={1}>
-                          {`${getTripStatusText(t.status)}, ${formatShortDate(t.startAt)}`}
+                          {`${getTripStatusText(t.status)}, ${formatShortDate(t.startAt)}${t.isPublic ? '' : ', Riêng tư'}`}
                         </Text>
                       </View>
                       {isSelected && (
@@ -1233,7 +1216,10 @@ const CreatePostScreen = () => {
               {searchingLocation ? (
                 <ActivityIndicator size="small" color={colors.primary} />
               ) : locationSearchQuery.length > 0 ? (
-                <TouchableOpacity onPress={() => handleLocationSearchChange('')}>
+                <TouchableOpacity
+                  onPress={() => handleLocationSearchChange('')}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
                   <Ionicons name="close-circle" size={18} color={colors.textMuted} />
                 </TouchableOpacity>
               ) : null}
@@ -1242,6 +1228,8 @@ const CreatePostScreen = () => {
             <ScrollView
               style={styles.tripPickerScroll}
               contentContainerStyle={styles.tripPickerScrollContent}
+              nestedScrollEnabled
+              keyboardDismissMode="on-drag"
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
               bounces={false}
@@ -1274,7 +1262,7 @@ const CreatePostScreen = () => {
                   <Ionicons name="location-outline" size={30} color={colors.primary} />
                   <Text style={styles.tripEmptyTitle}>Tìm kiếm địa điểm</Text>
                   <Text style={styles.tripEmptySub}>
-                    Nhập tối thiểu 2 ký tự để tìm địa điểm xác thực cho bài viết.
+                    Nhập tên tỉnh, thành phố hoặc địa điểm muốn gắn.
                   </Text>
                 </View>
               ) : locationPredictions.length === 0 && !searchingLocation ? (
@@ -1397,20 +1385,6 @@ const styles = StyleSheet.create({
     borderRadius: 23,
     backgroundColor: colors.surface,
   },
-  authorAvatarFallback: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  authorAvatarLetter: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
   authorInfo: {
     flex: 1,
     marginLeft: 12,
@@ -1463,7 +1437,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.borderLight,
   },
   audienceMenuItemActive: {
-    backgroundColor: '#FAF5EE',
+    backgroundColor: colors.surface,
   },
   audienceOptionIconBox: {
     width: 34,
@@ -1486,7 +1460,7 @@ const styles = StyleSheet.create({
   audienceOptionDesc: {
     fontSize: 11.5,
     color: colors.textSecondary,
-    lineHeight: 16,
+    lineHeight: 17,
     marginTop: 1,
   },
   bodyInput: {
@@ -1496,13 +1470,6 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     textAlignVertical: 'top',
     paddingVertical: 8,
-  },
-  charCounter: {
-    alignSelf: 'flex-end',
-    fontSize: 11.5,
-    color: colors.textMuted,
-    marginTop: 4,
-    marginBottom: 10,
   },
   attachedTripCard: {
     flexDirection: 'row',
@@ -1556,11 +1523,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 8,
   },
-  mediaTotalSizeText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
   mediaGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1592,21 +1554,6 @@ const styles = StyleSheet.create({
     marginTop: 6,
     color: '#FFFFFF',
     fontSize: 11.5,
-    fontWeight: '600',
-  },
-  mediaSizePill: {
-    position: 'absolute',
-    bottom: 6,
-    left: 6,
-    backgroundColor: 'rgba(30, 20, 15, 0.72)',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: 'hidden',
-  },
-  mediaSizeText: {
-    color: '#FFFFFF',
-    fontSize: 10.5,
     fontWeight: '600',
   },
   removeMediaBtn: {
@@ -1729,7 +1676,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   tripRowActive: {
-    backgroundColor: '#FAF5EE',
+    backgroundColor: colors.surface,
     borderColor: colors.primary,
   },
   tripRowIconBox: {
@@ -1748,6 +1695,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: colors.surface,
     marginRight: 12,
+    overflow: 'hidden',
   },
   tripRowTitle: {
     fontSize: 14.5,
@@ -1904,6 +1852,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   subChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 14,
@@ -1942,12 +1892,6 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '700',
     color: colors.heading,
-  },
-  momentDisplayHint: {
-    fontSize: 11,
-    color: colors.textSecondary,
-    lineHeight: 16,
-    marginTop: 8,
   },
   changeTripBtn: {
     backgroundColor: colors.surface,

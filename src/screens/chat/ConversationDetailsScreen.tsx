@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -27,6 +26,7 @@ import { AppToast } from '../../components/common/AppToast';
 import { EmptyState } from '../../components/common/EmptyState';
 import { showToast } from '../../store/useToastStore';
 import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
+import { UserProfileModal } from '../../components/common/UserProfileModal';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -50,6 +50,17 @@ import type {
   ConversationDetailsScreenNavigationProp,
 } from '../../types/navigation';
 
+const formatShortDateTime = (iso?: string): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} ${dd}/${mo}/${d.getFullYear()}`;
+};
+
 const ConversationDetailsScreen = () => {
   const navigation = useNavigation<ConversationDetailsScreenNavigationProp>();
   const route = useRoute<ConversationDetailsRouteProp>();
@@ -68,7 +79,6 @@ const ConversationDetailsScreen = () => {
   // Rename / Avatar Modal
   const [renameModalVisible, setRenameModalVisible] = useState(false);
   const [draftGroupName, setDraftGroupName] = useState('');
-  const [draftAvtUrl, setDraftAvtUrl] = useState('');
   const [savingGroupMeta, setSavingGroupMeta] = useState(false);
 
   // Add Member Modal
@@ -76,6 +86,44 @@ const ConversationDetailsScreen = () => {
   const [friends, setFriends] = useState<FriendItem[]>([]);
   const [loadingFriends, setLoadingFriends] = useState(false);
   const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
+
+  // UserProfileModal state (iOS-safe close/reopen quanh modal đang mở)
+  const [profileModal, setProfileModal] = useState<{
+    visible: boolean;
+    userId: string | null;
+    username?: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+  }>({ visible: false, userId: null });
+  const reopenModalRef = React.useRef<'invite' | 'nickname' | null>(null);
+  const profileTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+    };
+  }, []);
+
+  const openDetailsUserProfile = (
+    target: { userId?: string; username?: string; nickname?: string; name?: string; avatar?: string; avatarUrl?: string },
+    source: 'invite' | 'nickname'
+  ) => {
+    if (!target.userId) return;
+    reopenModalRef.current = source;
+    if (source === 'invite') setInviteModalVisible(false);
+    else setNicknameModalVisible(false);
+    const delay = Platform.OS === 'ios' ? 220 : 0;
+    if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+    profileTimerRef.current = setTimeout(() => {
+      setProfileModal({
+        visible: true,
+        userId: target.userId || null,
+        username: target.username,
+        displayName: target.nickname || target.name || target.username,
+        avatarUrl: target.avatarUrl || target.avatar || null,
+      });
+    }, delay);
+  };
 
   // Nickname Modal
   const [nicknameModalVisible, setNicknameModalVisible] = useState(false);
@@ -96,7 +144,10 @@ const ConversationDetailsScreen = () => {
   const [mediaHasMore, setMediaHasMore] = useState(false);
   const [mediaCursor, setMediaCursor] = useState<string | undefined>(undefined);
   const [mediaError, setMediaError] = useState<string | null>(null);
-  const [previewMedia, setPreviewMedia] = useState<LightboxMediaAsset | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<{
+    assets: LightboxMediaAsset[];
+    index: number;
+  } | null>(null);
 
   // Shared Links state (GET /v1/conversations/:id/links)
   const [sharedLinks, setSharedLinks] = useState<ConversationLinkItem[]>([]);
@@ -256,42 +307,24 @@ const ConversationDetailsScreen = () => {
 
   const handleOpenRenameModal = () => {
     setDraftGroupName(displayName);
-    setDraftAvtUrl(conversation?.avt_url || '');
     setRenameModalVisible(true);
   };
 
-  const handleSaveGroupName = async (overrideAvtUrl?: string | null) => {
+  const handleSaveGroupName = async (clearAvatar = false) => {
     if (savingGroupMeta) return;
     const trimmedName = draftGroupName.trim();
-    const rawAvt = overrideAvtUrl === undefined ? draftAvtUrl.trim() : overrideAvtUrl;
 
     if (trimmedName.length > 255) {
-      Alert.alert('Tên quá dài', 'Tên đoạn chat tối đa 255 ký tự.');
+      Alert.alert('Tên quá dài', 'Tên đoạn chat quá dài, vui lòng nhập ngắn hơn.');
       return;
-    }
-    if (rawAvt && rawAvt.length > 0) {
-      if (
-        rawAvt.length > 2048 ||
-        !/^https?:\/\/[^/\s]+/i.test(rawAvt) ||
-        /^https?:\/\/[^/\s@]+@/i.test(rawAvt)
-      ) {
-        Alert.alert(
-          'Liên kết ảnh không hợp lệ',
-          'Ảnh đại diện đoạn chat cần là đường dẫn HTTP hoặc HTTPS hợp lệ (không chứa thông tin đăng nhập, tối đa 2048 ký tự).'
-        );
-        return;
-      }
     }
 
     const payload: { name?: string; avt_url?: string | null } = {};
     if (trimmedName && trimmedName !== displayName) {
       payload.name = trimmedName;
     }
-    const currentAvt = conversation?.avt_url || '';
-    if (overrideAvtUrl === null) {
+    if (clearAvatar) {
       payload.avt_url = null;
-    } else if (typeof rawAvt === 'string' && rawAvt !== currentAvt) {
-      payload.avt_url = rawAvt === '' ? null : rawAvt;
     }
 
     if (payload.name === undefined && payload.avt_url === undefined) {
@@ -506,9 +539,10 @@ const ConversationDetailsScreen = () => {
             {groupAvatarUri ? (
               <ResilientImage
                 uri={groupAvatarUri}
-                style={styles.singleGroupAvatar}
+                containerStyle={styles.singleGroupAvatar}
+                style={styles.stackImg}
                 fallback={
-                  <View style={[styles.singleGroupAvatar, styles.stackFallback]}>
+                  <View style={[styles.stackImg, styles.stackFallback]}>
                     <Text style={styles.stackFallbackText}>
                       {(displayName.charAt(0) || 'R').toUpperCase()}
                     </Text>
@@ -564,7 +598,9 @@ const ConversationDetailsScreen = () => {
             </View>
 
             <TouchableOpacity onPress={handleOpenRenameModal} activeOpacity={0.75}>
-              <Text style={styles.renameActionLink}>Đổi tên hoặc ảnh</Text>
+              <Text style={styles.renameActionLink}>
+                {canManageGroup ? 'Đổi tên hoặc ảnh' : 'Đổi tên đoạn chat'}
+              </Text>
             </TouchableOpacity>
 
             {/* Quick Actions Row — ẩn Thêm / Biệt danh khi chuyến không còn ở trạng thái PLANNING */}
@@ -583,7 +619,7 @@ const ConversationDetailsScreen = () => {
               {isTripPlanning ? (
                 <TouchableOpacity style={styles.quickCircleItem} onPress={handleOpenNicknameModal}>
                   <View style={styles.quickCircleBtn}>
-                    <Text style={styles.aaIconText}>Aa</Text>
+                    <Ionicons name="pricetag-outline" size={20} color={colors.heading} />
                   </View>
                   <Text style={styles.quickCircleLabel} numberOfLines={1}>
                     Biệt danh
@@ -632,7 +668,7 @@ const ConversationDetailsScreen = () => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.menuItemRow}
+              style={[styles.menuItemRow, isTripCompleted && styles.menuItemRowLast]}
               onPress={() => {
                 if (effectiveTripId) {
                   navigation.navigate('TeamRoster', { tripId: effectiveTripId });
@@ -703,7 +739,7 @@ const ConversationDetailsScreen = () => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.menuItemRow}
+              style={[styles.menuItemRow, !isTripPlanning && styles.menuItemRowLast]}
               onPress={() => {
                 const prefilledMembers = members
                   .filter((m) => m.userId && !isSameId(m.userId, currentUserId))
@@ -755,10 +791,13 @@ const ConversationDetailsScreen = () => {
         >
           <View style={[styles.modalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
             <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
-              <Text style={styles.modalTitle}>Đổi tên hoặc ảnh nhóm</Text>
+              <Text style={styles.modalTitle}>
+                {canManageGroup ? 'Đổi tên hoặc ảnh nhóm' : 'Đổi tên đoạn chat'}
+              </Text>
               <TouchableOpacity
                 onPress={() => !savingGroupMeta && setRenameModalVisible(false)}
                 disabled={savingGroupMeta}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
@@ -787,27 +826,15 @@ const ConversationDetailsScreen = () => {
                 style={styles.modalInput}
                 value={draftGroupName}
                 onChangeText={setDraftGroupName}
-                placeholder="Nhập tên đoạn chat (1 - 255 ký tự)"
+                placeholder="Nhập tên đoạn chat..."
                 placeholderTextColor={colors.textMuted}
                 maxLength={255}
-              />
-
-              <Text style={styles.fieldLabel}>Đường dẫn ảnh đại diện đoạn chat (tuỳ chọn)</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={draftAvtUrl}
-                onChangeText={setDraftAvtUrl}
-                placeholder="https://example.com/group-avatar.png"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
               />
 
               {conversation?.avt_url ? (
                 <TouchableOpacity
                   style={styles.clearAvatarLinkBtn}
-                  onPress={() => void handleSaveGroupName(null)}
+                  onPress={() => void handleSaveGroupName(true)}
                   disabled={savingGroupMeta}
                 >
                   <Text style={styles.clearAvatarLinkText}>Xoá ảnh đại diện đoạn chat hiện tại</Text>
@@ -841,7 +868,10 @@ const ConversationDetailsScreen = () => {
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Thêm thành viên vào nhóm</Text>
-              <TouchableOpacity onPress={() => setInviteModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setInviteModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -856,16 +886,22 @@ const ConversationDetailsScreen = () => {
               ) : (
                 friends.map((f) => (
                   <View key={f.userId} style={styles.listRowItem}>
-                    <Avatar
-                      uri={f.avatarUrl || f.avatar || null}
-                      name={f.username || 'B'}
-                      size="sm"
-                      style={{ marginRight: 10, flexShrink: 0 }}
-                    />
-                    <View style={{ flex: 1, marginRight: 10 }}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>@{f.username}</Text>
-                      <Text style={styles.rowSub} numberOfLines={1}>Bạn bè</Text>
-                    </View>
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center', marginRight: 10 }}
+                      activeOpacity={0.75}
+                      onPress={() => openDetailsUserProfile(f, 'invite')}
+                    >
+                      <Avatar
+                        uri={f.avatarUrl || f.avatar || null}
+                        name={f.username || 'B'}
+                        size="sm"
+                        style={{ marginRight: 10, flexShrink: 0 }}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>@{f.username}</Text>
+                        <Text style={styles.rowSub} numberOfLines={1}>Bạn bè</Text>
+                      </View>
+                    </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.inviteChipBtn}
                       disabled={invitingUserId === f.userId}
@@ -900,7 +936,10 @@ const ConversationDetailsScreen = () => {
           <View style={[styles.modalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
             <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
               <Text style={styles.modalTitle}>Biệt danh trong đoạn chat</Text>
-              <TouchableOpacity onPress={() => setNicknameModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setNicknameModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -927,10 +966,6 @@ const ConversationDetailsScreen = () => {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.hintNote}>
-              Lưu ý: Hiện tại mỗi thành viên chỉ có thể tự đặt biệt danh cho chính mình.
-            </Text>
-
             <ScrollView
               style={{ maxHeight: isKeyboardVisible ? 120 : 260, marginTop: 8 }}
               keyboardShouldPersistTaps="handled"
@@ -938,7 +973,13 @@ const ConversationDetailsScreen = () => {
               showsVerticalScrollIndicator={false}
             >
               {members.map((m) => (
-                <View key={m.userId} style={styles.listRowItem}>
+                <TouchableOpacity
+                  key={m.userId}
+                  style={styles.listRowItem}
+                  activeOpacity={m.userId ? 0.75 : 1}
+                  disabled={!m.userId}
+                  onPress={() => openDetailsUserProfile(m, 'nickname')}
+                >
                   <Avatar
                     uri={m.avatar || null}
                     name={m.nickname || m.username || m.name || 'R'}
@@ -953,7 +994,8 @@ const ConversationDetailsScreen = () => {
                       {m.nickname ? `Tên gốc: ${m.username || m.name}` : 'Chưa đặt biệt danh'}
                     </Text>
                   </View>
-                </View>
+                  <Ionicons name="chevron-forward" size={15} color={colors.textMuted} />
+                </TouchableOpacity>
               ))}
             </ScrollView>
           </View>
@@ -974,7 +1016,10 @@ const ConversationDetailsScreen = () => {
           <View style={[styles.modalSheet, isKeyboardVisible && styles.modalSheetKeyboardOpen]}>
             <View style={[styles.modalHeader, isKeyboardVisible && { marginBottom: 8 }]}>
               <Text style={styles.modalTitle}>Tìm kiếm tin nhắn</Text>
-              <TouchableOpacity onPress={() => setSearchModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setSearchModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -987,10 +1032,6 @@ const ConversationDetailsScreen = () => {
               onChangeText={setSearchQuery}
               autoFocus
             />
-            <Text style={styles.hintNote}>
-              Đang tìm trong 100 tin nhắn gần nhất.
-            </Text>
-
             <ScrollView
               style={{ maxHeight: isKeyboardVisible ? 150 : 280, marginTop: 10 }}
               keyboardShouldPersistTaps="handled"
@@ -1005,9 +1046,9 @@ const ConversationDetailsScreen = () => {
                 filteredMessages.map((m) => (
                   <View key={m.id} style={styles.listRowItem}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.rowTitle}>{m.text}</Text>
+                      <Text style={styles.rowTitle} numberOfLines={3}>{m.text}</Text>
                       <Text style={styles.rowSub}>
-                        {new Date(m.createdTime).toLocaleString('vi-VN')}
+                        {formatShortDateTime(m.createdTime)}
                       </Text>
                     </View>
                   </View>
@@ -1024,8 +1065,8 @@ const ConversationDetailsScreen = () => {
         transparent
         animationType="slide"
         onRequestClose={() => {
-          if (previewMedia) {
-            setPreviewMedia(null);
+          if (previewGallery) {
+            setPreviewGallery(null);
             return;
           }
           setMediaModalVisible(false);
@@ -1035,7 +1076,10 @@ const ConversationDetailsScreen = () => {
           <View style={[styles.modalSheet, styles.mediaModalSheet]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>File phương tiện & Liên kết</Text>
-              <TouchableOpacity onPress={() => setMediaModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setMediaModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -1128,21 +1172,22 @@ const ConversationDetailsScreen = () => {
                 ) : (
                   <>
                     <View style={styles.sharedMediaGrid}>
-                      {sharedMedia.map((item) => {
+                      {sharedMedia.map((item, idx) => {
                         const isVideo = item.contentType?.startsWith('video/');
-                        const senderLabel = item.senderUsername || 'Thành viên';
-                        const timeLabel = new Date(item.createdTime).toLocaleString('vi-VN');
                         return (
                           <TouchableOpacity
                             key={`${item.messageId}_${item.assetId}`}
                             style={styles.sharedMediaTile}
                             activeOpacity={0.85}
                             onPress={() =>
-                              setPreviewMedia({
-                                url: item.url,
-                                assetId: item.assetId,
-                                contentType: item.contentType,
-                                subtitle: `${senderLabel} - ${timeLabel}`,
+                              setPreviewGallery({
+                                assets: sharedMedia.map((m) => ({
+                                  url: m.url,
+                                  assetId: m.assetId,
+                                  contentType: m.contentType,
+                                  subtitle: `${m.senderUsername || 'Thành viên'} - ${formatShortDateTime(m.createdTime)}`,
+                                })),
+                                index: idx,
                               })
                             }
                           >
@@ -1196,14 +1241,14 @@ const ConversationDetailsScreen = () => {
                 <EmptyState
                   icon="link-outline"
                   title="Chưa có liên kết nào"
-                  subtitle="Các liên kết HTTP, HTTPS hoặc www được chia sẻ trong đoạn chat sẽ hiển thị tại đây."
+                  subtitle="Các liên kết được chia sẻ trong đoạn chat sẽ hiển thị tại đây."
                 />
               ) : (
                 <>
                   {sharedLinks.flatMap((item) =>
                     (item.urls || []).map((url, idx) => {
                       const senderLabel = item.senderUsername ? `@${item.senderUsername}` : 'Thành viên';
-                      const timeLabel = new Date(item.createdTime).toLocaleString('vi-VN');
+                      const timeLabel = formatShortDateTime(item.createdTime);
                       const showCaption = Boolean(item.text && item.text.trim() !== url.trim());
                       return (
                         <TouchableOpacity
@@ -1235,9 +1280,14 @@ const ConversationDetailsScreen = () => {
                                 {item.text.trim()}
                               </Text>
                             ) : null}
-                            <Text style={styles.rowSub}>
-                              {`${senderLabel} | ${timeLabel}${item.editedAt ? ' (Đã chỉnh sửa)' : ''}`}
-                            </Text>
+                            <View style={styles.metaRow}>
+                              <Text style={[styles.rowSub, styles.metaSender]} numberOfLines={1}>
+                                {senderLabel}
+                              </Text>
+                              <Text style={styles.rowSub} numberOfLines={1}>
+                                {`${timeLabel}${item.editedAt ? ' (Đã sửa)' : ''}`}
+                              </Text>
+                            </View>
                           </View>
                           <Ionicons
                             name="open-outline"
@@ -1271,8 +1321,9 @@ const ConversationDetailsScreen = () => {
 
         <MediaLightboxModal
           inline
-          asset={previewMedia}
-          onClose={() => setPreviewMedia(null)}
+          assets={previewGallery?.assets}
+          initialIndex={previewGallery?.index ?? 0}
+          onClose={() => setPreviewGallery(null)}
         />
       </Modal>
 
@@ -1287,7 +1338,10 @@ const ConversationDetailsScreen = () => {
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Bình chọn trong đoạn chat ({polls.length})</Text>
-              <TouchableOpacity onPress={() => setPollsModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setPollsModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -1296,19 +1350,71 @@ const ConversationDetailsScreen = () => {
               {polls.length === 0 ? (
                 <Text style={styles.emptyModalText}>Chưa có cuộc bình chọn nào trong nhóm.</Text>
               ) : (
-                polls.map((p) => (
-                  <View key={p.id} style={styles.pollSummaryCard}>
-                    <Text style={styles.rowTitle}>{p.question}</Text>
-                    <Text style={styles.rowSub}>
-                      Trạng thái: {p.status === 'open' ? 'Đang mở' : p.status === 'closed' ? 'Đã đóng' : 'Đã huỷ'} | {p.totalVotes} lượt chọn
-                    </Text>
-                  </View>
-                ))
+                polls.map((p) => {
+                  const isExpiredOpen = p.status === 'open' && Boolean(p.isExpired);
+                  const statusLabel =
+                    p.status === 'open'
+                      ? isExpiredOpen
+                        ? 'Đã hết hạn'
+                        : 'Đang mở'
+                      : p.status === 'closed'
+                        ? 'Đã đóng'
+                        : 'Đã huỷ';
+                  return (
+                    <View key={p.id} style={styles.pollSummaryCard}>
+                      <Text style={styles.rowTitle} numberOfLines={2}>
+                        {p.question}
+                      </Text>
+                      <View style={styles.pollMetaRow}>
+                        <View
+                          style={[
+                            styles.pollStatusPill,
+                            p.status === 'open' && !isExpiredOpen && styles.pollStatusPillOpen,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.pollStatusPillText,
+                              p.status === 'open' && !isExpiredOpen && styles.pollStatusPillTextOpen,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {statusLabel}
+                          </Text>
+                        </View>
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {p.totalVotes} lượt chọn
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })
               )}
             </ScrollView>
           </View>
         </View>
       </Modal>
+
+      <UserProfileModal
+        visible={profileModal.visible}
+        userId={profileModal.userId}
+        fallbackUsername={profileModal.username}
+        fallbackDisplayName={profileModal.displayName}
+        fallbackAvatarUrl={profileModal.avatarUrl}
+        onClose={(opts) => {
+          setProfileModal({ visible: false, userId: null });
+          const src = reopenModalRef.current;
+          reopenModalRef.current = null;
+          if (!opts?.navigating && src) {
+            const delay = Platform.OS === 'ios' ? 220 : 0;
+            if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
+            profileTimerRef.current = setTimeout(() => {
+              if (src === 'invite') setInviteModalVisible(true);
+              else setNicknameModalVisible(true);
+            }, delay);
+          }
+        }}
+      />
     </SafeAreaView>
   );
 };
@@ -1348,6 +1454,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 2,
     borderColor: colors.border,
+    overflow: 'hidden',
   },
   stackedAvatars: {
     width: 96,
@@ -1453,11 +1560,6 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 2,
     overflow: 'hidden',
-  },
-  aaIconText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.heading,
   },
   quickCircleLabel: {
     fontSize: 12,
@@ -1583,11 +1685,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
-  hintNote: {
-    fontSize: 12.5,
-    color: colors.textSecondary,
-    lineHeight: 18,
-  },
   emptyModalText: {
     fontSize: 13.5,
     color: colors.textSecondary,
@@ -1601,20 +1698,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.borderLight,
   },
-  rowInitialCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
-  rowInitialText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
   rowTitle: {
     fontSize: 14.5,
     fontWeight: '700',
@@ -1624,6 +1707,42 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 2,
+  },
+  metaSender: {
+    flexShrink: 1,
+    fontWeight: '600',
+  },
+  pollMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 6,
+  },
+  pollStatusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: colors.cardBg,
+    overflow: 'hidden',
+  },
+  pollStatusPillOpen: {
+    backgroundColor: colors.border,
+  },
+  pollStatusPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  pollStatusPillTextOpen: {
+    color: colors.primaryDark,
   },
   inviteChipBtn: {
     backgroundColor: colors.primary,
@@ -1671,12 +1790,6 @@ const styles = StyleSheet.create({
   },
   mediaTabTextActive: {
     color: '#FFFFFF',
-  },
-  mediaEmptyBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 18,
-    paddingHorizontal: 10,
   },
   mediaModalSheet: {
     height: '86%',

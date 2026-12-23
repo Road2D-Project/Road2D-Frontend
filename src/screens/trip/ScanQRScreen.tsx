@@ -163,7 +163,7 @@ const ScanQRScreen = () => {
       } else if (status === 404 || errorMsg.includes('not found')) {
         const msg = getTripErrorMessage(
           err,
-          'Mã mời không tồn tại hoặc đã bị hủy bỏ bởi trưởng nhóm.'
+          'Mã mời không tồn tại hoặc đã bị huỷ bỏ bởi Trưởng đoàn.'
         );
         Alert.alert(
           'Không tìm thấy chuyến đi',
@@ -272,12 +272,12 @@ const ScanQRScreen = () => {
   return (
     <View style={styles.root}>
       {!permission ? (
-        <SafeAreaView style={styles.permissionContainer}>
+        <SafeAreaView style={styles.permissionContainer} edges={['top', 'bottom']}>
           <StatusBar barStyle="dark-content" />
           <LoadingScreen message="Đang kiểm tra quyền máy ảnh..." />
         </SafeAreaView>
       ) : !permission.granted ? (
-        <SafeAreaView style={styles.permissionContainer}>
+        <SafeAreaView style={styles.permissionContainer} edges={['top', 'bottom']}>
           <StatusBar barStyle="dark-content" />
           {/* Header */}
           <View style={styles.topHeader}>
@@ -303,7 +303,9 @@ const ScanQRScreen = () => {
               activeOpacity={0.85}
             >
               <Ionicons name="camera" size={18} color="#FFF" style={{ marginRight: 8 }} />
-              <Text style={styles.primaryBtnText}>Cấp quyền máy ảnh</Text>
+              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Cấp quyền máy ảnh
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -313,7 +315,9 @@ const ScanQRScreen = () => {
               activeOpacity={0.85}
             >
               <Ionicons name="images-outline" size={18} color={colors.primary} style={{ marginRight: 8 }} />
-              <Text style={styles.secondaryBtnText}>Tải ảnh từ thư viện</Text>
+              <Text style={styles.secondaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                Tải ảnh từ thư viện
+              </Text>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
@@ -367,7 +371,9 @@ const ScanQRScreen = () => {
                 activeOpacity={0.8}
               >
                 <Ionicons name="images-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />
-                <Text style={styles.galleryBtnText}>Chọn ảnh từ máy</Text>
+                <Text style={styles.galleryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                  Chọn ảnh từ máy
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -423,7 +429,7 @@ const ScanQRScreen = () => {
 
             <Text style={styles.modalTitle}>Đã ở trong chuyến đi</Text>
             <Text style={styles.modalMessage}>
-              Bạn đã ở trong chuyến đi này rồi!
+              Bạn đã ở trong chuyến đi này rồi.
             </Text>
 
             <View style={styles.modalButtonColumn}>
@@ -437,7 +443,9 @@ const ScanQRScreen = () => {
                   }}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.modalPrimaryBtnText}>Xem chuyến đi</Text>
+                  <Text style={styles.modalPrimaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                    Xem chuyến đi
+                  </Text>
                   <Feather name="arrow-right" size={16} color="#FFF" style={{ marginLeft: 6 }} />
                 </TouchableOpacity>
               ) : (
@@ -449,7 +457,9 @@ const ScanQRScreen = () => {
                   }}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.modalPrimaryBtnText}>Về trang chủ</Text>
+                  <Text style={styles.modalPrimaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                    Về trang chủ
+                  </Text>
                 </TouchableOpacity>
               )}
 
@@ -461,7 +471,9 @@ const ScanQRScreen = () => {
                 }}
                 activeOpacity={0.7}
               >
-                <Text style={styles.modalSecondaryBtnText}>Quét mã khác</Text>
+                <Text style={styles.modalSecondaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                  Quét mã khác
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -485,12 +497,12 @@ const ScanQRScreen = () => {
             </View>
 
             <Text style={styles.modalTitle}>
-              {successModal.isPending ? 'Đã gửi yêu cầu!' : 'Tham gia thành công!'}
+              {successModal.isPending ? 'Đã gửi yêu cầu' : 'Tham gia thành công'}
             </Text>
 
             <Text style={styles.modalMessage}>
               {successModal.isPending
-                ? 'Yêu cầu tham gia đã gửi đến trưởng nhóm. Bạn sẽ nhận thông báo khi được duyệt.'
+                ? 'Yêu cầu tham gia đã gửi đến Trưởng đoàn. Bạn sẽ nhận thông báo khi được duyệt.'
                 : `Bạn đã tham gia chuyến đi "${successModal.tripName || 'Road2D'}" thành công.`}
             </Text>
 
@@ -505,7 +517,9 @@ const ScanQRScreen = () => {
                   }}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.modalPrimaryBtnText}>Xem chi tiết chuyến đi</Text>
+                  <Text style={styles.modalPrimaryBtnText} numberOfLines={1} adjustsFontSizeToFit allowFontScaling={false}>
+                    Xem chi tiết chuyến đi
+                  </Text>
                 </TouchableOpacity>
               ) : null}
 
@@ -523,6 +537,9 @@ const ScanQRScreen = () => {
                       ? styles.modalPrimaryBtnText
                       : styles.modalSecondaryBtnText
                   }
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
                 >
                   Về trang chủ
                 </Text>
@@ -544,12 +561,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#000',
-  },
-  loadingCenter: {
-    flex: 1,
-    backgroundColor: colors.background,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 
   // ── Header Bar ──
@@ -585,6 +596,7 @@ const styles = StyleSheet.create({
   // ── Viewfinder Mask ──
   maskTop: {
     width: '100%',
+    minHeight: 110,
     backgroundColor: SCAN_MASK,
   },
   maskCenterRow: {
@@ -643,7 +655,8 @@ const styles = StyleSheet.create({
 
   scanInstruction: {
     fontSize: 14,
-    color: '#E0E0E0',
+    lineHeight: 20,
+    color: colors.surface,
     textAlign: 'center',
     marginBottom: 32,
     fontWeight: '500',
@@ -729,6 +742,7 @@ const styles = StyleSheet.create({
   },
   permissionTitle: {
     fontSize: 20,
+    lineHeight: 26,
     fontWeight: '700',
     color: colors.heading,
     textAlign: 'center',

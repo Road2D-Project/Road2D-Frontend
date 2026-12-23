@@ -135,6 +135,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 10,
     backgroundColor: colors.cardBg,
+    flexShrink: 1,
     overflow: 'hidden',
   },
   pageText: {

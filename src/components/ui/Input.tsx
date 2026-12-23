@@ -5,6 +5,9 @@ import {
   TextInputProps,
   StyleSheet,
   TouchableOpacity,
+  StyleProp,
+  TextStyle,
+  ViewStyle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from './Typography';
@@ -20,8 +23,8 @@ interface InputProps extends TextInputProps {
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
   showCharacterCount?: boolean;
-  labelStyle?: any;
-  inputContainerStyle?: any;
+  labelStyle?: StyleProp<TextStyle>;
+  inputContainerStyle?: StyleProp<ViewStyle>;
 }
 
 export const Input = ({
@@ -36,12 +39,16 @@ export const Input = ({
   labelStyle,
   inputContainerStyle,
   secureTextEntry,
+  onFocus,
+  onBlur,
   ...props
 }: InputProps) => {
   const [isFocused, setIsFocused] = useState(false);
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
 
-  const hasDiagnostic = Boolean(error && splitDiagnosticMessage(error).diagnostic);
+  const parsedError = error ? splitDiagnosticMessage(error) : null;
+  const hasDiagnostic = Boolean(parsedError?.diagnostic);
+  const showFooter = Boolean(error || (showCharacterCount && maxLength));
 
   const containerBorderColor = error
     ? colors.error
@@ -62,8 +69,14 @@ export const Input = ({
 
         <TextInput
           style={[styles.input, style]}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
+          onFocus={(e) => {
+            setIsFocused(true);
+            onFocus?.(e);
+          }}
+          onBlur={(e) => {
+            setIsFocused(false);
+            onBlur?.(e);
+          }}
           value={value}
           maxLength={maxLength}
           secureTextEntry={secureTextEntry && !isPasswordVisible}
@@ -88,44 +101,56 @@ export const Input = ({
         )}
       </View>
 
-      <View style={styles.footer}>
-        <View style={styles.errorContainer}>
-          {error ? (
-            <>
-              <Typography variant="caption" color="error" selectable>
-                {error}
-              </Typography>
-              {hasDiagnostic ? (
-                <TouchableOpacity
-                  style={styles.copyErrorBtn}
-                  activeOpacity={0.75}
-                  onPress={() => {
-                    void copyOrShareErrorReport(label || 'Lỗi biểu mẫu', error);
-                  }}
-                >
-                  <Ionicons name="copy-outline" size={12} color={colors.primary} />
-                  <Typography
-                    variant="caption"
-                    color={colors.primary}
-                    weight="700"
-                    style={styles.copyErrorBtnText}
-                  >
-                    Sao chép chi tiết lỗi
+      {showFooter ? (
+        <View style={styles.footer}>
+          <View style={styles.errorContainer}>
+            {error ? (
+              <>
+                {parsedError?.summary ? (
+                  <Typography variant="caption" color="error" selectable>
+                    {parsedError.summary}
                   </Typography>
-                </TouchableOpacity>
-              ) : null}
-            </>
-          ) : (
-            <View /> // Placeholder to push character count to the right
+                ) : null}
+                {hasDiagnostic && parsedError?.diagnostic ? (
+                  <>
+                    <Typography variant="caption" color="secondary" selectable style={styles.diagnosticText}>
+                      {parsedError.diagnostic}
+                    </Typography>
+                    <TouchableOpacity
+                      style={styles.copyErrorBtn}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        void copyOrShareErrorReport(label || 'Lỗi biểu mẫu', error);
+                      }}
+                    >
+                      <Ionicons name="copy-outline" size={12} color={colors.primary} />
+                      <Typography
+                        variant="caption"
+                        color={colors.primary}
+                        weight="700"
+                        style={styles.copyErrorBtnText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        allowFontScaling={false}
+                      >
+                        Sao chép chi tiết lỗi
+                      </Typography>
+                    </TouchableOpacity>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <View />
+            )}
+          </View>
+
+          {showCharacterCount && maxLength && (
+            <Typography variant="caption" color="secondary">
+              {value.length}/{maxLength}
+            </Typography>
           )}
         </View>
-
-        {showCharacterCount && maxLength && (
-          <Typography variant="caption" color="secondary">
-            {value.length}/{maxLength}
-          </Typography>
-        )}
-      </View>
+      ) : null}
     </View>
   );
 };
@@ -169,6 +194,11 @@ const styles = StyleSheet.create({
   errorContainer: {
     flex: 1,
     marginRight: 8,
+  },
+  diagnosticText: {
+    fontSize: 11,
+    lineHeight: 16.5,
+    marginTop: 2,
   },
   copyErrorBtn: {
     marginTop: 6,

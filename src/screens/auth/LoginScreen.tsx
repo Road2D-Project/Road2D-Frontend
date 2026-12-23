@@ -6,7 +6,7 @@
  * - [login-form]    → Đăng nhập bằng Username + Password (POST /v1/auth/user/login)
  * - [register-form] → Tạo tài khoản mới với Username + Email + Password + ConfirmPassword (POST /v1/auth/user/register)
  * - [forgot-form]   → Quên mật khẩu gửi email khôi phục (POST /v1/auth/user/forget-password { mail })
- * - [reset-form]    → Đặt lại mật khẩu bằng mã token trong email (POST /v1/auth/user/reset-password/:resetToken)
+ * - [reset-form]    → Đặt lại mật khẩu bằng mã khôi phục trong email (POST /v1/auth/user/reset-password/:resetToken)
  */
 
 import { Ionicons } from '@expo/vector-icons';
@@ -246,7 +246,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
     }
     if (!isStrongBackendPassword(regPassword)) {
       setRegFieldErrors({
-        password: 'Mật khẩu phải từ 8–32 ký tự, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).',
+        password: 'Mật khẩu phải từ 8 đến 32 ký tự, gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt (!@#$%^&*).',
       });
       setRegError('');
       return;
@@ -339,10 +339,10 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       await authService.forgetPassword(cleanMail);
       Alert.alert(
         'Đã gửi yêu cầu',
-        'Liên kết hoặc mã đặt lại mật khẩu đã được gửi tới hộp thư của bạn. Bạn có thể mở liên kết trong email hoặc nhập mã token tại màn hình tiếp theo.',
+        'Liên kết hoặc mã đặt lại mật khẩu đã được gửi tới hộp thư của bạn. Bạn có thể mở liên kết trong email hoặc nhập mã khôi phục tại màn hình tiếp theo.',
         [
           {
-            text: 'Nhập mã Token',
+            text: 'Nhập mã khôi phục',
             onPress: () => switchMode('reset-form', 'forward'),
           },
           {
@@ -369,7 +369,8 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
     if (isLoading) return;
     setResetFieldErrors({});
     if (!resetToken.trim()) {
-      setResetError('Vui lòng nhập mã Token khôi phục từ email.');
+      setResetError('Vui lòng nhập mã khôi phục từ email.');
+      setResetFieldErrors({ token: 'Vui lòng nhập mã khôi phục từ email.' });
       return;
     }
     const hasResetStrength =
@@ -411,14 +412,14 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
       const fieldErrors = getApiFieldErrors(err);
       if (status === 400 && Object.keys(fieldErrors).length > 0) {
         setResetFieldErrors(fieldErrors);
-        const hasMapped = Boolean(fieldErrors.password || fieldErrors.confirm_password);
+        const hasMapped = Boolean(fieldErrors.token || fieldErrors.password || fieldErrors.confirm_password);
         if (!hasMapped) {
-          setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
+          setResetError(getApiErrorMessage(err, 'Mã khôi phục không hợp lệ hoặc đã hết hạn.'));
         } else {
           setResetError(appendDiagnosticTag('Vui lòng kiểm tra lại mật khẩu đặt lại.', err));
         }
       } else {
-        setResetError(getApiErrorMessage(err, 'Mã token không hợp lệ hoặc đã hết hạn.'));
+        setResetError(getApiErrorMessage(err, 'Mã khôi phục không hợp lệ hoặc đã hết hạn.'));
       }
     } finally {
       setIsLoading(false);
@@ -474,7 +475,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
               <Text style={styles.linkText} onPress={() => setLegalModal('privacy')}>
                 Chính sách Quyền riêng tư
               </Text>
-              {' của chúng tôi'}
+              {' của chúng tôi.'}
             </Text>
           </View>
         </View>
@@ -498,7 +499,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           <View style={styles.formContainer}>
             <Input
               label="Tên tài khoản"
-              placeholder="Nhập tên tài khoản (4 đến 16 ký tự)"
+              placeholder="Nhập tên tài khoản"
               value={username}
               onChangeText={(t) => {
                 setUsername(t);
@@ -624,7 +625,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
             />
             <Input
               label="Mật khẩu"
-              placeholder="Tối thiểu 8 ký tự (chữ hoa, chữ thường, số, ký tự đặc biệt)"
+              placeholder="Tối thiểu 8 ký tự"
               value={regPassword}
               onChangeText={(t) => {
                 setRegPassword(t);
@@ -681,7 +682,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
-          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode(regSourceRef.current, 'back')} />
+          <AuthBackButton compact={isKeyboardVisible} onPress={() => switchMode('login-form', 'back')} />
           <AuthSmallLogo compact={isKeyboardVisible} subtitle="Khôi phục mật khẩu qua Email" />
 
           <View style={styles.formContainer}>
@@ -720,7 +721,7 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
                 switchMode('reset-form', 'forward');
               }}
             >
-              <Text style={styles.registerLinkText}>Đã nhận được mã Token? Bấm để đặt lại mật khẩu</Text>
+              <Text style={styles.registerLinkText}>Đã nhận được mã khôi phục? Bấm để đặt lại mật khẩu</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -742,13 +743,15 @@ const LoginScreen = (_props: { navigation: LoginScreenNavigationProp }) => {
 
         <View style={styles.formContainer}>
           <Input
-            label="Mã Token khôi phục"
-            placeholder="Dán mã token nhận được từ email"
+            label="Mã khôi phục"
+            placeholder="Dán mã khôi phục nhận được từ email"
             value={resetToken}
             onChangeText={(t) => {
               setResetToken(t);
               setResetError('');
+              setResetFieldErrors((prev) => ({ ...prev, token: '' }));
             }}
+            error={resetFieldErrors.token}
             autoCapitalize="none"
             autoCorrect={false}
             style={styles.inputDark}
@@ -918,6 +921,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 15,
+    lineHeight: 21,
     fontStyle: 'italic',
     color: 'rgba(255,255,255,0.88)',
     textAlign: 'center',
@@ -976,7 +980,7 @@ const styles = StyleSheet.create({
   },
   inputDark: {
     color: '#1E140F',
-    fontSize: 16,
+    fontSize: 14.5,
   },
   inputContainerDark: {
     backgroundColor: '#FFFFFF',
@@ -1035,7 +1039,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   authBtnText: {
-    fontSize: 17,
+    fontSize: 15.5,
   },
   darkPrimaryBtn: {
     backgroundColor: colors.authButtonBg,
@@ -1045,6 +1049,8 @@ const styles = StyleSheet.create({
   registerLinkText: {
     color: '#F0C88A',
     fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
     textDecorationLine: 'underline',
   },
 });

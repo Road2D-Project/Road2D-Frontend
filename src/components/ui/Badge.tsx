@@ -29,7 +29,15 @@ export const Badge = ({ count, status, style }: BadgeProps) => {
   if (count !== undefined) {
     return (
       <View style={[styles.countBadge, style]}>
-        <Typography variant="caption" color="light" weight="bold">
+        <Typography
+          variant="caption"
+          color="light"
+          weight="bold"
+          style={styles.countText}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          allowFontScaling={false}
+        >
           {count > 99 ? '99+' : count}
         </Typography>
       </View>
@@ -44,10 +52,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.error,
     borderRadius: 12,
     minWidth: 20,
-    height: 20,
+    minHeight: 20,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 6,
+    overflow: 'hidden',
+  },
+  countText: {
+    fontSize: 10.5,
+    lineHeight: 15.5,
+    includeFontPadding: false,
   },
   statusBadge: {
     width: 12,

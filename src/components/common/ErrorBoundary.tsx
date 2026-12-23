@@ -68,6 +68,9 @@ export class ErrorBoundary extends Component<Props, State> {
                     color={colors.primary}
                     weight="700"
                     style={styles.copyBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    allowFontScaling={false}
                   >
                     Sao chép chi tiết lỗi
                   </Typography>
@@ -119,7 +122,7 @@ const styles = StyleSheet.create({
   },
   errorText: {
     fontSize: 11.5,
-    lineHeight: 16,
+    lineHeight: 17.5,
   },
   copyBtn: {
     marginTop: 10,
@@ -129,7 +132,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     paddingHorizontal: 10,
     borderRadius: 8,
-    backgroundColor: '#EFE4D6',
+    backgroundColor: colors.cardBg,
     overflow: 'hidden',
   },
   copyBtnText: {
