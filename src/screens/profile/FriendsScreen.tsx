@@ -14,7 +14,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
 import { Avatar } from '../../components/ui/Avatar';
+import { showToast } from '../../store/useToastStore';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { isSameId } from '../../utils/idUtils';
@@ -259,6 +261,7 @@ const FriendsScreen = () => {
             ? Math.max(0, prev.followerCount + (nextFollowing ? 1 : -1))
             : prev.followerCount,
       }));
+      showToast(nextFollowing ? 'Đã theo dõi' : 'Đã bỏ theo dõi');
     } catch (err: unknown) {
       showErrorAlert('Không thể cập nhật theo dõi', err, 'Vui lòng thử lại.');
     } finally {
@@ -275,6 +278,7 @@ const FriendsScreen = () => {
         prev.map((u) => (u.userId === targetUser.userId ? { ...u, relation: nextRelation } : u))
       );
       await loadAllFriendData();
+      showToast(nextRelation === 'friends' ? 'Đã trở thành bạn bè' : 'Đã gửi lời mời kết bạn');
     } catch (err: unknown) {
       if (getApiStatus(err) === 409) {
         await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
@@ -304,6 +308,7 @@ const FriendsScreen = () => {
         )
       );
       await loadAllFriendData();
+      showToast(action === 'accept' ? 'Đã chấp nhận lời mời kết bạn' : 'Đã từ chối lời mời');
     } catch (err: unknown) {
       if (getApiStatus(err) === 409) {
         await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
@@ -328,6 +333,7 @@ const FriendsScreen = () => {
       setSearchResults((prev) =>
         prev.map((u) => (u.userId === userId ? { ...u, relation: 'none' } : u))
       );
+      showToast('Đã thu hồi lời mời kết bạn');
     } catch (err: unknown) {
       if (getApiStatus(err) === 404 || getApiStatus(err) === 409) {
         await Promise.all([loadAllFriendData(), refreshSearchSilently()]);
@@ -360,6 +366,7 @@ const FriendsScreen = () => {
           setSearchResults((prev) =>
             prev.map((u) => (u.userId === friend.userId ? { ...u, relation: 'none' } : u))
           );
+          showToast('Đã huỷ kết bạn');
         } catch (err: unknown) {
           if (getApiStatus(err) === 404) {
             await loadAllFriendData();
@@ -991,6 +998,7 @@ const FriendsScreen = () => {
             ) : null}
           </View>
         </View>
+        <AppToast inModal active={viewingUser.visible} />
       </Modal>
 
       {/* Modal xác nhận */}

@@ -55,6 +55,7 @@ export interface ComputeBranchStop {
   name: string;
   destinationId?: string;
   locationId?: string;
+  stayOverTime?: number;
 }
 
 export interface ComputeBranchLeg {

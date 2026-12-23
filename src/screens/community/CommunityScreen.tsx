@@ -20,13 +20,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { WebView } from 'react-native-webview';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
 import { EmptyState } from '../../components/common/EmptyState';
+import { showToast } from '../../store/useToastStore';
 import { ResilientImage } from '../../components/common/ResilientImage';
-import { MediaLightboxModal } from '../../components/common/MediaLightboxModal';
-import { TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
+import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
+import { saveMediaToGallery } from '../../utils/saveMedia';
+import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
 import socialService, {
@@ -39,12 +41,14 @@ import socialService, {
 import assetService, {
   inferMimeTypeFromFileName,
   MAX_IMAGE_BYTES,
+  MAX_POST_TOTAL_BYTES,
   MAX_VIDEO_BYTES,
 } from '../../services/api/assetService';
 import authService from '../../services/api/authService';
 import planningService from '../../services/api/planningService';
 import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
-import tripService, { cleanNote } from '../../services/api/tripService';
+import { cleanNote } from '../../services/api/tripService';
+import { ExploreComboTrip, isValidExploreCoord } from '../../services/api/exploreService';
 import { decodeHtmlEntities } from '../../utils/htmlEntities';
 import { getApiErrorMessage, showErrorAlert } from '../../utils/apiError';
 import { isSameId } from '../../utils/idUtils';
@@ -158,7 +162,121 @@ const formatRelativeTime = (iso?: string): string => {
   return new Date(iso).toLocaleDateString('vi-VN');
 };
 
-const VideoWebView = WebView as unknown as React.ComponentType<any>;
+function parseTripDaysNights(startIso?: string, endIso?: string): { days: number; nights: number; label: string | null } {
+  const startTs = startIso ? new Date(startIso).getTime() : NaN;
+  const endTs = endIso ? new Date(endIso).getTime() : NaN;
+  const startStr = Number.isFinite(startTs)
+    ? new Date(startTs).toLocaleDateString('vi-VN')
+    : null;
+  const endStr = Number.isFinite(endTs)
+    ? new Date(endTs).toLocaleDateString('vi-VN')
+    : null;
+
+  if (Number.isFinite(startTs) && Number.isFinite(endTs) && endTs > startTs) {
+    const days = Math.max(1, Math.round((endTs - startTs) / (24 * 60 * 60 * 1000)));
+    const nights = Math.max(0, days - 1);
+    const shortLabel = days === 1 ? '1 ngày' : `${days}N${nights}Đ`;
+    return { days, nights, label: `${shortLabel} (${startStr} - ${endStr})` };
+  }
+  if (startStr && endStr) return { days: 1, nights: 0, label: `${startStr} - ${endStr}` };
+  return { days: 1, nights: 0, label: startStr || endStr || null };
+}
+
+function getExposedTripMeta(post: PostItem) {
+  const att = post.tripAttachment;
+  const fields = Array.isArray(post.tripDisplayFields) ? post.tripDisplayFields : [];
+  const hasExplicitFields = fields.length > 0;
+  const allow = (f: string) => !hasExplicitFields || fields.includes(f as any);
+
+  const showEndpoints =
+    Boolean(att?.available) &&
+    allow('routeEndpoints') &&
+    Boolean(att?.origin?.name || att?.destination?.name);
+  const showDistance =
+    Boolean(att?.available) &&
+    allow('totalDistance') &&
+    typeof att?.totalDistance === 'number' &&
+    att.totalDistance > 0;
+  const showDuration =
+    Boolean(att?.available) &&
+    (allow('startTime') || allow('endTime')) &&
+    Boolean(att?.startTime || att?.endTime);
+  const durationInfo = showDuration
+    ? parseTripDaysNights(att?.startTime, att?.endTime)
+    : { days: 1, nights: 0, label: null };
+  const showStatus =
+    Boolean(att?.available) && allow('status') && Boolean(att?.status);
+  const cleanSharedNote =
+    Boolean(att?.available) && allow('note') && att?.note
+      ? cleanNote(decodeHtmlEntities(att.note))
+      : '';
+  const distanceKm =
+    showDistance && typeof att?.totalDistance === 'number'
+      ? Math.round((att.totalDistance / 1000) * 10) / 10
+      : 0;
+
+  return {
+    showEndpoints,
+    showDistance,
+    distanceKm,
+    showDuration,
+    durationInfo,
+    showStatus,
+    cleanSharedNote,
+  };
+}
+
+function buildSharedExploreComboFromPost(post: PostItem): ExploreComboTrip | null {
+  const att = post.tripAttachment;
+  if (!att || !att.available) return null;
+  const meta = getExposedTripMeta(post);
+  const firstImage = (post.assets || []).find(
+    (a) => !a.contentType?.startsWith('video/') && Boolean(a.url)
+  );
+  const origin =
+    meta.showEndpoints &&
+    att.origin &&
+    isValidExploreCoord(att.origin.lat, att.origin.lng)
+      ? {
+          locationId: att.origin.locationId,
+          name: decodeHtmlEntities(att.origin.name || 'Điểm xuất phát'),
+          lat: att.origin.lat,
+          lng: att.origin.lng,
+        }
+      : null;
+  const destination =
+    meta.showEndpoints &&
+    att.destination &&
+    isValidExploreCoord(att.destination.lat, att.destination.lng)
+      ? {
+          locationId: att.destination.locationId,
+          name: decodeHtmlEntities(att.destination.name || 'Điểm đến'),
+          lat: att.destination.lat,
+          lng: att.destination.lng,
+        }
+      : null;
+
+  return {
+    id: `shared_post_${post.id}`,
+    source: 'community_top',
+    postId: post.id,
+    tripId: att.id,
+    title: decodeHtmlEntities(att.name || 'Lộ trình chia sẻ'),
+    origin,
+    destination,
+    stops: [],
+    days: meta.durationInfo.days,
+    nights: meta.durationInfo.nights,
+    distanceKm: meta.distanceKm,
+    ratingAverage: typeof post.ratingAverage === 'number' ? post.ratingAverage : null,
+    ratingCount: post.ratingCount || 0,
+    authorName: post.author?.username,
+    imageUrl: firstImage?.url,
+    note: meta.cleanSharedNote || '',
+    endpointsLoaded: true,
+    stopsRestricted: true,
+  };
+}
 
 const CommunityScreen = () => {
   const navigation = useNavigation<CommunityScreenNavigationProp>();
@@ -179,10 +297,7 @@ const CommunityScreen = () => {
   const [busyFollowId, setBusyFollowId] = useState<string | null>(null);
   const [busyRatingPostId, setBusyRatingPostId] = useState<string | null>(null);
   const [ratingPopoverPostId, setRatingPopoverPostId] = useState<string | null>(null);
-  const [tripExtrasById, setTripExtrasById] = useState<
-    Record<string, { memberCount?: number; stops?: string[] }>
-  >({});
-  const fetchedTripExtrasRef = useRef<Set<string>>(new Set());
+  const [sharedTripModalPost, setSharedTripModalPost] = useState<PostItem | null>(null);
 
   // Menu ... modal cho bài viết
   const [menuPost, setMenuPost] = useState<PostItem | null>(null);
@@ -222,6 +337,12 @@ const CommunityScreen = () => {
     assets: SocialAsset[];
     index: number;
   } | null>(null);
+  // Overlay xem ảnh / video trực tiếp bên trong Modal Bình luận (tránh lỗi lồng Modal trên iOS)
+  const [commentPreviewGallery, setCommentPreviewGallery] = useState<{
+    assets: LightboxMediaAsset[];
+    index: number;
+  } | null>(null);
+  const [savingAssetId, setSavingAssetId] = useState<string | null>(null);
   const feedReqIdRef = useRef(0);
   const postsCountRef = useRef(0);
 
@@ -240,64 +361,25 @@ const CommunityScreen = () => {
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const commentOpIdRef = useRef<string>(generateUuidV4());
 
-  const enrichTripAttachments = useCallback(async (items: PostItem[]) => {
-    const tripIdsToFetch = Array.from(
-      new Set(
-        items
-          .filter(
-            (p) =>
-              p.type === 'trip' &&
-              p.tripAttachment?.available &&
-              p.tripAttachment?.id &&
-              !fetchedTripExtrasRef.current.has(p.tripAttachment.id)
-          )
-          .map((p) => p.tripAttachment!.id!)
-      )
-    ).slice(0, 10);
-
-    if (tripIdsToFetch.length === 0) return;
-    tripIdsToFetch.forEach((tid) => fetchedTripExtrasRef.current.add(tid));
-
-    const results = await Promise.allSettled(
-      tripIdsToFetch.map(async (tid) => {
-        const trip = await tripService.getTripById(tid);
-        if (!trip) return null;
-        const memberCount = trip.activeMemberCount ?? trip.currentMembers;
-        let stops: string[] | undefined;
-        const isActiveMember = Boolean(
-          trip.myRole || trip.myMembershipStatus === 'active'
+  const handleOpenRouteInExplore = useCallback(
+    (post: PostItem) => {
+      const previewCombo = buildSharedExploreComboFromPost(post);
+      if (!previewCombo || !previewCombo.origin || !previewCombo.destination) {
+        Alert.alert(
+          'Chưa có toạ độ lộ trình',
+          'Tác giả chưa chia sẻ đầy đủ điểm xuất phát và điểm đến có toạ độ cho bài viết này.'
         );
-        if (isActiveMember) {
-          try {
-            const graph = await tripService.getTripGraph(tid);
-            const mainStops = graph?.branches?.[0]?.stops || [];
-            if (mainStops.length > 2) {
-              stops = mainStops
-                .slice(1, -1)
-                .map((s) => decodeHtmlEntities(s.name || '').trim())
-                .filter(Boolean);
-            }
-          } catch {
-            // Bỏ qua nếu chưa có đồ thị lộ trình
-          }
-        }
-        return { tid, memberCount, stops };
-      })
-    );
-
-    setTripExtrasById((prev) => {
-      const next = { ...prev };
-      results.forEach((r) => {
-        if (r.status === 'fulfilled' && r.value) {
-          next[r.value.tid] = {
-            memberCount: r.value.memberCount,
-            stops: r.value.stops,
-          };
-        }
+        return;
+      }
+      setSharedTripModalPost(null);
+      setRatingPopoverPostId(null);
+      navigation.navigate('TabMap', {
+        previewCombo,
+        previewNonce: Date.now(),
       });
-      return next;
-    });
-  }, []);
+    },
+    [navigation]
+  );
 
   const loadPosts = useCallback(
     async (
@@ -344,7 +426,6 @@ const CommunityScreen = () => {
         });
         setHasMore(page.hasMore);
         setNextCursor(page.nextCursor);
-        void enrichTripAttachments(page.items);
 
         if (tab === 'home' && !usePostsFilterApi) {
           setFollowedAuthors((prev) => {
@@ -393,7 +474,7 @@ const CommunityScreen = () => {
         }
       }
     },
-    [currentUser?.id, enrichTripAttachments, filterLocation, filterType]
+    [currentUser?.id, filterLocation, filterType]
   );
 
   useFocusEffect(
@@ -485,6 +566,7 @@ const CommunityScreen = () => {
       await socialService.setPostRating(post.id, score);
       const refreshed = await socialService.getPostById(post.id);
       setPosts((prev) => prev.map((p) => (p.id === refreshed.id ? refreshed : p)));
+      showToast(`Đã đánh giá ${score} sao`);
     } catch (err: unknown) {
       showErrorAlert('Không thể đánh giá bài viết', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -500,6 +582,7 @@ const CommunityScreen = () => {
       await socialService.removePostRating(post.id);
       const refreshed = await socialService.getPostById(post.id);
       setPosts((prev) => prev.map((p) => (p.id === refreshed.id ? refreshed : p)));
+      showToast('Đã gỡ đánh giá');
     } catch (err: unknown) {
       showErrorAlert('Không thể gỡ đánh giá', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -603,6 +686,7 @@ const CommunityScreen = () => {
       } else {
         await socialService.unbookmarkPost(post.id);
       }
+      showToast(nextBookmarked ? 'Đã lưu bài viết' : 'Đã bỏ lưu bài viết');
     } catch (err: unknown) {
       void loadPosts(activeTab, true);
       showErrorAlert('Không thể thực hiện', err, 'Không thể cập nhật mục đã lưu.');
@@ -620,6 +704,7 @@ const CommunityScreen = () => {
         await socialService.followUser(authorId);
       }
       setFollowedAuthors((prev) => ({ ...prev, [authorId]: !isFollowing }));
+      showToast(!isFollowing ? 'Đã theo dõi' : 'Đã bỏ theo dõi');
       if (activeTab === 'home') {
         void loadPosts('home', true);
       }
@@ -653,6 +738,7 @@ const CommunityScreen = () => {
           try {
             await socialService.deletePost(post.id);
             setPosts((prev) => prev.filter((p) => p.id !== post.id));
+            showToast('Đã xoá bài viết');
           } catch (err: unknown) {
             showErrorAlert('Không thể xoá bài viết', err, 'Vui lòng thử lại sau.');
           }
@@ -879,6 +965,7 @@ const CommunityScreen = () => {
             setCommentPost((prev) =>
               prev ? { ...prev, commentCount: Math.max(0, (prev.commentCount || 1) - 1) } : prev
             );
+            showToast('Đã xoá bình luận');
           } catch (err: unknown) {
             showErrorAlert('Không thể xoá bình luận', err, 'Vui lòng thử lại.');
           }
@@ -887,51 +974,122 @@ const CommunityScreen = () => {
     ]);
   };
 
-  const renderAssetGrid = (assets: SocialAsset[]) => {
+  const handleQuickSaveAsset = useCallback(
+    async (asset: SocialAsset) => {
+      if (!asset.url || savingAssetId) return;
+      setSavingAssetId(asset.assetId);
+      try {
+        const result = await saveMediaToGallery({
+          url: asset.url,
+          assetId: asset.assetId,
+          contentType: asset.contentType,
+        });
+        if (result === 'saved') {
+          const isVideo = Boolean(asset.contentType?.startsWith('video/'));
+          showToast(isVideo ? 'Đã lưu video về máy' : 'Đã lưu ảnh về máy');
+        }
+      } catch (err: unknown) {
+        showErrorAlert('Không thể lưu tệp', err, 'Vui lòng thử lại sau.');
+      } finally {
+        setSavingAssetId(null);
+      }
+    },
+    [savingAssetId]
+  );
+
+  const renderAssetGrid = (
+    assets: SocialAsset[],
+    onOpenGallery?: (list: SocialAsset[], index: number) => void
+  ) => {
     if (!assets || assets.length === 0) return null;
     const displayAssets = assets.slice(0, 4);
     const extraCount = assets.length - 4;
-    const isSingle = displayAssets.length === 1;
+    const count = displayAssets.length;
+
+    const renderTile = (asset: SocialAsset, idx: number, tileStyle: any) => {
+      const isVideo = asset.contentType?.startsWith('video/');
+      const showExtraBadge = idx === 3 && extraCount > 0;
+      const isSavingThis = savingAssetId === asset.assetId;
+      return (
+        <TouchableOpacity
+          key={asset.assetId}
+          style={[styles.mediaTile, tileStyle]}
+          activeOpacity={0.9}
+          onPress={() =>
+            onOpenGallery
+              ? onOpenGallery(assets, idx)
+              : setPreviewGallery({ assets, index: idx })
+          }
+        >
+          {isVideo ? (
+            <View style={styles.videoTilePlaceholder}>
+              <Ionicons name="play-circle" size={38} color="#FFFFFF" />
+              <Text style={styles.videoTileLabel} numberOfLines={1}>
+                Video
+              </Text>
+            </View>
+          ) : (
+            <ResilientImage
+              uri={asset.url}
+              assetId={asset.assetId}
+              style={styles.mediaTileImage}
+              resizeMode="cover"
+              showRetry
+            />
+          )}
+          {!isVideo && !showExtraBadge ? (
+            <TouchableOpacity
+              style={styles.quickSaveBtn}
+              activeOpacity={0.8}
+              disabled={isSavingThis}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              accessibilityLabel="Lưu ảnh về máy"
+              onPress={(e) => {
+                e.stopPropagation();
+                void handleQuickSaveAsset(asset);
+              }}
+            >
+              {isSavingThis ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="download-outline" size={14} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+          ) : null}
+          {showExtraBadge && (
+            <View style={styles.extraMediaOverlay}>
+              <Text style={styles.extraMediaText}>+{extraCount}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+      );
+    };
+
+    if (count === 3) {
+      return (
+        <View style={styles.mediaGrid}>
+          {renderTile(displayAssets[0], 0, styles.mediaTileTripleHero)}
+          <View style={styles.mediaTripleBottomRow}>
+            {renderTile(displayAssets[1], 1, styles.mediaTileTripleSub)}
+            {renderTile(displayAssets[2], 2, styles.mediaTileTripleSub)}
+          </View>
+        </View>
+      );
+    }
 
     return (
       <View style={styles.mediaGrid}>
-        {displayAssets.map((asset, idx) => {
-          const isVideo = asset.contentType?.startsWith('video/');
-          const showExtraBadge = idx === 3 && extraCount > 0;
-          return (
-            <TouchableOpacity
-              key={asset.assetId}
-              style={[
-                styles.mediaTile,
-                isSingle ? styles.mediaTileSingle : styles.mediaTileHalf,
-              ]}
-              activeOpacity={0.88}
-              onPress={() => setPreviewGallery({ assets, index: idx })}
-            >
-              {isVideo ? (
-                <View style={styles.videoTilePlaceholder}>
-                  <Ionicons name="play-circle" size={38} color="#FFFFFF" />
-                  <Text style={styles.videoTileLabel} numberOfLines={1}>
-                    {asset.assetName || 'Video'}
-                  </Text>
-                </View>
-              ) : (
-                <ResilientImage
-                  uri={asset.url}
-                  assetId={asset.assetId}
-                  style={styles.mediaTileImage}
-                  resizeMode="cover"
-                  showRetry
-                />
-              )}
-              {showExtraBadge && (
-                <View style={styles.extraMediaOverlay}>
-                  <Text style={styles.extraMediaText}>+{extraCount}</Text>
-                </View>
-              )}
-            </TouchableOpacity>
-          );
-        })}
+        {displayAssets.map((asset, idx) =>
+          renderTile(
+            asset,
+            idx,
+            count === 1
+              ? styles.mediaTileSingle
+              : count === 2
+                ? styles.mediaTilePair
+                : styles.mediaTileHalf
+          )
+        )}
       </View>
     );
   };
@@ -942,16 +1100,20 @@ const CommunityScreen = () => {
     const isEdited = !!post.editedAt;
     const audienceMeta = getAudienceMeta(post.audience);
     const att = post.tripAttachment;
-    const durationText = att?.available
-      ? formatTripDaysNights(att.startTime, att.endTime)
-      : null;
-    const tripExtras = att?.id ? tripExtrasById[att.id] : undefined;
-    const attCleanNote = att?.note ? cleanNote(decodeHtmlEntities(att.note)) : '';
+    const exposed = getExposedTripMeta(post);
+    const canPreviewMap = Boolean(
+      att?.available &&
+      exposed.showEndpoints &&
+      att.origin &&
+      att.destination &&
+      isValidExploreCoord(att.origin.lat, att.origin.lng) &&
+      isValidExploreCoord(att.destination.lat, att.destination.lng)
+    );
     const isRatingPopoverOpen = ratingPopoverPostId === post.id;
     const hasRatingOrRated = post.viewerRating != null || post.ratingCount > 0;
     const ratingBtnLabel =
       post.ratingAverage != null && post.ratingCount > 0
-        ? `${post.ratingAverage.toFixed(1)} (${post.ratingCount})`
+        ? `${post.ratingAverage.toFixed(1)}`
         : 'Đánh giá';
 
     return (
@@ -1029,10 +1191,16 @@ const CommunityScreen = () => {
                   name={audienceMeta.icon}
                   size={11}
                   color={colors.textSecondary}
-                  style={{ marginRight: 4 }}
+                  style={{ marginRight: 3 }}
                 />
                 <Text style={styles.audienceTagText}>{audienceMeta.label}</Text>
               </View>
+              {post.type === 'trip' ? (
+                <View style={styles.momentInlineBadge}>
+                  <Ionicons name="map-outline" size={10} color={colors.primaryDark} style={{ marginRight: 3 }} />
+                  <Text style={styles.momentInlineBadgeText}>Khoảnh khắc</Text>
+                </View>
+              ) : null}
             </View>
           </View>
 
@@ -1047,16 +1215,6 @@ const CommunityScreen = () => {
             <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
           </TouchableOpacity>
         </View>
-
-        {/* Post Type Badge (Khoảnh khắc) */}
-        {post.type === 'trip' ? (
-          <View style={styles.postTypeBadgeRow}>
-            <View style={styles.postTypeBadge}>
-              <Ionicons name="map-outline" size={12} color={colors.primaryDark} style={{ marginRight: 4 }} />
-              <Text style={styles.postTypeBadgeText}>Khoảnh khắc</Text>
-            </View>
-          </View>
-        ) : null}
 
         {/* Body */}
         {post.body ? <Text style={styles.postBody}>{post.body}</Text> : null}
@@ -1084,81 +1242,145 @@ const CommunityScreen = () => {
           </TouchableOpacity>
         ) : null}
 
-        {/* Attached Trip Card */}
+        {/* Flagship Layered Route Story Card (chỉ hiển thị thông tin tác giả chia sẻ, KHÔNG mở TripDetails cá nhân) */}
         {att ? (
           <TouchableOpacity
             style={[
-              styles.tripAttachmentCard,
+              styles.routeStoryCard,
               !att.available && { opacity: 0.65 },
             ]}
-            disabled={!att.available || !att.id}
+            disabled={!att.available}
             onPress={() => {
               setRatingPopoverPostId(null);
-              if (att.id) {
-                navigation.navigate('TripDetails', { tripId: att.id });
-              }
+              setSharedTripModalPost(post);
             }}
-            activeOpacity={0.8}
+            activeOpacity={0.88}
           >
-            <View style={{ flex: 1 }}>
-              <View style={styles.tripAttHeaderRow}>
-                <Ionicons name="map-outline" size={16} color={colors.primary} style={{ marginRight: 6 }} />
-                <Text style={styles.tripAttachmentLabel}>Chuyến đi đính kèm</Text>
-                {att.status ? (
-                  <View style={styles.tripAttStatusPill}>
-                    <Text style={styles.tripAttStatusText}>{getTripStatusLabel(att.status)}</Text>
+            <View style={styles.routeStoryHeader}>
+              <TerracottaCoverGradient
+                variant="route"
+                id={`routeStoryGrad_${post.id}`}
+              />
+              <View style={styles.routeStoryHeaderTop}>
+                <View style={styles.routeStoryBadgeRow}>
+                  <View style={styles.routeStoryKindPill}>
+                    <Ionicons name="compass-outline" size={11} color={colors.heading} />
+                    <Text style={styles.routeStoryKindText} numberOfLines={1} allowFontScaling={false}>
+                      Lộ trình chia sẻ
+                    </Text>
+                  </View>
+                  {exposed.showStatus && att.status ? (
+                    <View style={styles.routeStoryStatusPill}>
+                      <Text style={styles.routeStoryStatusText} numberOfLines={1} allowFontScaling={false}>
+                        {getTripStatusLabel(att.status)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {post.ratingAverage != null && post.ratingCount > 0 ? (
+                  <View style={styles.routeStoryRatingPill}>
+                    <Ionicons name="star" size={11} color={colors.warning} />
+                    <Text style={styles.routeStoryRatingText} numberOfLines={1} allowFontScaling={false}>
+                      {`${post.ratingAverage.toFixed(1)} (${post.ratingCount})`}
+                    </Text>
                   </View>
                 ) : null}
               </View>
-              <Text style={styles.tripAttachmentName} numberOfLines={2}>
+
+              <Text style={styles.routeStoryTitle} numberOfLines={1}>
                 {att.available
-                  ? decodeHtmlEntities(att.name || 'Xem chi tiết chuyến đi')
+                  ? decodeHtmlEntities(att.name || 'Lộ trình chuyến đi')
                   : 'Chuyến đi không còn khả dụng'}
               </Text>
-              {att.available && (att.origin?.name || att.destination?.name) ? (
-                <View style={styles.tripAttRouteRow}>
-                  <Text style={styles.tripAttRouteText} numberOfLines={1}>
-                    {decodeHtmlEntities(att.origin?.name || 'Điểm đi')}
-                  </Text>
-                  <Ionicons
-                    name="arrow-forward"
-                    size={12}
-                    color={colors.primary}
-                    style={{ marginHorizontal: 5 }}
-                  />
-                  <Text style={styles.tripAttRouteText} numberOfLines={1}>
-                    {decodeHtmlEntities(att.destination?.name || 'Điểm đến')}
-                  </Text>
-                </View>
-              ) : null}
-              {att.available && typeof att.totalDistance === 'number' && att.totalDistance > 0 ? (
-                <Text style={styles.tripAttMetaText} numberOfLines={1}>
-                  {`Quãng đường: ${Math.round((att.totalDistance / 1000) * 10) / 10} km`}
-                </Text>
-              ) : null}
-              {att.available && durationText ? (
-                <Text style={styles.tripAttMetaText} numberOfLines={1}>
-                  {`Thời gian: ${durationText}`}
-                </Text>
-              ) : null}
-              {att.available && typeof tripExtras?.memberCount === 'number' && tripExtras.memberCount > 0 ? (
-                <Text style={styles.tripAttMetaText} numberOfLines={1}>
-                  {`Thành viên: ${tripExtras.memberCount} người`}
-                </Text>
-              ) : null}
-              {att.available && tripExtras?.stops && tripExtras.stops.length > 0 ? (
-                <Text style={styles.tripAttMetaText} numberOfLines={2}>
-                  {`Điểm dừng: ${tripExtras.stops.join(', ')}`}
-                </Text>
-              ) : null}
-              {att.available && attCleanNote ? (
-                <Text style={styles.tripAttNoteText} numberOfLines={2}>
-                  {`Ghi chú: ${attCleanNote}`}
-                </Text>
-              ) : null}
             </View>
+
             {att.available ? (
-              <Ionicons name="chevron-forward" size={18} color={colors.primary} style={{ marginLeft: 6 }} />
+              <View style={styles.routeStoryBody}>
+                {exposed.showEndpoints ? (
+                  <View style={styles.routeThreadBox}>
+                    <View style={styles.routeThreadRow}>
+                      <View style={styles.routeThreadDotCol}>
+                        <View style={styles.routeDotStart} />
+                      </View>
+                      <Text style={styles.routeThreadText} numberOfLines={1}>
+                        {decodeHtmlEntities(att.origin?.name || 'Điểm xuất phát')}
+                      </Text>
+                    </View>
+                    <View style={styles.routeThreadLineCol}>
+                      <View style={styles.routeThreadLine} />
+                    </View>
+                    <View style={styles.routeThreadRow}>
+                      <View style={styles.routeThreadDotCol}>
+                        <View style={styles.routeDotEnd} />
+                      </View>
+                      <Text style={styles.routeThreadText} numberOfLines={1}>
+                        {decodeHtmlEntities(att.destination?.name || 'Điểm đến')}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                {(exposed.showDistance || (exposed.showDuration && exposed.durationInfo.label)) ? (
+                  <View style={styles.routeMetricStrip}>
+                    {exposed.showDistance ? (
+                      <View style={styles.routeMetricPill}>
+                        <Ionicons name="speedometer-outline" size={13} color={colors.primaryDark} />
+                        <Text style={styles.routeMetricText} numberOfLines={1} allowFontScaling={false}>
+                          {`${exposed.distanceKm} km`}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {exposed.showDuration && exposed.durationInfo.label ? (
+                      <View style={styles.routeMetricPill}>
+                        <Ionicons name="calendar-outline" size={13} color={colors.primaryDark} />
+                        <Text style={styles.routeMetricText} numberOfLines={1}>
+                          {exposed.durationInfo.label}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {exposed.cleanSharedNote ? (
+                  <View style={styles.routeNoteStrip}>
+                    <Ionicons
+                      name="document-text-outline"
+                      size={13}
+                      color={colors.textSecondary}
+                      style={{ marginTop: 2, marginRight: 6 }}
+                    />
+                    <Text style={styles.routeNoteText} numberOfLines={2}>
+                      {exposed.cleanSharedNote}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.routeStoryFooter}>
+                  <View style={styles.routeStoryHintRow}>
+                    <Ionicons name="information-circle-outline" size={14} color={colors.textSecondary} />
+                    <Text style={styles.routeStoryHintText} numberOfLines={1}>
+                      Xem chi tiết lộ trình
+                    </Text>
+                  </View>
+
+                  {canPreviewMap ? (
+                    <TouchableOpacity
+                      style={styles.routeStoryMapBtn}
+                      activeOpacity={0.82}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        handleOpenRouteInExplore(post);
+                      }}
+                    >
+                      <Ionicons name="map-outline" size={13} color={colors.textLight} />
+                      <Text style={styles.routeStoryMapBtnText} numberOfLines={1} allowFontScaling={false}>
+                        Xem bản đồ
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              </View>
             ) : null}
           </TouchableOpacity>
         ) : null}
@@ -1275,7 +1497,7 @@ const CommunityScreen = () => {
                 adjustsFontSizeToFit
                 allowFontScaling={false}
               >
-                {`Thích${post.likeCount > 0 ? ` (${post.likeCount})` : ''}`}
+                {post.likeCount > 0 ? `${post.likeCount} Thích` : 'Thích'}
               </Text>
             </TouchableOpacity>
           )}
@@ -1295,7 +1517,7 @@ const CommunityScreen = () => {
               adjustsFontSizeToFit
               allowFontScaling={false}
             >
-              {`Bình luận${post.commentCount > 0 ? ` (${post.commentCount})` : ''}`}
+              {post.commentCount > 0 ? `${post.commentCount} Bình luận` : 'Bình luận'}
             </Text>
           </TouchableOpacity>
 
@@ -1335,9 +1557,14 @@ const CommunityScreen = () => {
 
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          Cộng đồng
-        </Text>
+        <View style={styles.headerTitleBlock}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            Cộng đồng
+          </Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            Nhật ký cung đường và trải nghiệm
+          </Text>
+        </View>
         <TouchableOpacity
           style={styles.createBtn}
           onPress={() => {
@@ -1347,7 +1574,7 @@ const CommunityScreen = () => {
           activeOpacity={0.85}
         >
           <Ionicons name="add" size={18} color="#FFFFFF" style={{ marginRight: 4 }} />
-          <Text style={styles.createBtnText} numberOfLines={1}>
+          <Text style={styles.createBtnText} numberOfLines={1} allowFontScaling={false}>
             Đăng bài
           </Text>
         </TouchableOpacity>
@@ -1617,7 +1844,13 @@ const CommunityScreen = () => {
         visible={!!commentPost}
         transparent
         animationType="slide"
-        onRequestClose={() => setCommentPost(null)}
+        onRequestClose={() => {
+          if (commentPreviewGallery) {
+            setCommentPreviewGallery(null);
+            return;
+          }
+          setCommentPost(null);
+        }}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1668,7 +1901,17 @@ const CommunityScreen = () => {
                           {!isDeleted && c.body ? (
                             <Text style={styles.commentBody}>{c.body}</Text>
                           ) : null}
-                          {!isDeleted && renderAssetGrid(c.assets || [])}
+                          {!isDeleted &&
+                            renderAssetGrid(c.assets || [], (list, idx) =>
+                              setCommentPreviewGallery({
+                                assets: list.map((a) => ({
+                                  url: a.url,
+                                  assetId: a.assetId,
+                                  contentType: a.contentType,
+                                })),
+                                index: idx,
+                              })
+                            )}
                         </View>
                       </View>
 
@@ -1744,7 +1987,16 @@ const CommunityScreen = () => {
                               {rep.author?.username || 'Thành viên'}
                             </Text>
                             {rep.body ? <Text style={styles.commentBody}>{rep.body}</Text> : null}
-                            {renderAssetGrid(rep.assets || [])}
+                            {renderAssetGrid(rep.assets || [], (list, idx) =>
+                              setCommentPreviewGallery({
+                                assets: list.map((a) => ({
+                                  url: a.url,
+                                  assetId: a.assetId,
+                                  contentType: a.contentType,
+                                })),
+                                index: idx,
+                              })
+                            )}
                             <View style={styles.commentMetaActions}>
                               <Text style={styles.commentTime}>{formatRelativeTime(rep.createdTime)}</Text>
                               {rep.canEdit ? (
@@ -1815,23 +2067,41 @@ const CommunityScreen = () => {
 
             {commentMedia ? (
               <View style={styles.commentMediaPreviewBar}>
-                {commentMedia.contentType.startsWith('video/') ? (
-                  <View style={styles.commentMediaVideoThumb}>
-                    <Ionicons name="play-circle" size={22} color="#FFFFFF" />
-                  </View>
-                ) : (
-                  <Image
-                    source={{ uri: commentMedia.uri }}
-                    style={styles.commentMediaImgThumb}
-                    resizeMode="cover"
-                  />
-                )}
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() =>
+                    setCommentPreviewGallery({
+                      assets: [
+                        {
+                          url: commentMedia.uri,
+                          assetId: commentMedia.existingAssetId,
+                          contentType: commentMedia.contentType,
+                        },
+                      ],
+                      index: 0,
+                    })
+                  }
+                >
+                  {commentMedia.contentType.startsWith('video/') ? (
+                    <View style={styles.commentMediaVideoThumb}>
+                      <Ionicons name="play-circle" size={22} color="#FFFFFF" />
+                    </View>
+                  ) : (
+                    <Image
+                      source={{ uri: commentMedia.uri }}
+                      style={styles.commentMediaImgThumb}
+                      resizeMode="cover"
+                    />
+                  )}
+                </TouchableOpacity>
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={styles.commentMediaLabel} numberOfLines={1}>
-                    {commentMedia.name}
+                    {commentMedia.contentType.startsWith('video/') ? 'Video đính kèm' : 'Ảnh đính kèm'}
                   </Text>
                   <Text style={styles.commentMediaSub}>
-                    {commentMedia.contentType.startsWith('video/') ? 'Video đính kèm' : 'Ảnh đính kèm'}
+                    {commentMedia.sizeBytes && commentMedia.sizeBytes > 0
+                      ? `${(commentMedia.sizeBytes / 1_000_000).toFixed(1)} MB`
+                      : 'Sẵn sàng gửi'}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -1874,6 +2144,14 @@ const CommunityScreen = () => {
             </View>
           </View>
         </KeyboardAvoidingView>
+
+        <MediaLightboxModal
+          inline
+          assets={commentPreviewGallery?.assets}
+          initialIndex={commentPreviewGallery?.index ?? 0}
+          onClose={() => setCommentPreviewGallery(null)}
+        />
+        <AppToast inModal active={Boolean(commentPost)} />
       </Modal>
 
       {/* Modal Lọc theo Địa điểm */}
@@ -2146,6 +2424,209 @@ const CommunityScreen = () => {
             ) : null}
           </View>
         </View>
+        <AppToast inModal active={authorModal.visible} />
+      </Modal>
+
+      {/* Modal xem chi tiết lộ trình chia sẻ (CHỈ hiển thị các trường tác giả công khai, kể cả bài của mình) */}
+      <Modal
+        visible={!!sharedTripModalPost}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSharedTripModalPost(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.sharedTripModalSheet}>
+            {sharedTripModalPost && sharedTripModalPost.tripAttachment ? (() => {
+              const post = sharedTripModalPost;
+              const att = post.tripAttachment!;
+              const exposed = getExposedTripMeta(post);
+              const firstImg = (post.assets || []).find(
+                (a) => !a.contentType?.startsWith('video/') && Boolean(a.url)
+              );
+              const canApply = Boolean(
+                att.available &&
+                exposed.showEndpoints &&
+                att.origin &&
+                att.destination &&
+                isValidExploreCoord(att.origin.lat, att.origin.lng) &&
+                isValidExploreCoord(att.destination.lat, att.destination.lng)
+              );
+
+              return (
+                <>
+                  <View style={styles.sharedTripHeader}>
+                    <View style={{ flex: 1, marginRight: 10 }}>
+                      <View style={styles.sharedTripBadgeRow}>
+                        <View style={styles.sharedTripKindBadge}>
+                          <Ionicons name="compass-outline" size={11} color={colors.primaryDark} />
+                          <Text style={styles.sharedTripKindText} numberOfLines={1} allowFontScaling={false}>
+                            Lộ trình chia sẻ
+                          </Text>
+                        </View>
+                        {post.author?.username ? (
+                          <Text style={styles.sharedTripAuthorText} numberOfLines={1}>
+                            @{post.author.username}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.sharedTripTitle} numberOfLines={2}>
+                        {decodeHtmlEntities(att.name || 'Lộ trình chuyến đi')}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.sharedTripCloseBtn}
+                      onPress={() => setSharedTripModalPost(null)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Ionicons name="close" size={20} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                  </View>
+
+                  <ScrollView
+                    style={styles.sharedTripScroll}
+                    contentContainerStyle={styles.sharedTripScrollContent}
+                    showsVerticalScrollIndicator={false}
+                    bounces={false}
+                  >
+                    <View style={styles.sharedTripHero}>
+                      {firstImg ? (
+                        <ResilientImage
+                          uri={firstImg.url}
+                          assetId={firstImg.assetId}
+                          style={StyleSheet.absoluteFill}
+                          containerStyle={StyleSheet.absoluteFill}
+                          overlay={
+                            <CardScrimGradient
+                              id="sharedTripHeroScrim"
+                              opacityTop={0.14}
+                              opacityMid={0.28}
+                              opacityBottom={0.68}
+                            />
+                          }
+                          fallback={
+                            <TerracottaCoverGradient variant="route" id="sharedTripHeroGrad" />
+                          }
+                        />
+                      ) : (
+                        <TerracottaCoverGradient variant="route" id="sharedTripHeroGrad" />
+                      )}
+                      {post.ratingAverage != null && post.ratingCount > 0 ? (
+                        <View style={styles.sharedTripHeroRating}>
+                          <Ionicons name="star" size={12} color={colors.warning} />
+                          <Text style={styles.sharedTripHeroRatingText} allowFontScaling={false}>
+                            {`${post.ratingAverage.toFixed(1)} (${post.ratingCount})`}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    {(exposed.showDistance || (exposed.showDuration && exposed.durationInfo.label) || exposed.showStatus) ? (
+                      <View style={styles.sharedMetricsCard}>
+                        {exposed.showDistance ? (
+                          <View style={styles.sharedMetricCol}>
+                            <Ionicons name="speedometer-outline" size={16} color={colors.primary} />
+                            <Text style={styles.sharedMetricValue} numberOfLines={1}>
+                              {`${exposed.distanceKm} km`}
+                            </Text>
+                            <Text style={styles.sharedMetricLabel}>Quãng đường</Text>
+                          </View>
+                        ) : null}
+                        {exposed.showDuration && exposed.durationInfo.label ? (
+                          <View style={styles.sharedMetricCol}>
+                            <Ionicons name="calendar-outline" size={16} color={colors.primary} />
+                            <Text style={styles.sharedMetricValue} numberOfLines={1}>
+                              {exposed.durationInfo.days === 1
+                                ? '1 ngày'
+                                : `${exposed.durationInfo.days}N${exposed.durationInfo.nights}Đ`}
+                            </Text>
+                            <Text style={styles.sharedMetricLabel}>Thời lượng</Text>
+                          </View>
+                        ) : null}
+                        {exposed.showStatus && att.status ? (
+                          <View style={styles.sharedMetricCol}>
+                            <Ionicons name="flag-outline" size={16} color={colors.primary} />
+                            <Text style={styles.sharedMetricValue} numberOfLines={1}>
+                              {getTripStatusLabel(att.status)}
+                            </Text>
+                            <Text style={styles.sharedMetricLabel}>Trạng thái</Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    {exposed.showEndpoints ? (
+                      <>
+                        <Text style={styles.sharedSectionHeading}>Điểm đi và điểm đến</Text>
+                        <View style={styles.sharedTimelineCard}>
+                          <View style={styles.sharedTimelineRow}>
+                            <View style={styles.sharedTimelineLeft}>
+                              <View style={styles.routeDotStart} />
+                              <View style={styles.sharedTimelineLine} />
+                            </View>
+                            <View style={styles.sharedTimelineBody}>
+                              <Text style={styles.sharedRoleStart}>Điểm xuất phát</Text>
+                              <Text style={styles.sharedStopName}>
+                                {decodeHtmlEntities(att.origin?.name || 'Chưa có thông tin')}
+                              </Text>
+                            </View>
+                          </View>
+                          <View style={styles.sharedTimelineRow}>
+                            <View style={styles.sharedTimelineLeft}>
+                              <View style={styles.routeDotEnd} />
+                            </View>
+                            <View style={[styles.sharedTimelineBody, { paddingBottom: 0 }]}>
+                              <Text style={styles.sharedRoleEnd}>Điểm đến</Text>
+                              <Text style={styles.sharedStopName}>
+                                {decodeHtmlEntities(att.destination?.name || 'Chưa có thông tin')}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+                      </>
+                    ) : null}
+
+                    {exposed.cleanSharedNote ? (
+                      <>
+                        <Text style={styles.sharedSectionHeading}>Ghi chú được chia sẻ</Text>
+                        <View style={styles.sharedNoteCard}>
+                          <Text selectable style={styles.sharedNoteBody}>
+                            {exposed.cleanSharedNote}
+                          </Text>
+                        </View>
+                      </>
+                    ) : null}
+
+                    <View style={styles.sharedPrivacyHint}>
+                      <Ionicons name="shield-checkmark-outline" size={14} color={colors.textSecondary} />
+                      <Text style={styles.sharedPrivacyHintText}>
+                        Chỉ hiển thị các thông tin do tác giả lựa chọn chia sẻ trong bài viết.
+                      </Text>
+                    </View>
+                  </ScrollView>
+
+                  <View style={styles.sharedTripFooter}>
+                    <TouchableOpacity
+                      style={[styles.sharedApplyBtn, !canApply && { opacity: 0.55 }]}
+                      disabled={!canApply}
+                      activeOpacity={0.85}
+                      onPress={() => handleOpenRouteInExplore(post)}
+                    >
+                      <Ionicons name="map-outline" size={17} color={colors.textLight} />
+                      <Text
+                        style={styles.sharedApplyBtnText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        allowFontScaling={false}
+                      >
+                        Áp dụng & xem trên bản đồ
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })() : null}
+          </View>
+        </View>
       </Modal>
 
       {/* Modal xem full ảnh / video theo gallery (dùng chung MediaLightboxModal) */}
@@ -2155,7 +2636,6 @@ const CommunityScreen = () => {
             ? previewGallery.assets.map((a) => ({
                 url: a.url,
                 assetId: a.assetId,
-                assetName: a.assetName,
                 contentType: a.contentType,
               }))
             : undefined
@@ -2175,23 +2655,39 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 18,
     paddingTop: 10,
-    paddingBottom: 10,
+    paddingBottom: 12,
     backgroundColor: colors.background,
   },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: colors.heading,
+  headerTitleBlock: {
     flex: 1,
     marginRight: 12,
+  },
+  headerTitle: {
+    fontSize: 23,
+    lineHeight: 28,
+    fontWeight: '800',
+    color: colors.heading,
+    letterSpacing: -0.3,
+  },
+  headerSubtitle: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: '500',
+    color: colors.textMuted,
+    marginTop: 1,
   },
   createBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    borderRadius: 999,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.16,
+    shadowRadius: 6,
+    elevation: 3,
     overflow: 'hidden',
   },
   createBtnText: {
@@ -2250,17 +2746,17 @@ const styles = StyleSheet.create({
   },
   postCard: {
     backgroundColor: colors.card,
-    borderRadius: 18,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: colors.borderLight,
     padding: 16,
-    marginBottom: 14,
+    marginBottom: 16,
     overflow: 'hidden',
-    elevation: 2,
+    elevation: 3,
     shadowColor: colors.heading,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.07,
+    shadowRadius: 12,
   },
   postHeader: {
     flexDirection: 'row',
@@ -2268,9 +2764,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   postAuthorAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    borderWidth: 1.5,
+    borderColor: colors.border,
     flexShrink: 0,
   },
   commentAvatar: {
@@ -2361,60 +2859,283 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     backgroundColor: colors.surface,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    marginBottom: 11,
     maxWidth: '100%',
     overflow: 'hidden',
   },
   attachmentChipText: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '600',
     color: colors.heading,
     flexShrink: 1,
   },
-  tripAttachmentCard: {
+  momentInlineBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    padding: 10,
-    marginBottom: 10,
+    backgroundColor: colors.cardBg,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
     overflow: 'hidden',
   },
-  tripAttachmentLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.primary,
+  momentInlineBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.primaryDark,
   },
-  tripAttachmentName: {
-    fontSize: 13.5,
+  routeStoryCard: {
+    backgroundColor: colors.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: 12,
+    overflow: 'hidden',
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.07,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  routeStoryHeader: {
+    position: 'relative',
+    minHeight: 72,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  routeStoryHeaderTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginBottom: 6,
+  },
+  routeStoryBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  routeStoryKindPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    overflow: 'hidden',
+  },
+  routeStoryKindText: {
+    fontSize: 10.5,
     fontWeight: '700',
     color: colors.heading,
-    marginTop: 1,
+  },
+  routeStoryStatusPill: {
+    backgroundColor: 'rgba(93, 58, 41, 0.14)',
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    overflow: 'hidden',
+  },
+  routeStoryStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  routeStoryRatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(28, 17, 10, 0.72)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    overflow: 'hidden',
+  },
+  routeStoryRatingText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.textLight,
+  },
+  routeStoryTitle: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '800',
+    color: colors.heading,
+  },
+  routeStoryBody: {
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 11,
+  },
+  routeThreadBox: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+    overflow: 'hidden',
+  },
+  routeThreadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  routeThreadDotCol: {
+    width: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  routeDotStart: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.success,
+  },
+  routeDotEnd: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.primaryDark,
+  },
+  routeThreadLineCol: {
+    width: 10,
+    height: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  routeThreadLine: {
+    width: 1.5,
+    height: 10,
+    backgroundColor: colors.border,
+  },
+  routeThreadText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  routeMetricStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
+  routeMetricPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.surface,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    overflow: 'hidden',
+  },
+  routeMetricText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  routeNoteStrip: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 8,
+  },
+  routeNoteText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  routeStoryFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+    paddingTop: 9,
+    marginTop: 2,
+    gap: 8,
+  },
+  routeStoryHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+  },
+  routeStoryHintText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  routeStoryMapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.primary,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    flexShrink: 0,
+    overflow: 'hidden',
+  },
+  routeStoryMapBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textLight,
   },
   mediaGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   mediaTile: {
-    borderRadius: 12,
+    borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: colors.surface,
     position: 'relative',
   },
   mediaTileSingle: {
     width: '100%',
-    height: 220,
+    height: 236,
+    borderRadius: 16,
+  },
+  mediaTilePair: {
+    width: '48.8%',
+    height: 176,
   },
   mediaTileHalf: {
     width: '48.8%',
-    height: 146,
+    height: 138,
+  },
+  mediaTileTripleHero: {
+    width: '100%',
+    height: 174,
+    borderRadius: 16,
+  },
+  mediaTripleBottomRow: {
+    flexDirection: 'row',
+    width: '100%',
+    gap: 6,
+  },
+  mediaTileTripleSub: {
+    flex: 1,
+    height: 120,
   },
   mediaTileImage: {
     width: '100%',
@@ -2444,6 +3165,18 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 22,
     fontWeight: '800',
+  },
+  quickSaveBtn: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(28, 17, 10, 0.58)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
   postActionsRow: {
     flexDirection: 'row',
@@ -2734,23 +3467,26 @@ const styles = StyleSheet.create({
   },
   filterSection: {
     paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderLight,
     backgroundColor: colors.background,
   },
   filterScrollContent: {
     paddingHorizontal: 16,
-    gap: 7,
+    gap: 8,
   },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.card,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 16,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    borderColor: colors.borderLight,
+    borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 6.5,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
     overflow: 'hidden',
   },
   filterChipActive: {
@@ -2846,6 +3582,243 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.14,
     shadowRadius: 8,
+  },
+  sharedTripModalSheet: {
+    height: '80%',
+    maxHeight: '88%',
+    backgroundColor: colors.background,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    overflow: 'hidden',
+  },
+  sharedTripHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    backgroundColor: colors.card,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  sharedTripBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+  },
+  sharedTripKindBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    overflow: 'hidden',
+  },
+  sharedTripKindText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  sharedTripAuthorText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    flexShrink: 1,
+  },
+  sharedTripTitle: {
+    fontSize: 17.5,
+    lineHeight: 23,
+    fontWeight: '800',
+    color: colors.heading,
+  },
+  sharedTripCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  sharedTripScroll: {
+    flex: 1,
+  },
+  sharedTripScrollContent: {
+    padding: 20,
+    paddingBottom: 24,
+  },
+  sharedTripHero: {
+    width: '100%',
+    height: 152,
+    borderRadius: 16,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: colors.surface,
+    marginBottom: 14,
+  },
+  sharedTripHeroRating: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(28, 17, 10, 0.72)',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    overflow: 'hidden',
+  },
+  sharedTripHeroRatingText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textLight,
+  },
+  sharedMetricsCard: {
+    flexDirection: 'row',
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    marginBottom: 16,
+    overflow: 'hidden',
+  },
+  sharedMetricCol: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 4,
+  },
+  sharedMetricValue: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.heading,
+  },
+  sharedMetricLabel: {
+    fontSize: 11,
+    color: colors.textSecondary,
+  },
+  sharedSectionHeading: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.heading,
+    marginBottom: 8,
+  },
+  sharedTimelineCard: {
+    backgroundColor: colors.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 14,
+    marginBottom: 14,
+    overflow: 'hidden',
+  },
+  sharedTimelineRow: {
+    flexDirection: 'row',
+  },
+  sharedTimelineLeft: {
+    width: 16,
+    alignItems: 'center',
+    marginRight: 10,
+    paddingTop: 5,
+  },
+  sharedTimelineLine: {
+    flex: 1,
+    width: 2,
+    minHeight: 20,
+    backgroundColor: colors.borderLight,
+    marginVertical: 3,
+  },
+  sharedTimelineBody: {
+    flex: 1,
+    paddingBottom: 12,
+  },
+  sharedRoleStart: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.success,
+    marginBottom: 2,
+  },
+  sharedRoleEnd: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.primaryDark,
+    marginBottom: 2,
+  },
+  sharedStopName: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontWeight: '700',
+    color: colors.heading,
+  },
+  sharedNoteCard: {
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 13,
+    marginBottom: 14,
+    overflow: 'hidden',
+  },
+  sharedNoteBody: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: colors.textPrimary,
+  },
+  sharedPrivacyHint: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    overflow: 'hidden',
+  },
+  sharedPrivacyHintText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
+  sharedTripFooter: {
+    backgroundColor: colors.card,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 30 : 18,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  sharedApplyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.16,
+    shadowRadius: 6,
+    elevation: 3,
+    overflow: 'hidden',
+  },
+  sharedApplyBtnText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: colors.textLight,
   },
   ratingPopoverInner: {
     flexDirection: 'row',

@@ -23,7 +23,9 @@ import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
 import { EmptyState } from '../../components/common/EmptyState';
+import { showToast } from '../../store/useToastStore';
 import { MediaLightboxModal, LightboxMediaAsset } from '../../components/common/MediaLightboxModal';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
@@ -302,7 +304,7 @@ const ConversationDetailsScreen = () => {
       const updated = await chatService.updateConversation(conversationId, payload);
       setConversation(updated);
       setRenameModalVisible(false);
-      Alert.alert('Đã cập nhật', 'Thông tin đoạn chat đã được lưu.');
+      showToast('Đã cập nhật thông tin đoạn chat');
     } catch (err: unknown) {
       showErrorAlert('Không thể cập nhật', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -333,17 +335,21 @@ const ConversationDetailsScreen = () => {
         asset.fileSize
       );
       setTrip((prev) => (prev ? { ...prev, coverImage: url } : prev));
+      let convSyncFailed = false;
       try {
         await chatService.updateConversation(conversationId, { avt_url: url });
         setConversation((prev) => (prev ? { ...prev, avt_url: url } : prev));
       } catch (convErr: unknown) {
+        convSyncFailed = true;
         showErrorAlert(
           'Chưa cập nhật được ảnh đại diện đoạn chat',
           convErr,
           'Ảnh bìa chuyến đi đã đổi nhưng chưa đồng bộ sang đoạn chat.'
         );
       }
-      Alert.alert('Thành công', 'Ảnh đại diện nhóm chuyến đi đã được cập nhật.');
+      if (!convSyncFailed) {
+        showToast('Đã cập nhật ảnh đại diện nhóm');
+      }
     } catch (err: unknown) {
       showErrorAlert('Không thể đổi ảnh', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -372,7 +378,7 @@ const ConversationDetailsScreen = () => {
     try {
       await tripService.inviteTripMember(effectiveTripId, friendId);
       setFriends((prev) => prev.filter((f) => f.userId !== friendId));
-      Alert.alert('Đã gửi lời mời', 'Lời mời tham gia chuyến đi đã được gửi thành công.');
+      showToast('Đã gửi lời mời tham gia');
     } catch (err: unknown) {
       showErrorAlert('Không thể mời thành viên', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -400,7 +406,7 @@ const ConversationDetailsScreen = () => {
       });
       await loadDetails();
       setNicknameModalVisible(false);
-      Alert.alert('Đã cập nhật biệt danh', 'Biệt danh của bạn trong nhóm đã được lưu.');
+      showToast('Đã cập nhật biệt danh');
     } catch (err: unknown) {
       showErrorAlert('Không thể đổi biệt danh', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -438,6 +444,7 @@ const ConversationDetailsScreen = () => {
       const nextMute = isMuted ? null : new Date(Date.now() + 8 * 3600 * 1000).toISOString();
       const updated = await chatService.updateMutePreferences(conversationId, nextMute);
       setConversation(updated);
+      showToast(nextMute ? 'Đã tắt thông báo đoạn chat' : 'Đã bật lại thông báo');
     } catch (err: unknown) {
       showErrorAlert('Không thể cập nhật thông báo', err, 'Vui lòng thử lại.');
     } finally {
@@ -876,6 +883,7 @@ const ConversationDetailsScreen = () => {
             </ScrollView>
           </View>
         </View>
+        <AppToast inModal active={inviteModalVisible} />
       </Modal>
 
       {/* Modal Biệt danh thành viên */}
@@ -1015,7 +1023,13 @@ const ConversationDetailsScreen = () => {
         visible={mediaModalVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => setMediaModalVisible(false)}
+        onRequestClose={() => {
+          if (previewMedia) {
+            setPreviewMedia(null);
+            return;
+          }
+          setMediaModalVisible(false);
+        }}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalSheet, styles.mediaModalSheet]}>
@@ -1127,7 +1141,6 @@ const ConversationDetailsScreen = () => {
                               setPreviewMedia({
                                 url: item.url,
                                 assetId: item.assetId,
-                                assetName: item.assetName,
                                 contentType: item.contentType,
                                 subtitle: `${senderLabel} - ${timeLabel}`,
                               })
@@ -1255,6 +1268,12 @@ const ConversationDetailsScreen = () => {
             </ScrollView>
           </View>
         </View>
+
+        <MediaLightboxModal
+          inline
+          asset={previewMedia}
+          onClose={() => setPreviewMedia(null)}
+        />
       </Modal>
 
       {/* Modal Danh sách bình chọn trong đoạn chat */}
@@ -1290,11 +1309,6 @@ const ConversationDetailsScreen = () => {
           </View>
         </View>
       </Modal>
-
-      <MediaLightboxModal
-        asset={previewMedia}
-        onClose={() => setPreviewMedia(null)}
-      />
     </SafeAreaView>
   );
 };

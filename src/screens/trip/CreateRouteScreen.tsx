@@ -23,6 +23,7 @@ import {
   StatusBar,
   Keyboard,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Animated,
   Dimensions,
@@ -40,12 +41,15 @@ import {
   PlaceDetail,
   RouteLegResult,
   decodePolyline,
+  isSyntheticPlaceId,
 } from '../../services/api/goongMapService';
 import planningService, { RoutePreviewSummary } from '../../services/api/planningService';
-import tripService from '../../services/api/tripService';
+import tripService, { assignUnassignedMembersToBranch } from '../../services/api/tripService';
+import { getDistance } from '../../utils/geoUtils';
 import { useTripStore } from '../../store/useTripStore';
 import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
+import { showToast } from '../../store/useToastStore';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 // Chiều cao map khi bàn phím đóng: mở rộng bản đồ chiếm trọn không gian, ôm sát cụm ô nhập bên dưới
@@ -130,17 +134,27 @@ const SearchBox: React.FC<SearchBoxProps> = ({
   const [loading, setLoading] = useState(false);
   const [focused, setFocused] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
 
   const handleChange = (text: string) => {
     setQuery(text);
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    const seq = ++reqSeqRef.current;
     if (!text.trim() || text.trim().length < 2) {
       setPredictions([]);
+      setLoading(false);
       return;
     }
     debounceRef.current = setTimeout(async () => {
       setLoading(true);
       const results = await goongMapService.searchPlaces(text, biasLocation);
+      if (seq !== reqSeqRef.current) return;
       setPredictions(results);
       setLoading(false);
     }, 400);
@@ -152,7 +166,13 @@ const SearchBox: React.FC<SearchBoxProps> = ({
     setFocused(false);
     const detail = await goongMapService.getPlaceDetail(pred.place_id);
     setLoading(false);
-    if (!detail) return;
+    if (!detail) {
+      Alert.alert(
+        'Không tìm thấy toạ độ',
+        'Không thể lấy thông tin chi tiết cho địa điểm này. Vui lòng chọn kết quả khác.'
+      );
+      return;
+    }
     setPredictions([]);
     setQuery('');
     onSelect(detail);
@@ -464,6 +484,25 @@ export const CreateRouteScreen: React.FC = () => {
   const [stopPreds, setStopPreds] = useState<PlacePrediction[]>([]);
   const [stopLoading, setStopLoading] = useState(false);
   const stopDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopReqSeqRef = useRef(0);
+  const isFinishingRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (stopDebounceRef.current) clearTimeout(stopDebounceRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (phase > 0) {
+        setPhase(0);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [phase]);
 
   // Routing
   const [legs, setLegs] = useState<RouteLeg[]>([]);
@@ -523,14 +562,17 @@ export const CreateRouteScreen: React.FC = () => {
     (text: string) => {
       setStopQuery(text);
       if (stopDebounceRef.current) clearTimeout(stopDebounceRef.current);
+      const seq = ++stopReqSeqRef.current;
       if (!text.trim() || text.trim().length < 2) {
         setStopPreds([]);
+        setStopLoading(false);
         return;
       }
       stopDebounceRef.current = setTimeout(async () => {
         setStopLoading(true);
         const bias = origin ? `${origin.lat},${origin.lng}` : undefined;
         const results = await goongMapService.searchPlaces(text, bias);
+        if (seq !== stopReqSeqRef.current) return;
         setStopPreds(results);
         setStopLoading(false);
       }, 400);
@@ -543,10 +585,28 @@ export const CreateRouteScreen: React.FC = () => {
     Keyboard.dismiss();
     const detail = await goongMapService.getPlaceDetail(pred.place_id);
     setStopLoading(false);
-    if (!detail) return;
+    if (!detail) {
+      Alert.alert(
+        'Không tìm thấy toạ độ',
+        'Không thể lấy thông tin chi tiết cho điểm dừng này. Vui lòng chọn kết quả khác.'
+      );
+      return;
+    }
     setStops((prev) => [...prev, { ...detail, stayMinutes: 15 }]);
     setStopQuery('');
     setStopPreds([]);
+  }, []);
+
+  const moveStop = useCallback((index: number, direction: -1 | 1) => {
+    setStops((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[target];
+      next[target] = temp;
+      return next;
+    });
   }, []);
 
   const updateStopStay = useCallback((index: number, minutes: number) => {
@@ -572,22 +632,45 @@ export const CreateRouteScreen: React.FC = () => {
       const place = await goongMapService.reverseGeocode(coord.lat, coord.lng);
       if (!place) return;
 
+      if (isSyntheticPlaceId(place.place_id)) {
+        Alert.alert(
+          'Chưa xác định được địa chỉ hợp lệ',
+          'Hệ thống chưa lấy được mã địa điểm tại vị trí này để lưu lên máy chủ. Vui lòng giữ gần đường lớn/địa danh hoặc tìm kiếm theo tên địa điểm.'
+        );
+        return;
+      }
+
       if (phase === 0) {
         if (!origin) {
           setOrigin(place);
-          Alert.alert('Đã chọn điểm xuất phát', place.name);
-        } else {
+          showToast(`Đã chọn điểm đi: ${place.name}`);
+        } else if (!destination) {
           setDestination(place);
-          Alert.alert('Đã chọn điểm đến', place.name);
+          showToast(`Đã chọn điểm đến: ${place.name}`);
+        } else {
+          Alert.alert(
+            'Đã có đủ điểm đầu và cuối',
+            `Bạn muốn thay đổi điểm đến thành "${place.name}" hay giữ nguyên?`,
+            [
+              { text: 'Giữ nguyên', style: 'cancel' },
+              {
+                text: 'Đổi điểm đến',
+                onPress: () => setDestination(place),
+              },
+            ]
+          );
         }
       } else if (phase === 1) {
         setStops((prev) => [...prev, { ...place, stayMinutes: 15 }]);
-        Alert.alert('Đã thêm điểm dừng', place.name);
+        showToast(`Đã thêm điểm dừng: ${place.name}`);
       }
     } catch {
-      // Bỏ qua lỗi reverse geocode khi giữ bản đồ
+      Alert.alert(
+        'Không thể chọn vị trí',
+        'Chưa thể xác định địa chỉ tại toạ độ này. Vui lòng thử lại hoặc tìm bằng thanh tìm kiếm.'
+      );
     }
-  }, [phase, origin]);
+  }, [phase, origin, destination]);
 
   // ── Tự động tính tuyến đường khi đã chọn đủ điểm xuất phát và điểm đến (hiển thị trực tiếp trên map như Google Maps) ──
   useEffect(() => {
@@ -604,25 +687,55 @@ export const CreateRouteScreen: React.FC = () => {
     const fetchDirectRoute = async () => {
       setIsPreviewLoading(true);
       const pts: Waypoint[] = [origin, ...stops, destination];
-      const hasSyntheticId = pts.some((p) => {
-        const pid = String(p.place_id || '').trim();
-        return (
-          !pid ||
-          UUID_RE.test(pid) ||
-          pid.startsWith('origin_') ||
-          pid.startsWith('dest_') ||
-          pid.startsWith('stop_') ||
-          pid.startsWith('loc_') ||
-          pid.startsWith('pin_') ||
-          pid.startsWith('rev_') ||
-          pid.startsWith('ep_')
-        );
-      });
+      const hasLocationIds = pts.every((p) =>
+        Boolean((p as { locationId?: string }).locationId && UUID_RE.test(String((p as { locationId?: string }).locationId)))
+      );
+      const hasSyntheticId =
+        !hasLocationIds &&
+        pts.some((p) => {
+          const pid = String(p.place_id || '').trim();
+          return (
+            !pid ||
+            UUID_RE.test(pid) ||
+            pid.startsWith('origin_') ||
+            pid.startsWith('dest_') ||
+            pid.startsWith('stop_') ||
+            pid.startsWith('loc_') ||
+            pid.startsWith('pin_') ||
+            pid.startsWith('rev_') ||
+            pid.startsWith('ep_')
+          );
+        });
       try {
         if (hasSyntheticId) {
           throw new Error('use_goong_directions_fallback');
         }
-        const summary = await planningService.previewRouteFromWaypoints(pts);
+        const summary = hasLocationIds
+          ? await (async () => {
+            const locIds = pts.map((p) => String((p as { locationId?: string }).locationId));
+            const raw = await planningService.previewLocations(locIds);
+            const totalDistM = (raw.legs || []).reduce((s, l) => s + (l.distanceM || 0), 0);
+            const totalDurS = (raw.legs || []).reduce((s, l) => s + (l.durationS || 0), 0);
+            const allC: [number, number][] = [];
+            (raw.legs || []).forEach((l) => {
+              const decoded = l.polyline ? decodePolyline(l.polyline) : [];
+              if (decoded.length >= 2) {
+                if (allC.length > 0) allC.push(...decoded.slice(1));
+                else allC.push(...decoded);
+              }
+            });
+            return {
+              locations: raw.locations,
+              legs: raw.legs,
+              totalDistanceM: totalDistM,
+              totalDurationS: totalDurS,
+              distanceFormatted: fmtDistance(totalDistM),
+              durationFormatted: fmtDuration(totalDurS),
+              polylineCoords: allC,
+              raw,
+            } as RoutePreviewSummary;
+          })()
+          : await planningService.previewRouteFromWaypoints(pts);
         if (isCancelled) return;
 
         if (summary.legs && summary.legs.length > 0) {
@@ -765,11 +878,10 @@ export const CreateRouteScreen: React.FC = () => {
       }
 
       const distLabel = primaryTrip?.distance ? fmtDistance(primaryTrip.distance) : '';
-      Alert.alert(
-        'Đã tối ưu thứ tự trạm dừng',
+      showToast(
         distLabel
-          ? `Các trạm dừng đã được sắp xếp lại theo hành trình ngắn nhất (~${distLabel}).`
-          : 'Các trạm dừng đã được sắp xếp lại theo hành trình ngắn nhất.'
+          ? `Đã tối ưu lộ trình (~${distLabel})`
+          : 'Đã tối ưu thứ tự điểm dừng'
       );
     } catch (err: unknown) {
       showTripErrorAlert('Lỗi tối ưu lộ trình', err, 'Không thể tối ưu thứ tự trạm dừng.');
@@ -780,14 +892,105 @@ export const CreateRouteScreen: React.FC = () => {
 
   // ── Tính toán lộ trình (ưu tiên POST /v1/planning/preview) và quay trở lại CreateTripScreen ──
   const fetchRouteAndFinish = useCallback(async () => {
+    if (isFinishingRef.current) return;
+
+    const pts = allWaypoints;
+    if (origin && destination) {
+      const sameRealPlaceId =
+        !isSyntheticPlaceId(origin.place_id) &&
+        !isSyntheticPlaceId(destination.place_id) &&
+        origin.place_id === destination.place_id;
+      const distM = getDistance(
+        { latitude: origin.lat, longitude: origin.lng },
+        { latitude: destination.lat, longitude: destination.lng }
+      );
+      if (sameRealPlaceId || distM < 30) {
+        Alert.alert(
+          'Điểm đi và điểm đến trùng nhau',
+          'Vui lòng chọn điểm đến cách điểm xuất phát tối thiểu 30m để tạo lộ trình hợp lệ.'
+        );
+        return;
+      }
+    }
+
+    const pinOnlyWp = pts.find((wp) => String(wp.place_id || '').startsWith('pin_'));
+    if (pinOnlyWp) {
+      Alert.alert(
+        'Địa điểm chưa có mã bản đồ',
+        `"${pinOnlyWp.name || 'Vị trí ghim tay'}" chưa có mã địa điểm hợp lệ để lưu lên máy chủ. Vui lòng chọn lại địa điểm này từ ô tìm kiếm.`
+      );
+      return;
+    }
+
+    isFinishingRef.current = true;
+    const attachToTripId = route.params?.attachToTripId;
+
+    if (attachToTripId) {
+      setRouteLoading(true);
+      try {
+        const destIds: string[] = [];
+        for (let idx = 0; idx < allWaypoints.length; idx++) {
+          const wp = allWaypoints[idx];
+          const isEndpoint = idx === 0 || idx === allWaypoints.length - 1;
+          const resolved = await planningService.resolveWaypointLocationId({
+            locationId: (wp as { locationId?: string }).locationId,
+            place_id: wp.place_id,
+            name: wp.name,
+            lat: wp.lat,
+            lng: wp.lng,
+          });
+          if (!resolved?.locationId) {
+            throw new Error(`Không thể xác định địa điểm "${wp.name || 'Điểm dừng'}".`);
+          }
+          const forked = await planningService.forkLocation(resolved.locationId, {
+            name: wp.name || (idx === 0 ? 'Điểm xuất phát' : idx === allWaypoints.length - 1 ? 'Điểm đến' : 'Điểm dừng'),
+            stayOverTime: isEndpoint ? 0 : ((wp as { stayMinutes?: number }).stayMinutes ?? 15),
+          });
+          destIds.push(forked.destinationId);
+        }
+        const savedGraph = await tripService.setTripGraph(attachToTripId, [destIds], [false]);
+        await tripService.computeStoredTravels(attachToTripId);
+        const mainBranchId = savedGraph?.branches?.[0]?.id;
+        if (mainBranchId) {
+          try {
+            const members = await tripService.getTripMembers(attachToTripId);
+            await assignUnassignedMembersToBranch(
+              attachToTripId,
+              mainBranchId,
+              members,
+              new Set([mainBranchId])
+            );
+          } catch {
+            // Pre-flight at StartTrip will retry assignment if needed
+          }
+        }
+        await useTripStore.getState().getTripById(attachToTripId);
+        showToast('Đã lưu lộ trình chuyến đi');
+        navigation.goBack();
+      } catch (err: unknown) {
+        showTripErrorAlert(
+          'Không thể gắn lộ trình',
+          err,
+          'Chưa thể lưu lộ trình mới vào chuyến đi này. Vui lòng thử lại.'
+        );
+      } finally {
+        isFinishingRef.current = false;
+        setRouteLoading(false);
+      }
+      return;
+    }
+
     setRouteLoading(true);
     setLegs([]);
-    const pts = allWaypoints;
     let results: RouteLeg[] = [];
     let mainBranchPreview: any = undefined;
     let usedBackendPreview = false;
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const allHaveLocationIds = pts.every((wp) => {
+      const lid = String((wp as { locationId?: string }).locationId || '').trim();
+      return UUID_RE.test(lid);
+    });
     const hasRealPlaceIds = pts.every((wp) => {
       const pid = String(wp.place_id || '').trim();
       return (
@@ -803,10 +1006,35 @@ export const CreateRouteScreen: React.FC = () => {
       );
     });
 
-    if (hasRealPlaceIds && pts.length >= 2) {
+    if (allHaveLocationIds && pts.length >= 2) {
+      try {
+        const locIds = pts.map((p) => String((p as { locationId?: string }).locationId));
+        const rawPreview = await planningService.previewLocations(locIds);
+        if (rawPreview && Array.isArray(rawPreview.legs) && rawPreview.legs.length === pts.length - 1) {
+          mainBranchPreview = rawPreview;
+          results = rawPreview.legs.map((leg, i) => ({
+            coords:
+              leg.polyline
+                ? decodePolyline(leg.polyline)
+                : [
+                  [pts[i].lng, pts[i].lat],
+                  [pts[i + 1].lng, pts[i + 1].lat],
+                ],
+            distanceM: leg.distanceM || 0,
+            durationS: leg.durationS || 0,
+          }));
+          usedBackendPreview = true;
+        }
+      } catch {
+        usedBackendPreview = false;
+      }
+    }
+
+    if (!usedBackendPreview && hasRealPlaceIds && pts.length >= 2) {
       try {
         const preview = await planningService.previewRouteFromWaypoints(
           pts.map((p) => ({
+            locationId: (p as { locationId?: string }).locationId,
             place_id: p.place_id,
             name: p.name,
             lat: p.lat,
@@ -859,6 +1087,7 @@ export const CreateRouteScreen: React.FC = () => {
 
     setLegs(results);
     setRouteLoading(false);
+    isFinishingRef.current = false;
 
     if (hasError) {
       Alert.alert(
@@ -895,49 +1124,6 @@ export const CreateRouteScreen: React.FC = () => {
       polylineCoords: results.flatMap((l) => l.coords),
       mainBranchPreview,
     };
-
-    const attachToTripId = route.params?.attachToTripId;
-    if (attachToTripId) {
-      setRouteLoading(true);
-      try {
-        const destIds: string[] = [];
-        for (const wp of allWaypoints) {
-          const resolved = await planningService.resolveWaypointLocationId({
-            locationId: (wp as { locationId?: string }).locationId,
-            place_id: wp.place_id,
-            name: wp.name,
-            lat: wp.lat,
-            lng: wp.lng,
-          });
-          if (!resolved?.locationId) {
-            throw new Error(`Không thể xác định địa điểm "${wp.name || 'Điểm dừng'}".`);
-          }
-          const forked = await planningService.forkLocation(resolved.locationId, {
-            name: wp.name || 'Điểm dừng',
-            stayOverTime: (wp as { stayMinutes?: number }).stayMinutes ?? 15,
-          });
-          destIds.push(forked.destinationId);
-        }
-        await tripService.setTripGraph(attachToTripId, [destIds], [false]);
-        await tripService.computeStoredTravels(attachToTripId);
-        await useTripStore.getState().getTripById(attachToTripId);
-        Alert.alert('Đã lưu lộ trình', 'Lộ trình chuyến đi đã được cập nhật.', [
-          {
-            text: 'Xem chi tiết',
-            onPress: () => navigation.goBack(),
-          },
-        ]);
-      } catch (err: unknown) {
-        showTripErrorAlert(
-          'Không thể gắn lộ trình',
-          err,
-          'Chưa thể lưu lộ trình mới vào chuyến đi này. Vui lòng thử lại.'
-        );
-      } finally {
-        setRouteLoading(false);
-      }
-      return;
-    }
 
     (navigation as any).navigate('CreateTrip', {
       customRoute,
@@ -1088,6 +1274,26 @@ export const CreateRouteScreen: React.FC = () => {
                 {s.address}
               </Text>
             </View>
+            {stops.length > 1 && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 4 }}>
+                <TouchableOpacity
+                  onPress={() => moveStop(i, -1)}
+                  disabled={i === 0}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+                  style={[styles.stopDeleteBtn, { opacity: i === 0 ? 0.3 : 1, paddingHorizontal: 4 }]}
+                >
+                  <Ionicons name="chevron-up" size={17} color={colors.heading} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => moveStop(i, 1)}
+                  disabled={i === stops.length - 1}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                  style={[styles.stopDeleteBtn, { opacity: i === stops.length - 1 ? 0.3 : 1, paddingHorizontal: 4 }]}
+                >
+                  <Ionicons name="chevron-down" size={17} color={colors.heading} />
+                </TouchableOpacity>
+              </View>
+            )}
             <TouchableOpacity
               onPress={() => setStops((prev) => prev.filter((_, j) => j !== i))}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -1249,6 +1455,8 @@ export const CreateRouteScreen: React.FC = () => {
             waypoints={mapWaypoints}
             routeCoords={routeCoords}
             variant="default"
+            showFocusRouteButton={!isKeyboardVisible}
+            focusButtonStyle={{ top: 12, right: 12 }}
             onMapLongPress={handleMapLongPress}
           />
           {/* Floating Metric Card (Khoảng cách & Thời gian) ở giữa trên bản đồ */}
@@ -1264,14 +1472,20 @@ export const CreateRouteScreen: React.FC = () => {
                   <View style={styles.floatingMetricItem}>
                     <Ionicons name="navigate" size={14} color={colors.primary} style={{ marginRight: 4 }} />
                     <Text style={styles.floatingMetricVal}>
-                      {previewSummary?.distanceFormatted || (legs[0] ? fmtDistance(legs[0].distanceM) : '--')}
+                      {previewSummary?.distanceFormatted ||
+                        (legs.length > 0
+                          ? fmtDistance(legs.reduce((sum, l) => sum + (l.distanceM || 0), 0))
+                          : '--')}
                     </Text>
                   </View>
                   <View style={styles.floatingMetricDivider} />
                   <View style={styles.floatingMetricItem}>
                     <Ionicons name="time" size={14} color={colors.primary} style={{ marginRight: 4 }} />
                     <Text style={styles.floatingMetricVal}>
-                      {previewSummary?.durationFormatted || (legs[0] ? fmtDuration(legs[0].durationS) : '--')}
+                      {previewSummary?.durationFormatted ||
+                        (legs.length > 0
+                          ? fmtDuration(legs.reduce((sum, l) => sum + (l.durationS || 0), 0))
+                          : '--')}
                     </Text>
                   </View>
                 </View>

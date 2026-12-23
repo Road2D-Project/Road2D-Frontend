@@ -10,6 +10,7 @@ import {
   Modal,
   TouchableOpacity,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { colors } from '../../theme/colors';
@@ -30,6 +31,7 @@ const C = {
 interface Props {
   visible: boolean;
   initialDate?: Date;
+  minDate?: Date;
   onClose: () => void;
   onConfirm: (date: Date) => void;
 }
@@ -41,6 +43,7 @@ const MINUTES = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
 export const CustomDateTimePickerModal: React.FC<Props> = ({
   visible,
   initialDate,
+  minDate,
   onClose,
   onConfirm,
 }) => {
@@ -54,17 +57,44 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
   );
 
   const [activeTab, setActiveTab] = useState<'date' | 'time'>('date');
+  const wasVisibleRef = React.useRef(false);
 
   useEffect(() => {
-    if (!visible) return;
-    const d = initialDate || new Date();
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
+    const raw = initialDate || new Date();
+    const d = minDate && raw.getTime() < minDate.getTime() ? new Date(minDate.getTime()) : raw;
     setSelectedYear(d.getFullYear());
     setSelectedMonth(d.getMonth());
     setSelectedDay(d.getDate());
     setSelectedHour(d.getHours());
-    setSelectedMinute((Math.round(d.getMinutes() / 5) * 5) % 60);
+    const roundedMin = (Math.ceil(d.getMinutes() / 5) * 5) % 60;
+    if (minDate && d.getTime() === minDate.getTime() && Math.ceil(d.getMinutes() / 5) * 5 === 60) {
+      const bumped = new Date(d.getTime() + 5 * 60 * 1000);
+      setSelectedYear(bumped.getFullYear());
+      setSelectedMonth(bumped.getMonth());
+      setSelectedDay(bumped.getDate());
+      setSelectedHour(bumped.getHours());
+      setSelectedMinute(roundedMin);
+    } else {
+      setSelectedMinute(roundedMin);
+    }
     setActiveTab('date');
-  }, [visible, initialDate]);
+  }, [visible, initialDate, minDate]);
+
+  const minDayStartMs = useMemo(() => {
+    if (!minDate) return null;
+    return new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate()).getTime();
+  }, [minDate]);
+
+  const isPrevMonthDisabled = useMemo(() => {
+    if (!minDate) return false;
+    return (
+      selectedYear < minDate.getFullYear() ||
+      (selectedYear === minDate.getFullYear() && selectedMonth <= minDate.getMonth())
+    );
+  }, [minDate, selectedYear, selectedMonth]);
 
   // Tính toán số ngày trong tháng
   const daysInMonth = useMemo(() => {
@@ -97,21 +127,28 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
   }, [firstDayOfWeek, daysInMonth]);
 
   const handlePrevMonth = () => {
-    if (selectedMonth === 0) {
-      setSelectedMonth(11);
-      setSelectedYear((y) => y - 1);
-    } else {
-      setSelectedMonth((m) => m - 1);
-    }
+    if (isPrevMonthDisabled) return;
+    const nextMonth = selectedMonth === 0 ? 11 : selectedMonth - 1;
+    const nextYear = selectedMonth === 0 ? selectedYear - 1 : selectedYear;
+    const maxDay = new Date(nextYear, nextMonth + 1, 0).getDate();
+    setSelectedYear(nextYear);
+    setSelectedMonth(nextMonth);
+    setSelectedDay((d) => {
+      let clamped = Math.min(d, maxDay);
+      if (minDate && nextYear === minDate.getFullYear() && nextMonth === minDate.getMonth()) {
+        clamped = Math.max(clamped, minDate.getDate());
+      }
+      return clamped;
+    });
   };
 
   const handleNextMonth = () => {
-    if (selectedMonth === 11) {
-      setSelectedMonth(0);
-      setSelectedYear((y) => y + 1);
-    } else {
-      setSelectedMonth((m) => m + 1);
-    }
+    const nextMonth = selectedMonth === 11 ? 0 : selectedMonth + 1;
+    const nextYear = selectedMonth === 11 ? selectedYear + 1 : selectedYear;
+    const maxDay = new Date(nextYear, nextMonth + 1, 0).getDate();
+    setSelectedYear(nextYear);
+    setSelectedMonth(nextMonth);
+    setSelectedDay((d) => Math.min(d, maxDay));
   };
 
   const handleConfirm = () => {
@@ -124,6 +161,13 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
       0,
       0
     );
+    if (minDate && finalDate.getTime() < minDate.getTime() - 60 * 1000) {
+      Alert.alert(
+        'Thời gian không hợp lệ',
+        'Vui lòng chọn thời gian khởi hành từ hiện tại trở đi.'
+      );
+      return;
+    }
     onConfirm(finalDate);
   };
 
@@ -206,7 +250,11 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
             <View style={styles.calendarWrap}>
               {/* Month Navigator */}
               <View style={styles.monthNav}>
-                <TouchableOpacity style={styles.navArrow} onPress={handlePrevMonth}>
+                <TouchableOpacity
+                  style={[styles.navArrow, isPrevMonthDisabled && { opacity: 0.35 }]}
+                  onPress={handlePrevMonth}
+                  disabled={isPrevMonthDisabled}
+                >
                   <Ionicons name="chevron-back" size={18} color={C.heading} />
                 </TouchableOpacity>
                 <Text style={styles.monthTitle}>
@@ -242,19 +290,29 @@ export const CustomDateTimePickerModal: React.FC<Props> = ({
                         return <View key={`empty-${weekIdx}-${cellIdx}`} style={styles.dayCell} />;
                       }
                       const isSelected = cell.day === selectedDay;
+                      const cellMs = new Date(selectedYear, selectedMonth, cell.day).getTime();
+                      const isBeforeMin = minDayStartMs !== null && cellMs < minDayStartMs;
 
                       return (
                         <TouchableOpacity
                           key={`day-${cell.day}`}
-                          style={[styles.dayCell, isSelected && styles.dayCellSelected]}
-                          onPress={() => setSelectedDay(cell.day!)}
+                          style={[
+                            styles.dayCell,
+                            isSelected && !isBeforeMin && styles.dayCellSelected,
+                            isBeforeMin && { opacity: 0.35 },
+                          ]}
+                          onPress={() => {
+                            if (!isBeforeMin) setSelectedDay(cell.day!);
+                          }}
+                          disabled={isBeforeMin}
                           activeOpacity={0.7}
                         >
                           <Text
                             style={[
                               styles.dayText,
-                              isSelected && styles.dayTextSelected,
-                              cellIdx === 6 && !isSelected && { color: C.primaryDark },
+                              isBeforeMin && { color: C.disabled },
+                              isSelected && !isBeforeMin && styles.dayTextSelected,
+                              cellIdx === 6 && !isSelected && !isBeforeMin && { color: C.primaryDark },
                             ]}
                           >
                             {cell.day}

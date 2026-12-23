@@ -27,7 +27,9 @@ import { clearRuntimeCache } from '../../services/storage/runtimeCache';
 import { clearGoongCaches } from '../../services/api/goongMapService';
 import { colors } from '../../theme/colors';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
 import { EmptyState } from '../../components/common/EmptyState';
+import { showToast } from '../../store/useToastStore';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
@@ -234,10 +236,12 @@ const ProfileScreen = () => {
         if (followTab === 'following') {
           setFollowItems((prev) => prev.filter((item) => item.user.id !== targetUserId));
         }
+        showToast('Đã bỏ theo dõi');
       } else {
         await socialService.followUser(targetUserId);
         setMyFollowingIds((prev) => ({ ...prev, [targetUserId]: true }));
         setFollowingCount((c) => (typeof c === 'number' ? c + 1 : c));
+        showToast('Đã theo dõi');
       }
     } catch (err: unknown) {
       showErrorAlert('Không thể cập nhật theo dõi', err, 'Vui lòng thử lại.');
@@ -373,7 +377,7 @@ const ProfileScreen = () => {
         asset.fileSize
       );
       updateUser({ avatar: uploadedUrl, avatarUrl: uploadedUrl });
-      Alert.alert('Thành công', 'Ảnh đại diện của bạn đã được cập nhật!');
+      showToast('Đã cập nhật ảnh đại diện');
     } catch (err: unknown) {
       showErrorAlert(
         'Không thể cập nhật ảnh đại diện',
@@ -399,7 +403,7 @@ const ProfileScreen = () => {
               setUploadingAvatar(true);
               await authService.deleteAvatar();
               updateUser({ avatar: '', avatarUrl: undefined });
-              Alert.alert('Đã xoá', 'Đã gỡ ảnh đại diện hiện tại.');
+              showToast('Đã gỡ ảnh đại diện');
             } catch (err: unknown) {
               showErrorAlert('Lỗi xoá ảnh đại diện', err, 'Không thể xoá ảnh đại diện.');
             } finally {
@@ -466,6 +470,7 @@ const ProfileScreen = () => {
         followingCount: updated.followingCount,
       });
       setShowEditModal(false);
+      showToast('Đã lưu hồ sơ cá nhân');
     } catch (err: unknown) {
       showErrorAlert('Không thể lưu hồ sơ', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -494,6 +499,7 @@ const ProfileScreen = () => {
     void persistSosContacts(next);
     setNewSosName('');
     setNewSosPhone('');
+    showToast('Đã thêm liên hệ khẩn cấp');
   };
 
   const handleDeleteSosContact = (contact: SosContactItem) => {
@@ -508,6 +514,7 @@ const ProfileScreen = () => {
           onPress: () => {
             const next = sosContacts.filter((item) => item.id !== contact.id);
             void persistSosContacts(next);
+            showToast('Đã xoá liên hệ khẩn cấp');
           },
         },
       ]
@@ -573,7 +580,7 @@ const ProfileScreen = () => {
           asset.fileSize
         );
         updateUser({ coverUrl: url });
-        Alert.alert('Thành công', 'Ảnh bìa hồ sơ đã được cập nhật.');
+        showToast('Đã cập nhật ảnh bìa hồ sơ');
       } catch (err: unknown) {
         showErrorAlert('Lỗi tải ảnh bìa', err, 'Không thể cập nhật ảnh bìa hồ sơ.');
       } finally {
@@ -593,7 +600,7 @@ const ProfileScreen = () => {
               try {
                 await authService.deleteCover();
                 updateUser({ coverUrl: undefined });
-                Alert.alert('Đã gỡ ảnh bìa', 'Ảnh bìa hồ sơ đã được gỡ bỏ.');
+                showToast('Đã gỡ ảnh bìa hồ sơ');
               } catch (err: unknown) {
                 showErrorAlert('Lỗi gỡ ảnh bìa', err, 'Không thể gỡ ảnh bìa hồ sơ.');
               } finally {
@@ -1293,6 +1300,7 @@ const ProfileScreen = () => {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+        <AppToast inModal active={followModalVisible} />
       </Modal>
 
       {/* Modal Danh bạ khẩn cấp SOS */}
@@ -1386,6 +1394,7 @@ const ProfileScreen = () => {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+        <AppToast inModal active={showSosModal} />
       </Modal>
     </SafeAreaView>
   );

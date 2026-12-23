@@ -13,6 +13,7 @@ import {
 import { useAuthStore } from '../../store/useAuthStore';
 import { getTripErrorMessage } from '../../utils/tripError';
 import { decodeHtmlEntities, decodeOptionalHtmlEntities } from '../../utils/htmlEntities';
+import { isSameId } from '../../utils/idUtils';
 import type {
   BackendTripMemberResponse,
   BackendTripResponse,
@@ -65,16 +66,75 @@ interface RawBackendMember extends Partial<BackendTripMemberResponse> {
   membershipStatus?: MembershipStatus;
 }
 
+export async function assignUnassignedMembersToBranch(
+  tripId: string,
+  branchId: string,
+  members: Array<{
+    userId?: string;
+    id?: string;
+    assignedBranchId?: string | null;
+    status?: string;
+  }>,
+  validBranchIds?: Set<string>
+): Promise<{ assignedCount: number; failedIds: string[] }> {
+  const cleanBranchId = normalizeOptionalUuid(branchId);
+  if (!tripId || !cleanBranchId || !Array.isArray(members) || members.length === 0) {
+    return { assignedCount: 0, failedIds: [] };
+  }
+
+  const normalizedValidSet = validBranchIds
+    ? new Set(Array.from(validBranchIds).map((id) => id.trim().toLowerCase()))
+    : null;
+
+  const targets = members
+    .filter((m) => {
+      const uid = normalizeOptionalUuid(m.userId || m.id);
+      if (!uid) return false;
+      const st = String(m.status || 'active').toLowerCase();
+      if (st !== 'active') return false;
+      const assigned = normalizeOptionalUuid(m.assignedBranchId);
+      if (!assigned) return true;
+      if (normalizedValidSet && !normalizedValidSet.has(assigned.toLowerCase())) return true;
+      return false;
+    })
+    .map((m) => (m.userId || m.id)!.trim());
+
+  const uniqueTargets = Array.from(new Set(targets));
+  if (uniqueTargets.length === 0) {
+    return { assignedCount: 0, failedIds: [] };
+  }
+
+  const results = await Promise.allSettled(
+    uniqueTargets.map((userId) => tripService.assignMemberToBranch(tripId, userId, cleanBranchId))
+  );
+
+  let assignedCount = 0;
+  const failedIds: string[] = [];
+  results.forEach((r, idx) => {
+    if (r.status === 'fulfilled') {
+      assignedCount += 1;
+    } else {
+      failedIds.push(uniqueTargets[idx]);
+    }
+  });
+  return { assignedCount, failedIds };
+}
+
 export function resolveTripDistance(b: RawBackendTrip): number {
   const rawDist = Number(b.totalDistance) || 0;
-  if (rawDist > 500) return Math.round((rawDist / 1000) * 10) / 10;
-  if (rawDist > 0) return Math.round(rawDist * 10) / 10;
+  if (rawDist > 0) {
+    return rawDist > 500
+      ? Math.round((rawDist / 1000) * 10) / 10
+      : Math.round(rawDist * 10) / 10;
+  }
 
   if (b.note) {
     const match = String(b.note).match(/\[dist:([\d.]+)\]/);
     if (match && match[1]) {
       const parsed = parseFloat(match[1]);
-      if (parsed > 0) return Math.round(parsed * 10) / 10;
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.round(parsed * 10) / 10;
+      }
     }
   }
 
@@ -412,10 +472,10 @@ const tripService = {
         (payload.invitedUserIds || []).filter(
           (id) =>
             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) &&
-            id !== currentUserId
+            !isSameId(id, currentUserId)
         )
       )
-    );
+    ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 
     const distTag = payload.distanceKm ? ` [dist:${payload.distanceKm}]` : '';
     const daysTag = payload.durationDays ? ` [days:${payload.durationDays}]` : '';
@@ -780,11 +840,21 @@ const tripService = {
       const msg = String(
         errObj?.response?.data?.message || errObj?.response?.data?.error || ''
       ).toLowerCase();
-      if (
-        errObj?.response?.status === 409 &&
-        (msg.includes('already active') || msg.includes('cannot be activated'))
-      ) {
-        return { message: 'trip already active' };
+      if (errObj?.response?.status === 409) {
+        if (msg.includes('already active')) {
+          return { message: 'trip already active' };
+        }
+        if (msg.includes('cannot be activated')) {
+          try {
+            const latest = await tripService.getTripById(tripId);
+            const st = String(latest?.status || '').toUpperCase();
+            if (st === 'ACTIVE' || st === 'STAY') {
+              return { message: 'trip already active' };
+            }
+          } catch {
+            // Throw original error below if we cannot confirm active status
+          }
+        }
       }
       throw err;
     }

@@ -134,7 +134,11 @@ const AppNavigator = () => {
               options={{ animation: 'slide_from_bottom' }}
             />
             <Stack.Screen name="TeamRoster" component={TeamRosterScreen} />
-            <Stack.Screen name="LiveTracking" component={LiveTrackingScreen} />
+            <Stack.Screen
+              name="LiveTracking"
+              component={LiveTrackingScreen}
+              options={{ gestureEnabled: false }}
+            />
 
             {/* Route flow */}
             <Stack.Screen

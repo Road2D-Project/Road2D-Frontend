@@ -8,8 +8,10 @@
  * - Tái sử dụng cố định cho cả LiveTrackingScreen, CreateRouteScreen và mọi màn hình khác.
  */
 import React, { useMemo, useRef, useEffect, useImperativeHandle, forwardRef } from 'react';
-import { StyleSheet, View, ActivityIndicator, StyleProp, ViewStyle } from 'react-native';
+import { StyleSheet, View, ActivityIndicator, TouchableOpacity, StyleProp, ViewStyle } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
+import { colors } from '../../theme/colors';
 
 const NativeWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<WebView> }
@@ -68,6 +70,8 @@ export interface SharedGoongMapProps {
   searchedMarker?: { lat: number; lng: number } | null;
   members?: MapMember[];
   interactive?: boolean;
+  showFocusRouteButton?: boolean;
+  focusButtonStyle?: StyleProp<ViewStyle>;
   variant?: 'brown' | 'default'; // 'brown': tone nâu sang trọng; 'default': style sáng nguyên bản của Goong
   onMarkerPress?: (memberId: string) => void;
   onWaypointPress?: (waypointId: string) => void;
@@ -289,7 +293,8 @@ function buildMapHTML({
       wrap.className = 'marker-wrap';
 
       var markerDiv = document.createElement('div');
-      markerDiv.className = 'member-marker ' + (m.status || 'normal') + ' ' + (m.role || 'member');
+      var safeRole = m.role === 'leader' ? 'leader' : 'member';
+      markerDiv.className = 'member-marker ' + (m.status || 'normal') + ' ' + safeRole;
 
       var img = document.createElement('img');
       var fallbackAvatarSvg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#CD8554"/><circle cx="32" cy="24" r="11" fill="#FFFDF9"/><path d="M12 54c3-11 12-16 20-16s17 5 20 16" fill="#FFFDF9"/></svg>');
@@ -298,12 +303,7 @@ function buildMapHTML({
       img.alt = m.name || 'Member';
       markerDiv.appendChild(img);
 
-      if (m.hasSOS || m.status === 'sos') {
-        var sosBadge = document.createElement('div');
-        sosBadge.className = 'sos-badge';
-        sosBadge.innerHTML = '<svg width="22" height="20" viewBox="0 0 24 22" fill="#D32F2F" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L1 21h22L12 2z"></path><text x="12" y="17.5" fill="#FFFFFF" font-size="7.5" font-weight="900" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" text-anchor="middle" stroke="none">SOS</text></svg>';
-        markerDiv.appendChild(sosBadge);
-      } else if (m.status && m.status !== 'normal') {
+      if (m.status && m.status !== 'normal') {
         var isRedWarn = m.status === 'no_signal' || m.status === 'lost_and_no_signal';
         var warnColor = isRedWarn ? '#E53935' : '#757575';
         var warnBadge = document.createElement('div');
@@ -366,35 +366,40 @@ function buildMapHTML({
       try {
         var data = JSON.parse(event.data);
         if (data.type === 'UPDATE_POSITION') {
+          var validLng = typeof data.lng === 'number' && isFinite(data.lng);
+          var validLat = typeof data.lat === 'number' && isFinite(data.lat);
+          var nonZero = validLng && validLat && (Math.abs(data.lng) >= 0.0001 || Math.abs(data.lat) >= 0.0001);
+          if (!nonZero) return;
+          var nextStatus = data.status || 'normal';
+          var nextRole = data.role === 'leader' ? 'leader' : 'member';
           if (window.memberMarkers && window.memberMarkers[data.id]) {
             window.memberMarkers[data.id].setLngLat([data.lng, data.lat]);
             var markerElem = window.memberMarkers[data.id].getElement();
-            if (markerElem && data.status) {
+            if (markerElem) {
               var mDiv = markerElem.querySelector('.member-marker');
               var tri = markerElem.querySelector('.marker-triangle');
               if (mDiv) {
-                mDiv.className = 'member-marker ' + data.status + ' ' + (data.role || 'member');
-                var oldSos = mDiv.querySelector('.sos-badge');
+                mDiv.className = 'member-marker ' + nextStatus + ' ' + nextRole;
                 var oldWarn = mDiv.querySelector('.warning-badge');
-                if (oldSos) oldSos.remove();
                 if (oldWarn) oldWarn.remove();
 
-                if (data.hasSOS || data.status === 'sos') {
-                  var sBadge = document.createElement('div');
-                  sBadge.className = 'sos-badge';
-                  sBadge.innerHTML = '<svg width="22" height="20" viewBox="0 0 24 22" fill="#D32F2F" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L1 21h22L12 2z"></path><text x="12" y="17.5" fill="#FFFFFF" font-size="7.5" font-weight="900" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" text-anchor="middle" stroke="none">SOS</text></svg>';
-                  mDiv.appendChild(sBadge);
-                } else if (data.status && data.status !== 'normal') {
-                  var isRedWarn = data.status === 'no_signal' || data.status === 'lost_and_no_signal';
+                if (nextStatus !== 'normal') {
+                  var isRedWarn = nextStatus === 'no_signal' || nextStatus === 'lost_and_no_signal';
                   var warnColor = isRedWarn ? '#E53935' : '#757575';
                   var warnBadge = document.createElement('div');
                   warnBadge.className = 'warning-badge ' + (isRedWarn ? 'red' : 'grey');
                   warnBadge.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="' + warnColor + '" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>';
                   mDiv.appendChild(warnBadge);
                 }
+                if (data.avatar) {
+                  var mImg = mDiv.querySelector('img');
+                  if (mImg && mImg.src !== data.avatar) {
+                    mImg.src = data.avatar;
+                  }
+                }
               }
               if (tri) {
-                tri.className = 'marker-triangle ' + data.status;
+                tri.className = 'marker-triangle ' + nextStatus;
               }
             }
           } else {
@@ -402,9 +407,8 @@ function buildMapHTML({
               id: data.id,
               name: data.name || 'Thành viên',
               avatar: data.avatar || '',
-              role: data.role || 'member',
-              status: data.status || 'normal',
-              hasSOS: data.hasSOS,
+              role: nextRole,
+              status: nextStatus,
               lngLat: [data.lng, data.lat],
             });
           }
@@ -414,17 +418,6 @@ function buildMapHTML({
         } else if (data.type === 'FOCUS_ME' || data.type === 'RECENTER' || data.type === 'FLY_TO') {
           window.isUserDragging = false;
           map.flyTo({ center: [data.lng, data.lat], zoom: data.zoom || 15.5, speed: 1.2 });
-        } else if (data.type === 'TRIGGER_SOS') {
-          if (window.memberMarkers && window.memberMarkers[data.memberId]) {
-            var markerElem = window.memberMarkers[data.memberId].getElement();
-            var mDiv = markerElem.querySelector('.member-marker');
-            if (mDiv && !mDiv.querySelector('.sos-badge')) {
-              var sBadge = document.createElement('div');
-              sBadge.className = 'sos-badge';
-              sBadge.innerHTML = '<svg width="22" height="20" viewBox="0 0 24 22" fill="#D32F2F" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L1 21h22L12 2z"></path><text x="12" y="17.5" fill="#FFFFFF" font-size="7.5" font-weight="900" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" text-anchor="middle" stroke="none">SOS</text></svg>';
-              mDiv.appendChild(sBadge);
-            }
-          }
         } else if (data.type === 'SHOW_SEARCHED_LOCATION') {
           if (window.searchedMarkerInstance) {
             window.searchedMarkerInstance.remove();
@@ -450,8 +443,6 @@ function buildMapHTML({
             window.searchedMarkerInstance = null;
           }
         } else if (data.type === 'SET_SECONDARY_ROUTE') {
-          // Xoá đường phụ cũ nếu có
-          if (map.getLayer('secondary-route-glow')) map.removeLayer('secondary-route-glow');
           if (map.getSource('secondary-route')) {
             map.getSource('secondary-route').setData({
               type: 'Feature',
@@ -467,6 +458,8 @@ function buildMapHTML({
                 geometry: { type: 'LineString', coordinates: data.coords }
               }
             });
+          }
+          if (!map.getLayer('secondary-route-main')) {
             map.addLayer({
               id: 'secondary-route-main',
               type: 'line',
@@ -567,6 +560,7 @@ function buildMapHTML({
           }
         } else if (data.type === 'FOCUS_BRANCH' && data.coords && data.coords.length >= 2) {
           try {
+            window.isUserDragging = false;
             var fb = new maplibregl.LngLatBounds();
             for (var fbi = 0; fbi < data.coords.length; fbi += 2) {
               fb.extend(data.coords[fbi]);
@@ -574,55 +568,170 @@ function buildMapHTML({
             fb.extend(data.coords[data.coords.length - 1]);
             map.fitBounds(fb, { padding: data.padding || 70, maxZoom: typeof data.maxZoom === 'number' ? data.maxZoom : 15, duration: 650 });
           } catch(e) {}
+        } else if (data.type === 'FIT_ALL_ROUTES') {
+          try {
+            window.isUserDragging = false;
+            var allBounds = new maplibregl.LngLatBounds();
+            var ptCount = 0;
+            var firstPt = null;
+            function addFocusPt(lng, lat) {
+              if (typeof lng !== 'number' || typeof lat !== 'number' || !isFinite(lng) || !isFinite(lat)) return;
+              if (lng === 0 && lat === 0) return;
+              var pt = [lng, lat];
+              if (!firstPt) firstPt = pt;
+              allBounds.extend(pt);
+              ptCount++;
+            }
+            var frCoords = Array.isArray(data.routeCoords) ? data.routeCoords : [];
+            if (frCoords.length > 0) {
+              for (var fri = 0; fri < frCoords.length; fri += 2) {
+                var rc = frCoords[fri];
+                if (Array.isArray(rc) && rc.length >= 2) addFocusPt(rc[0], rc[1]);
+              }
+              var lastRc = frCoords[frCoords.length - 1];
+              if (Array.isArray(lastRc) && lastRc.length >= 2) addFocusPt(lastRc[0], lastRc[1]);
+            }
+            var frWps = Array.isArray(data.waypoints) ? data.waypoints : [];
+            for (var fwi = 0; fwi < frWps.length; fwi++) {
+              var fw = frWps[fwi];
+              if (fw) addFocusPt(fw.lng, fw.lat);
+            }
+            var frBranches = Array.isArray(data.branches) ? data.branches : [];
+            for (var fbr = 0; fbr < frBranches.length; fbr++) {
+              var bCoords = frBranches[fbr] && Array.isArray(frBranches[fbr].coords) ? frBranches[fbr].coords : [];
+              if (bCoords.length > 0) {
+                for (var bci = 0; bci < bCoords.length; bci += 2) {
+                  var bc = bCoords[bci];
+                  if (Array.isArray(bc) && bc.length >= 2) addFocusPt(bc[0], bc[1]);
+                }
+                var lastBc = bCoords[bCoords.length - 1];
+                if (Array.isArray(lastBc) && lastBc.length >= 2) addFocusPt(lastBc[0], lastBc[1]);
+              }
+            }
+            if (ptCount >= 2) {
+              map.fitBounds(allBounds, {
+                padding: data.padding || 48,
+                maxZoom: typeof data.maxZoom === 'number' ? data.maxZoom : 14.5,
+                duration: 600
+              });
+            } else if (ptCount === 1 && firstPt) {
+              map.flyTo({ center: firstPt, zoom: 15, speed: 1.2 });
+            }
+          } catch(e) {}
+        } else if (data.type === 'SET_REDIRECT_ROUTE' && Array.isArray(data.coords) && data.coords.length >= 2) {
+          try {
+            if (map.getSource('redirect-route')) {
+              map.getSource('redirect-route').setData({
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: data.coords }
+              });
+            } else {
+              map.addSource('redirect-route', {
+                type: 'geojson',
+                data: {
+                  type: 'Feature',
+                  properties: {},
+                  geometry: { type: 'LineString', coordinates: data.coords }
+                }
+              });
+              map.addLayer({
+                id: 'redirect-route-glow',
+                type: 'line',
+                source: 'redirect-route',
+                layout: { 'line-join': 'round', 'line-cap': 'round' },
+                paint: {
+                  'line-color': '#F59E0B',
+                  'line-width': 9.5,
+                  'line-opacity': 0.3
+                }
+              });
+              map.addLayer({
+                id: 'redirect-route-line',
+                type: 'line',
+                source: 'redirect-route',
+                layout: { 'line-join': 'round', 'line-cap': 'round' },
+                paint: {
+                  'line-color': '#D97706',
+                  'line-width': 4.8,
+                  'line-dasharray': [2, 1.5],
+                  'line-opacity': 0.98
+                }
+              });
+            }
+            if (data.shouldFit === true) {
+              var rb = new maplibregl.LngLatBounds();
+              for (var rdi = 0; rdi < data.coords.length; rdi += 2) {
+                rb.extend(data.coords[rdi]);
+              }
+              rb.extend(data.coords[data.coords.length - 1]);
+              map.fitBounds(rb, { padding: 80, maxZoom: 15, duration: 600 });
+            }
+          } catch(e) {}
+        } else if (data.type === 'CLEAR_REDIRECT_ROUTE') {
+          try {
+            if (map.getLayer('redirect-route-line')) map.removeLayer('redirect-route-line');
+            if (map.getLayer('redirect-route-glow')) map.removeLayer('redirect-route-glow');
+            if (map.getSource('redirect-route')) map.removeSource('redirect-route');
+          } catch(e) {}
         } else if (data.type === 'CLEAR_SECONDARY_ROUTE') {
           if (map.getLayer('secondary-route-main')) map.removeLayer('secondary-route-main');
           if (map.getLayer('secondary-route-glow')) map.removeLayer('secondary-route-glow');
           if (map.getSource('secondary-route')) map.removeSource('secondary-route');
         } else if (data.type === 'UPDATE_BRANCHES' && Array.isArray(data.branches)) {
-          data.branches.forEach(function(branch, idx) {
-            if (!branch.coords || branch.coords.length < 2) return;
-            var bId = 'branch-' + (branch.id || String(idx)).replace(/[^a-zA-Z0-9]/g, '_');
-            var bColor = branch.color || '#2196F3';
-            if (map.getSource(bId)) {
-              map.getSource(bId).setData({
-                type: 'Feature',
-                properties: { name: branch.name || '' },
-                geometry: { type: 'LineString', coordinates: branch.coords }
-              });
-            } else {
-              map.addSource(bId, {
-                type: 'geojson',
-                data: {
+          try {
+            window.activeBranchLayerIds = window.activeBranchLayerIds || [];
+            window.activeBranchSourceIds = window.activeBranchSourceIds || [];
+            window.activeBranchLayerIds.forEach(function(lid) {
+              try { if (map.getLayer(lid)) map.removeLayer(lid); } catch(e) {}
+            });
+            window.activeBranchSourceIds.forEach(function(sid) {
+              try { if (map.getSource(sid)) map.removeSource(sid); } catch(e) {}
+            });
+            window.activeBranchLayerIds = [];
+            window.activeBranchSourceIds = [];
+
+            data.branches.forEach(function(branch, idx) {
+              if (!branch.coords || branch.coords.length < 2) return;
+              var bId = 'branch-' + (branch.id || String(idx)).replace(/[^a-zA-Z0-9]/g, '_');
+              var bColor = branch.color || '#2196F3';
+              var glowId = bId + '-glow';
+              var mainId = bId + '-main';
+              if (map.getSource(bId)) {
+                map.getSource(bId).setData({
                   type: 'Feature',
                   properties: { name: branch.name || '' },
                   geometry: { type: 'LineString', coordinates: branch.coords }
-                }
-              });
+                });
+              } else {
+                map.addSource(bId, {
+                  type: 'geojson',
+                  data: {
+                    type: 'Feature',
+                    properties: { name: branch.name || '' },
+                    geometry: { type: 'LineString', coordinates: branch.coords }
+                  }
+                });
+              }
               var beforeRouteLayer = map.getLayer('route-glow') ? 'route-glow' : undefined;
               map.addLayer({
-                id: bId + '-glow',
+                id: glowId,
                 type: 'line',
                 source: bId,
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
-                paint: {
-                  'line-color': bColor,
-                  'line-width': 9.0,
-                  'line-opacity': 0.35
-                }
+                paint: { 'line-color': bColor, 'line-width': 9.0, 'line-opacity': 0.35 }
               }, beforeRouteLayer);
               map.addLayer({
-                id: bId + '-main',
+                id: mainId,
                 type: 'line',
                 source: bId,
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
-                paint: {
-                  'line-color': bColor,
-                  'line-width': 5.2,
-                  'line-opacity': 0.98
-                }
+                paint: { 'line-color': bColor, 'line-width': 5.2, 'line-opacity': 0.98 }
               }, beforeRouteLayer);
-            }
-          });
+              window.activeBranchSourceIds.push(bId);
+              window.activeBranchLayerIds.push(glowId, mainId);
+            });
+          } catch(e) {}
         }
       } catch(e) {}
     };
@@ -728,7 +837,6 @@ function buildMapHTML({
     }
 
     .member-marker.leader { border-width: 3.5px; border-color: #E67E22; }
-    .member-marker.sweeper { border-width: 3.5px; border-color: #F39C12; }
 
     .member-marker::after {
       content: "";
@@ -744,14 +852,6 @@ function buildMapHTML({
       left: -8px;
       z-index: 4;
       filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6));
-    }
-    .sos-badge {
-      position: absolute;
-      top: -8px;
-      left: -8px;
-      z-index: 5;
-      filter: drop-shadow(0 2px 5px rgba(0,0,0,0.6));
-      pointer-events: none;
     }
 
     .marker-wrap { display: flex; flex-direction: column; align-items: center; }
@@ -871,6 +971,10 @@ function buildMapHTML({
               'line-opacity': 0.98
             }
           });
+          window.activeBranchSourceIds = window.activeBranchSourceIds || [];
+          window.activeBranchLayerIds = window.activeBranchLayerIds || [];
+          window.activeBranchSourceIds.push('${bId}');
+          window.activeBranchLayerIds.push('${bId}-glow', '${bId}-main');
         } catch(e) {}
       `;
   }).join('\n')}
@@ -1050,6 +1154,8 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       searchedMarker = null,
       members = [],
       interactive = true,
+      showFocusRouteButton = false,
+      focusButtonStyle,
       variant = 'brown',
       onMarkerPress,
       onWaypointPress,
@@ -1063,10 +1169,46 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
     const isMapReadyRef = useRef(false);
     const initialMountKeyRef = useRef(false);
     const initialAmbientMountRef = useRef(false);
+    const initialBranchesMountRef = useRef(false);
     const pendingRoutePayloadRef = useRef<string | null>(null);
     const pendingAmbientPayloadRef = useRef<string | null>(null);
+    const pendingBranchesPayloadRef = useRef<string | null>(null);
+    const pendingQueueRef = useRef<Map<string, string>>(new Map());
 
-    useImperativeHandle(ref, () => internalRef.current as WebView, []);
+    const enqueueOrSendMessage = (rawMsg: string) => {
+      if (isMapReadyRef.current && internalRef.current) {
+        internalRef.current.postMessage(rawMsg);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(rawMsg);
+        let key = String(parsed?.type || rawMsg);
+        if (parsed?.type === 'UPDATE_POSITION' && parsed?.id) {
+          key = `UPDATE_POSITION_${String(parsed.id).toLowerCase()}`;
+        } else if (parsed?.type === 'CLEAR_REDIRECT_ROUTE' || parsed?.type === 'SET_REDIRECT_ROUTE') {
+          key = 'REDIRECT_ROUTE_SLOT';
+        } else if (parsed?.type === 'CLEAR_SECONDARY_ROUTE' || parsed?.type === 'SET_SECONDARY_ROUTE') {
+          key = 'SECONDARY_ROUTE_SLOT';
+        }
+        pendingQueueRef.current.set(key, rawMsg);
+      } catch {
+        pendingQueueRef.current.set(`RAW_${Date.now()}_${pendingQueueRef.current.size}`, rawMsg);
+      }
+    };
+
+    useImperativeHandle(
+      ref,
+      () =>
+        ({
+          postMessage: enqueueOrSendMessage,
+          reload: () => internalRef.current?.reload(),
+          stopLoading: () => internalRef.current?.stopLoading(),
+          goBack: () => internalRef.current?.goBack(),
+          goForward: () => internalRef.current?.goForward(),
+          injectJavaScript: (script: string) => internalRef.current?.injectJavaScript(script),
+        }) as unknown as WebView,
+      []
+    );
 
     const centerLng = waypoints.length > 0 ? waypoints[0].lng : initialCenter[0];
     const centerLat = waypoints.length > 0 ? waypoints[0].lat : initialCenter[1];
@@ -1104,6 +1246,13 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
         .join('|');
     }, [ambientRoutes]);
 
+    const branchesKey = useMemo(() => {
+      if (!branchRoutes || branchRoutes.length === 0) return '';
+      return branchRoutes
+        .map((b) => `${b.id || ''}:${b.color || ''}:${b.coords?.length || 0}`)
+        .join('|');
+    }, [branchRoutes]);
+
     const initialHtmlRef = useRef<string | null>(null);
     const lastVariantRef = useRef(variant);
     if (!initialHtmlRef.current || lastVariantRef.current !== variant) {
@@ -1111,6 +1260,11 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       isMapReadyRef.current = false;
       initialMountKeyRef.current = false;
       initialAmbientMountRef.current = false;
+      initialBranchesMountRef.current = false;
+      pendingRoutePayloadRef.current = null;
+      pendingAmbientPayloadRef.current = null;
+      pendingBranchesPayloadRef.current = null;
+      pendingQueueRef.current.clear();
       initialHtmlRef.current = buildMapHTML({
         center,
         zoom,
@@ -1172,6 +1326,24 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ambientRoutesKey]);
 
+    // Push branch routes live via postMessage
+    useEffect(() => {
+      if (!initialBranchesMountRef.current) {
+        initialBranchesMountRef.current = true;
+        return;
+      }
+      const msg = JSON.stringify({
+        type: 'UPDATE_BRANCHES',
+        branches: branchRoutes,
+      });
+      if (isMapReadyRef.current && internalRef.current) {
+        internalRef.current.postMessage(msg);
+      } else {
+        pendingBranchesPayloadRef.current = msg;
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [branchesKey]);
+
     const handleMessage = (event: WebViewMessageEvent) => {
       try {
         const data = JSON.parse(event.nativeEvent.data);
@@ -1184,6 +1356,16 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
           if (pendingRoutePayloadRef.current && internalRef.current) {
             internalRef.current.postMessage(pendingRoutePayloadRef.current);
             pendingRoutePayloadRef.current = null;
+          }
+          if (pendingBranchesPayloadRef.current && internalRef.current) {
+            internalRef.current.postMessage(pendingBranchesPayloadRef.current);
+            pendingBranchesPayloadRef.current = null;
+          }
+          if (pendingQueueRef.current.size > 0 && internalRef.current) {
+            pendingQueueRef.current.forEach((queuedMsg) => {
+              internalRef.current?.postMessage(queuedMsg);
+            });
+            pendingQueueRef.current.clear();
           }
           return;
         }
@@ -1204,6 +1386,24 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
 
     const isLight = variant === 'default';
     const webviewKey = `map_wv_${variant}`;
+    const hasFocusTarget =
+      waypoints.length > 0 ||
+      routeCoords.length >= 2 ||
+      (branchRoutes?.some((b) => b.coords && b.coords.length >= 2) ?? false);
+
+    const handleFocusRoute = () => {
+      if (!hasFocusTarget) return;
+      enqueueOrSendMessage(
+        JSON.stringify({
+          type: 'FIT_ALL_ROUTES',
+          routeCoords,
+          waypoints,
+          branches: (branchRoutes || []).map((b) => ({ coords: b.coords || [] })),
+          padding: fitPadding || 48,
+          maxZoom: 14.5,
+        })
+      );
+    };
 
     return (
       <View style={[styles.container, isLight && styles.containerLight, style]}>
@@ -1223,6 +1423,17 @@ export const SharedGoongMap = forwardRef<WebView, SharedGoongMapProps>(
             </View>
           )}
         />
+        {showFocusRouteButton && interactive && hasFocusTarget ? (
+          <TouchableOpacity
+            style={[styles.focusRouteBtn, focusButtonStyle]}
+            onPress={handleFocusRoute}
+            activeOpacity={0.82}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityLabel="Căn giữa toàn bộ lộ trình"
+          >
+            <Ionicons name="scan-outline" size={18} color={colors.heading} />
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   }
@@ -1253,6 +1464,25 @@ const styles = StyleSheet.create({
   },
   loadingContainerLight: {
     backgroundColor: '#F4F5F7',
+  },
+  focusRouteBtn: {
+    position: 'absolute',
+    bottom: 10,
+    right: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 253, 249, 0.94)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: colors.heading,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 4,
+    elevation: 4,
+    zIndex: 10,
   },
 });
 

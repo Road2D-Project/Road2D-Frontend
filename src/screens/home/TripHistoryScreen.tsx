@@ -19,6 +19,7 @@ import PaginationBar, { DEFAULT_PAGE_SIZE } from '../../components/common/Pagina
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { useTripStore } from '../../store/useTripStore';
+import { showToast } from '../../store/useToastStore';
 import { showTripErrorAlert } from '../../utils/tripError';
 import { colors } from '../../theme/colors';
 
@@ -59,6 +60,7 @@ const TripHistoryScreen = () => {
     setBusyHideId(tripId);
     try {
       await useTripStore.getState().setTripHidden(tripId, !currentlyHidden);
+      showToast(!currentlyHidden ? 'Đã ẩn chuyến đi' : 'Đã hiện lại chuyến đi');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể cập nhật hiển thị', err, 'Vui lòng thử lại sau.');
     } finally {

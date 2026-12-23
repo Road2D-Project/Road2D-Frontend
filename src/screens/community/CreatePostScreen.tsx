@@ -34,6 +34,7 @@ import { ListLoadingState } from '../../components/common/LoadingScreen';
 import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
+import { showToast } from '../../store/useToastStore';
 import socialService, {
   PostAudience,
   PostType,
@@ -47,6 +48,7 @@ import assetService, {
   MAX_VIDEO_BYTES,
 } from '../../services/api/assetService';
 import tripService from '../../services/api/tripService';
+import { normalizeTripStatus } from '../../utils/idUtils';
 import planningService from '../../services/api/planningService';
 import { goongMapService, PlacePrediction } from '../../services/api/goongMapService';
 import { copyOrShareErrorReport, showErrorAlert } from '../../utils/apiError';
@@ -103,16 +105,17 @@ const POST_TYPE_OPTIONS: Array<{
   { value: 'trip', label: 'Khoảnh khắc', icon: 'map-outline' },
 ];
 
-type MomentExtraOptionKey = 'duration' | 'memberCount' | 'stops' | 'note';
+type MomentExtraOptionKey = 'totalDistance' | 'duration' | 'note' | 'status';
 
 const MOMENT_DISPLAY_OPTIONS: Array<{
   key: MomentExtraOptionKey;
   label: string;
+  icon: keyof typeof Ionicons.glyphMap;
 }> = [
-  { key: 'duration', label: 'Thời gian (ngày đêm)' },
-  { key: 'memberCount', label: 'Số lượng thành viên' },
-  { key: 'stops', label: 'Điểm dừng' },
-  { key: 'note', label: 'Ghi chú' },
+  { key: 'totalDistance', label: 'Quãng đường (km)', icon: 'speedometer-outline' },
+  { key: 'duration', label: 'Thời gian (ngày đêm)', icon: 'calendar-outline' },
+  { key: 'note', label: 'Ghi chú hành trình', icon: 'document-text-outline' },
+  { key: 'status', label: 'Trạng thái chuyến đi', icon: 'flag-outline' },
 ];
 
 const generateUuidV4 = (): string =>
@@ -171,15 +174,19 @@ const CreatePostScreen = () => {
   const initialFields = Array.isArray(editingPost?.tripDisplayFields)
     ? editingPost.tripDisplayFields
     : [];
+  const [showTotalDistance, setShowTotalDistance] = useState<boolean>(
+    editingPost ? initialFields.includes('totalDistance') : true
+  );
   const [showDuration, setShowDuration] = useState<boolean>(
     editingPost
       ? initialFields.includes('startTime') || initialFields.includes('endTime')
       : true
   );
-  const [showMemberCount, setShowMemberCount] = useState<boolean>(true);
-  const [showStops, setShowStops] = useState<boolean>(true);
   const [showNote, setShowNote] = useState<boolean>(
     editingPost ? initialFields.includes('note') : true
+  );
+  const [showStatus, setShowStatus] = useState<boolean>(
+    editingPost ? initialFields.includes('status') : true
   );
 
   const [draftLocation, setDraftLocation] = useState<{ id: string; name: string } | null>(
@@ -326,34 +333,45 @@ const CreatePostScreen = () => {
   };
 
   const toggleMomentOption = (key: MomentExtraOptionKey) => {
-    if (key === 'duration') {
+    if (key === 'totalDistance') {
+      setShowTotalDistance((prev) => !prev);
+    } else if (key === 'duration') {
       setShowDuration((prev) => !prev);
-    } else if (key === 'memberCount') {
-      setShowMemberCount((prev) => !prev);
-    } else if (key === 'stops') {
-      setShowStops((prev) => !prev);
     } else if (key === 'note') {
       setShowNote((prev) => !prev);
+    } else if (key === 'status') {
+      setShowStatus((prev) => !prev);
     }
   };
 
   const isMomentOptionActive = (key: MomentExtraOptionKey): boolean => {
+    if (key === 'totalDistance') return showTotalDistance;
     if (key === 'duration') return showDuration;
-    if (key === 'memberCount') return showMemberCount;
-    if (key === 'stops') return showStops;
-    return showNote;
+    if (key === 'note') return showNote;
+    return showStatus;
   };
 
   const buildValidTripDisplayFields = useCallback((): TripDisplayField[] => {
     const raw: TripDisplayField[] = ['routeEndpoints'];
+    if (showTotalDistance) {
+      raw.push('totalDistance');
+    }
     if (showDuration) {
       raw.push('startTime', 'endTime');
     }
     if (showNote) {
       raw.push('note');
     }
+    if (showStatus) {
+      raw.push('status');
+    }
     return sanitizeTripDisplayFields(raw);
-  }, [showDuration, showNote]);
+  }, [showTotalDistance, showDuration, showNote, showStatus]);
+
+  const completedTrips = useMemo(
+    () => backendTrips.filter((t) => normalizeTripStatus(t.status) === 'COMPLETED'),
+    [backendTrips]
+  );
 
   const selectedTripObj = useMemo(
     () => backendTrips.find((t) => t.id === draftTripId) || null,
@@ -362,13 +380,18 @@ const CreatePostScreen = () => {
 
   const filteredTrips = useMemo(() => {
     const q = tripSearchQuery.trim().toLowerCase();
-    if (!q) return backendTrips;
-    return backendTrips.filter((t) => {
+    if (!q) return completedTrips;
+    return completedTrips.filter((t) => {
       const nameMatch = (t.name || '').toLowerCase().includes(q);
       const noteMatch = (t.note || '').toLowerCase().includes(q);
       return nameMatch || noteMatch;
     });
-  }, [backendTrips, tripSearchQuery]);
+  }, [completedTrips, tripSearchQuery]);
+
+  const totalMediaBytes = useMemo(
+    () => draftMedia.reduce((sum, item) => sum + (item.sizeBytes || 0), 0),
+    [draftMedia]
+  );
 
   const canSubmit =
     draftType === 'normal'
@@ -496,9 +519,18 @@ const CreatePostScreen = () => {
     if (draftType !== 'normal' && !draftTripId) {
       Alert.alert(
         'Chưa chọn chuyến đi',
-        'Bài viết Khoảnh khắc bắt buộc phải đính kèm một chuyến đi bạn tham gia.'
+        'Bài viết Khoảnh khắc bắt buộc phải đính kèm một chuyến đi đã hoàn thành.'
       );
       return;
+    }
+    if (!editingPost && draftType === 'trip') {
+      if (!selectedTripObj || normalizeTripStatus(selectedTripObj.status) !== 'COMPLETED') {
+        Alert.alert(
+          'Chuyến đi chưa hoàn thành',
+          'Chỉ chuyến đi đã hoàn thành mới được đính kèm vào bài viết Khoảnh khắc.'
+        );
+        return;
+      }
     }
 
     setAudienceDropdownOpen(false);
@@ -568,6 +600,7 @@ const CreatePostScreen = () => {
         postOpIdRef.current = generateUuidV4();
       }
 
+      showToast(editingPost ? 'Đã cập nhật bài viết' : 'Đã đăng bài viết');
       navigation.goBack();
     } catch (err: unknown) {
       showErrorAlert('Không thể lưu bài viết', err, 'Vui lòng thử lại sau.');
@@ -768,7 +801,7 @@ const CreatePostScreen = () => {
                 <View style={styles.requiredEndpointPill}>
                   <Ionicons name="checkmark-circle" size={14} color={colors.primary} />
                   <Text style={styles.requiredEndpointText}>
-                    Điểm đi và Điểm đến luôn hiển thị
+                    Điểm đi và điểm đến
                   </Text>
                 </View>
                 <View style={styles.subChipsWrap}>
@@ -781,6 +814,12 @@ const CreatePostScreen = () => {
                         onPress={() => toggleMomentOption(opt.key)}
                         activeOpacity={0.8}
                       >
+                        <Ionicons
+                          name={opt.icon}
+                          size={13}
+                          color={active ? '#FFFFFF' : colors.primary}
+                          style={{ marginRight: 5 }}
+                        />
                         <Text
                           style={[
                             styles.subChipText,
@@ -794,7 +833,7 @@ const CreatePostScreen = () => {
                   })}
                 </View>
                 <Text style={styles.momentDisplayHint}>
-                  Số lượng thành viên và Điểm dừng chỉ hiển thị với thành viên trong chuyến đi.
+                  Các tuỳ chọn này quyết định đúng những gì người đọc (kể cả bạn) thấy trên thẻ lộ trình chia sẻ.
                 </Text>
               </View>
             )}
@@ -845,7 +884,7 @@ const CreatePostScreen = () => {
                 </Text>
                 {selectedTripObj ? (
                   <Text style={styles.attachedTripMeta} numberOfLines={1}>
-                    {`${getTripStatusText(selectedTripObj.status)} | ${formatShortDate(selectedTripObj.startAt)}`}
+                    {`${getTripStatusText(selectedTripObj.status)}, ${formatShortDate(selectedTripObj.startAt)}`}
                   </Text>
                 ) : null}
               </View>
@@ -885,9 +924,21 @@ const CreatePostScreen = () => {
           {/* Danh sách Ảnh / Video xem trước */}
           {draftMedia.length > 0 && (
             <View style={styles.mediaSection}>
-              <Text style={styles.mediaSectionLabel}>
-                Ảnh / Video đính kèm ({draftMedia.length}/6)
-              </Text>
+              <View style={styles.mediaSectionHeaderRow}>
+                <Text style={styles.mediaSectionLabel}>
+                  Ảnh / Video đính kèm ({draftMedia.length}/6)
+                </Text>
+                {totalMediaBytes > 0 ? (
+                  <Text
+                    style={[
+                      styles.mediaTotalSizeText,
+                      totalMediaBytes > MAX_POST_TOTAL_BYTES && { color: colors.danger },
+                    ]}
+                  >
+                    {`${(totalMediaBytes / 1_000_000).toFixed(1)} / 100 MB`}
+                  </Text>
+                ) : null}
+              </View>
               <View style={styles.mediaGrid}>
                 {draftMedia.map((m) => {
                   const isVideo = m.contentType.startsWith('video/');
@@ -897,7 +948,7 @@ const CreatePostScreen = () => {
                         <View style={styles.videoPreviewPlaceholder}>
                           <Ionicons name="videocam" size={28} color="#FFFFFF" />
                           <Text style={styles.videoPreviewName} numberOfLines={1}>
-                            {m.name}
+                            Video
                           </Text>
                         </View>
                       ) : (
@@ -1070,12 +1121,12 @@ const CreatePostScreen = () => {
                     </TouchableOpacity>
                   </View>
                 </View>
-              ) : backendTrips.length === 0 ? (
+              ) : completedTrips.length === 0 ? (
                 <View style={styles.tripEmptyBox}>
-                  <Ionicons name="map-outline" size={32} color={colors.primary} />
-                  <Text style={styles.tripEmptyTitle}>Bạn chưa tham gia chuyến đi nào</Text>
+                  <Ionicons name="flag-outline" size={32} color={colors.primary} />
+                  <Text style={styles.tripEmptyTitle}>Chưa có chuyến đi đã hoàn thành</Text>
                   <Text style={styles.tripEmptySub}>
-                    Chỉ những chuyến đi bạn là thành viên mới có thể đính kèm vào bài viết.
+                    Chỉ những chuyến đi đã hoàn thành mới có thể đính kèm vào bài viết Khoảnh khắc và nhận đánh giá sao.
                   </Text>
                 </View>
               ) : filteredTrips.length === 0 ? (
@@ -1498,7 +1549,17 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.heading,
+  },
+  mediaSectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 8,
+  },
+  mediaTotalSizeText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   mediaGrid: {
     flexDirection: 'row',

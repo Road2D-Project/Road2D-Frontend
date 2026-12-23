@@ -5,8 +5,10 @@ import * as Font from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
 import { Ionicons } from '@expo/vector-icons';
 import { View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppNavigator from './src/navigation/AppNavigator';
 import { ErrorBoundary } from './src/components/common/ErrorBoundary';
+import { AppToast } from './src/components/common/AppToast';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -42,9 +44,12 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <View style={{ flex: 1, paddingBottom: 4, backgroundColor: '#FDFBF7' }}>
-        <AppNavigator />
-      </View>
+      <SafeAreaProvider>
+        <View style={{ flex: 1, paddingBottom: 4, backgroundColor: '#FDFBF7' }}>
+          <AppNavigator />
+          <AppToast />
+        </View>
+      </SafeAreaProvider>
     </ErrorBoundary>
   );
 }

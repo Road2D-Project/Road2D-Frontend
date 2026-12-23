@@ -29,14 +29,17 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
+import { CommonActions, useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import type { CreateTripScreenNavigationProp } from '../../types/navigation';
 import { useTripStore } from '../../store/useTripStore';
 import QRCode from 'react-native-qrcode-svg';
 import * as ImagePicker from 'expo-image-picker';
 import friendService, { FriendItem } from '../../services/api/friendService';
 import planningService from '../../services/api/planningService';
-import tripService, { generateUUID } from '../../services/api/tripService';
+import tripService, {
+  assignUnassignedMembersToBranch,
+  generateUUID,
+} from '../../services/api/tripService';
 import goongMapService from '../../services/api/goongMapService';
 import { useAuthStore } from '../../store/useAuthStore';
 import { ResilientImage } from '../../components/common/ResilientImage';
@@ -192,7 +195,27 @@ const CreateTripScreen = () => {
     fetchTrips();
   }, []);
 
-  // Lắng nghe lộ trình từ CreateRouteScreen và danh sách thành viên truyền sẵn từ nhóm chat
+  const incomingMembersRef = React.useRef<any[]>(
+    Array.isArray(route.params?.initialMembers) ? route.params.initialMembers : []
+  );
+  const currentUserIdRef = React.useRef(currentUserId);
+  const appliedCustomRouteIdRef = React.useRef<string | null>(null);
+  const appliedInitialTripNameRef = React.useRef<string | null>(null);
+  const selectingPastTripRef = React.useRef(false);
+  const isCreatingRef = React.useRef(false);
+  const friendsLoadedRef = React.useRef(false);
+
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
+
+  useEffect(() => {
+    if (Array.isArray(route.params?.initialMembers)) {
+      incomingMembersRef.current = route.params.initialMembers;
+    }
+  }, [route.params?.initialMembers]);
+
+  // Lắng nghe lộ trình từ CreateRouteScreen, tên chuyến đi khởi tạo và thành viên truyền sẵn từ nhóm chat
   useEffect(() => {
     const incomingMembers = Array.isArray(route.params?.initialMembers)
       ? route.params.initialMembers
@@ -204,12 +227,12 @@ const CreateTripScreen = () => {
           username: String(m.username || m.name || 'Thành viên'),
           avatar: m.avatar,
         }))
-        .filter((m: FriendItem) => UUID_REGEX.test(m.userId) && !isSameId(m.userId, currentUserId));
+        .filter((m: FriendItem) => UUID_REGEX.test(m.userId) && !isSameId(m.userId, currentUserIdRef.current));
 
       if (normalizedIncoming.length > 0) {
         setFriends((prev) => {
-          const existingIds = new Set(prev.map((f) => f.userId));
-          const extras = normalizedIncoming.filter((m) => !existingIds.has(m.userId));
+          const existingIds = new Set(prev.map((f) => f.userId.toLowerCase()));
+          const extras = normalizedIncoming.filter((m) => !existingIds.has(m.userId.toLowerCase()));
           return extras.length > 0 ? [...extras, ...prev] : prev;
         });
         setSelectedFriends((prev) =>
@@ -218,23 +241,37 @@ const CreateTripScreen = () => {
       }
     }
 
+    const incomingTripName = route.params?.initialTripName;
+    if (
+      typeof incomingTripName === 'string' &&
+      incomingTripName.trim() &&
+      appliedInitialTripNameRef.current !== incomingTripName
+    ) {
+      appliedInitialTripNameRef.current = incomingTripName;
+      setTripName((prev) => (prev.trim() ? prev : incomingTripName.trim()));
+    }
+
     if (route.params?.customRoute) {
       const cr = route.params.customRoute;
-      setSelectedRoute({ ...cr, isCustomRoute: true, isPastTrip: false });
-      if (route.params?.initialTripName) {
-        setTripName(route.params.initialTripName);
-      } else if (!tripName) {
-        setTripName(cr.name);
+      const routeSig = String(cr.id || `${cr.name || ''}_${cr.distanceM || cr.distanceKm || 0}`);
+      if (appliedCustomRouteIdRef.current !== routeSig) {
+        appliedCustomRouteIdRef.current = routeSig;
+        setSelectedRoute({ ...cr, isCustomRoute: true, isPastTrip: false });
+        if (typeof incomingTripName === 'string' && incomingTripName.trim()) {
+          setTripName(incomingTripName.trim());
+        } else if (cr.name) {
+          setTripName((prev) => (prev.trim() ? prev : cr.name));
+        }
+        if (typeof cr.stayDays === 'number' && Number.isFinite(cr.stayDays) && cr.stayDays >= 1) {
+          setStayDays(Math.max(1, Math.min(60, Math.round(cr.stayDays))));
+        }
+        if (typeof cr.stayNights === 'number' && Number.isFinite(cr.stayNights) && cr.stayNights >= 0) {
+          setStayNights(Math.max(0, Math.min(60, Math.round(cr.stayNights))));
+        }
+        setStep(0);
       }
-      if (typeof cr.stayDays === 'number' && Number.isFinite(cr.stayDays) && cr.stayDays >= 1) {
-        setStayDays(Math.max(1, Math.min(60, Math.round(cr.stayDays))));
-      }
-      if (typeof cr.stayNights === 'number' && Number.isFinite(cr.stayNights) && cr.stayNights >= 0) {
-        setStayNights(Math.max(0, Math.min(60, Math.round(cr.stayNights))));
-      }
-      setStep(0);
     }
-  }, [route.params?.customRoute, route.params?.initialTripName, route.params?.initialMembers, currentUserId]);
+  }, [route.params?.customRoute, route.params?.initialTripName, route.params?.initialMembers]);
 
   // Step 1 state
   const [tripName, setTripName] = useState('');
@@ -250,9 +287,20 @@ const CreateTripScreen = () => {
   const [departureDate, setDepartureDate] = useState<Date>(defaultDeparture);
   const [stayDays, setStayDays] = useState<number>(2); // Số ngày ở lại
   const [stayNights, setStayNights] = useState<number>(1); // Số đêm ở lại
+  const [stayDaysText, setStayDaysText] = useState<string>('2');
+  const [stayNightsText, setStayNightsText] = useState<string>('1');
   const [note, setNote] = useState('');
+
+  useEffect(() => {
+    setStayDaysText(String(stayDays));
+  }, [stayDays]);
+
+  useEffect(() => {
+    setStayNightsText(String(stayNights));
+  }, [stayNights]);
   const [isPublic, setIsPublic] = useState(true);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const pickerMinDate = useMemo(() => new Date(), [showDatePicker]);
   const [coverPhoto, setCoverPhoto] = useState<{ uri: string; mimeType?: string; fileSize?: number } | null>(null);
 
   const handlePickCoverPhoto = async () => {
@@ -275,108 +323,125 @@ const CreateTripScreen = () => {
     }
   };
 
-  // Chặn nút back cứng Android và cử chỉ vuốt back iOS ở Bước 4 sau khi tạo trip xong
+  // Chặn nút back cứng Android để lùi bước hợp lý (và về Trang chủ sau khi tạo xong ở Bước 4)
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: step !== 3 });
-    if (step === 3) {
-      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+    navigation.setOptions({ gestureEnabled: step === 0 });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (step === 3) {
         (navigation as any).navigate('Home');
         return true;
-      });
-      return () => sub.remove();
-    }
+      }
+      if (step === 1 || step === 2) {
+        setStep((s) => Math.max(0, s - 1));
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
   }, [step, navigation]);
 
-  // Chọn từ chuyến đi cũ đã đi -> tải graph thực tế từ Backend rồi dẫn tới Bước 1 CreateRoute
+  // Chọn từ chuyến đi cũ đã đi -> luôn ưu tiên tải /graph để giữ trọn điểm dừng trung gian & thời gian nghỉ
   const handleSelectPastTripToCreateRoute = async (t: any) => {
-    let originDetail = null;
-    let destDetail = null;
-    let stopWaypoints: any[] = [];
+    if (selectingPastTripRef.current) return;
+    selectingPastTripRef.current = true;
+    try {
+      let originDetail = null;
+      let destDetail = null;
+      let stopWaypoints: any[] = [];
 
-    let graphStops: any[] = [];
-    if (Array.isArray(t.waypoints) && t.waypoints.length >= 2) {
-      graphStops = t.waypoints;
-    } else if (t.id) {
-      try {
-        const graph = await tripService.getTripGraph(t.id);
-        const mainStops = graph?.branches?.[0]?.stops;
-        if (Array.isArray(mainStops) && mainStops.length >= 2) {
-          graphStops = mainStops.map((s) => ({
-            id: s.destinationId,
-            locationId: (s as { locationId?: string }).locationId,
-            name: s.name,
-            lat: s.lat,
-            lng: s.lng,
-            stayMinutes: s.stayOverTime || 15,
+      let graphStops: any[] = [];
+      let usedGraph = false;
+      if (t.id) {
+        try {
+          const graph = await tripService.getTripGraph(t.id);
+          const rawMainStops = graph?.branches?.[0]?.stops;
+          if (Array.isArray(rawMainStops) && rawMainStops.length >= 2) {
+            usedGraph = true;
+            const sortedStops = [...rawMainStops].sort(
+              (a, b) => (a.orderInBranch ?? 0) - (b.orderInBranch ?? 0)
+            );
+            graphStops = sortedStops.map((s) => ({
+              id: s.destinationId,
+              locationId: (s as { locationId?: string }).locationId,
+              name: s.name,
+              lat: s.lat,
+              lng: s.lng,
+              stayMinutes: typeof s.stayOverTime === 'number' ? s.stayOverTime : 15,
+            }));
+          }
+        } catch {
+          // Fallback to t.waypoints below
+        }
+      }
+
+      if (graphStops.length < 2 && Array.isArray(t.waypoints) && t.waypoints.length >= 2) {
+        graphStops = t.waypoints;
+      }
+
+      if (graphStops.length >= 2) {
+        originDetail = {
+          place_id: graphStops[0].place_id || graphStops[0].id || 'origin_' + t.id,
+          locationId: graphStops[0].locationId,
+          name: graphStops[0].name || 'Điểm xuất phát',
+          address: graphStops[0].name || '',
+          lat: graphStops[0].lat,
+          lng: graphStops[0].lng,
+        };
+        destDetail = {
+          place_id:
+            graphStops[graphStops.length - 1].place_id ||
+            graphStops[graphStops.length - 1].id ||
+            'dest_' + t.id,
+          locationId: graphStops[graphStops.length - 1].locationId,
+          name: graphStops[graphStops.length - 1].name || 'Điểm đến',
+          address: graphStops[graphStops.length - 1].name || '',
+          lat: graphStops[graphStops.length - 1].lat,
+          lng: graphStops[graphStops.length - 1].lng,
+        };
+        if (graphStops.length > 2) {
+          stopWaypoints = graphStops.slice(1, -1).map((w: any, idx: number) => ({
+            place_id: w.place_id || w.id || `stop_${idx}`,
+            locationId: w.locationId,
+            name: w.name || `Trạm dừng ${idx + 1}`,
+            address: w.name || '',
+            lat: w.lat,
+            lng: w.lng,
+            stayMinutes: typeof w.stayMinutes === 'number' ? w.stayMinutes : 15,
           }));
         }
-      } catch {
-        // Fallback below
+      } else {
+        originDetail = undefined;
+        destDetail = undefined;
       }
-    }
 
-    if (graphStops.length >= 2) {
-      originDetail = {
-        place_id: graphStops[0].place_id || graphStops[0].id || 'origin_' + t.id,
-        locationId: graphStops[0].locationId,
-        name: graphStops[0].name || 'Điểm xuất phát',
-        address: graphStops[0].name || '',
-        lat: graphStops[0].lat,
-        lng: graphStops[0].lng,
-      };
-      destDetail = {
-        place_id:
-          graphStops[graphStops.length - 1].place_id ||
-          graphStops[graphStops.length - 1].id ||
-          'dest_' + t.id,
-        locationId: graphStops[graphStops.length - 1].locationId,
-        name: graphStops[graphStops.length - 1].name || 'Điểm đến',
-        address: graphStops[graphStops.length - 1].name || '',
-        lat: graphStops[graphStops.length - 1].lat,
-        lng: graphStops[graphStops.length - 1].lng,
-      };
-      if (graphStops.length > 2) {
-        stopWaypoints = graphStops.slice(1, -1).map((w: any, idx: number) => ({
-          place_id: w.place_id || w.id || `stop_${idx}`,
-          locationId: w.locationId,
-          name: w.name || `Trạm dừng ${idx + 1}`,
-          address: w.name || '',
-          lat: w.lat,
-          lng: w.lng,
-          stayMinutes: w.stayMinutes || 15,
-        }));
+      if (!usedGraph && Array.isArray(t.stops) && t.stops.length > 0 && stopWaypoints.length === 0) {
+        stopWaypoints = t.stops
+          .filter((s: any) => typeof s.lat === 'number' && typeof s.lng === 'number' && (s.lat !== 0 || s.lng !== 0))
+          .map((s: any, idx: number) => ({
+            place_id: s.placeId || s.id || `stop_${idx}`,
+            name: s.name || `Trạm dừng ${idx + 1}`,
+            address: s.address || '',
+            lat: s.lat,
+            lng: s.lng,
+            stayMinutes: typeof s.stayMinutes === 'number' ? s.stayMinutes : 15,
+          }));
       }
-    } else {
-      originDetail = undefined;
-      destDetail = undefined;
-    }
 
-    if (Array.isArray(t.stops) && t.stops.length > 0 && stopWaypoints.length === 0) {
-      stopWaypoints = t.stops
-        .filter((s: any) => typeof s.lat === 'number' && typeof s.lng === 'number' && (s.lat !== 0 || s.lng !== 0))
-        .map((s: any, idx: number) => ({
-          place_id: s.placeId || s.id || `stop_${idx}`,
-          name: s.name || `Trạm dừng ${idx + 1}`,
-          address: s.address || '',
-          lat: s.lat,
-          lng: s.lng,
-          stayMinutes: s.stayMinutes || 15,
-        }));
-    }
+      setShowAllTripsModal(false);
+      if (!tripName) {
+        setTripName(t.name || t.routeName);
+      }
 
-    setShowAllTripsModal(false);
-    if (!tripName) {
-      setTripName(t.name || t.routeName);
+      (navigation as any).navigate('CreateRoute', {
+        initialOrigin: originDetail,
+        initialDestination: destDetail,
+        initialStops: stopWaypoints,
+        initialTripName: t.name || t.routeName,
+        initialMembers: route.params?.initialMembers,
+      });
+    } finally {
+      selectingPastTripRef.current = false;
     }
-
-    // Điều hướng tới bước 1 create route để người dùng xem trước và có thể đảo chiều
-    (navigation as any).navigate('CreateRoute', {
-      initialOrigin: originDetail,
-      initialDestination: destDetail,
-      initialStops: stopWaypoints,
-      initialTripName: t.name || t.routeName,
-      initialMembers: route.params?.initialMembers,
-    });
   };
 
   const formatDepartureDisplay = (d: Date) => {
@@ -395,23 +460,27 @@ const CreateTripScreen = () => {
 
   // Step 3 result (Hoàn tất + QR Code)
   const [createdInviteCode, setCreatedInviteCode] = useState('');
+  const [inviteLinkError, setInviteLinkError] = useState(false);
+  const [retryingInviteLink, setRetryingInviteLink] = useState(false);
+  const [memberOutcomeMap, setMemberOutcomeMap] = useState<
+    Record<string, 'active' | 'invited' | 'failed'>
+  >({});
   const [isCreating, setIsCreating] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const currentTripId = useTripStore((s: any) => s.currentTripId);
   const createTrip = useTripStore((s: any) => s.createTrip);
   const wizardIdempotencyKeyRef = React.useRef(generateUUID());
 
-  const loadFriends = async () => {
+  const loadFriends = React.useCallback(async () => {
     setLoadingFriends(true);
     setFriendError(null);
     try {
       const res = await friendService.getFriends();
       const loadedFriends = res.friends || [];
-      acceptedFriendIdsRef.current = new Set(loadedFriends.map((f) => f.userId));
+      acceptedFriendIdsRef.current = new Set(loadedFriends.map((f) => f.userId.toLowerCase()));
+      friendsLoadedRef.current = true;
 
-      const incomingMembers = Array.isArray(route.params?.initialMembers)
-        ? route.params.initialMembers
-        : [];
+      const incomingMembers = incomingMembersRef.current;
       const extraGroupMembers: FriendItem[] = incomingMembers
         .map((m: any) => ({
           userId: String(m.userId || m.id || ''),
@@ -421,8 +490,8 @@ const CreateTripScreen = () => {
         .filter(
           (m: FriendItem) =>
             UUID_REGEX.test(m.userId) &&
-            !isSameId(m.userId, currentUserId) &&
-            !acceptedFriendIdsRef.current.has(m.userId)
+            !isSameId(m.userId, currentUserIdRef.current) &&
+            !acceptedFriendIdsRef.current.has(m.userId.toLowerCase())
         );
 
       setFriends([...extraGroupMembers, ...loadedFriends]);
@@ -431,12 +500,12 @@ const CreateTripScreen = () => {
     } finally {
       setLoadingFriends(false);
     }
-  };
+  }, []);
 
   useFocusEffect(
     React.useCallback(() => {
       loadFriends();
-    }, [])
+    }, [loadFriends])
   );
 
   // ── Navigation helpers ──
@@ -465,23 +534,43 @@ const CreateTripScreen = () => {
     );
   };
 
+  const handleRetryInviteLink = async () => {
+    if (!currentTripId || retryingInviteLink) return;
+    setRetryingInviteLink(true);
+    try {
+      const code = await tripService.getOrCreateInviteLink(currentTripId);
+      setCreatedInviteCode(code);
+      setInviteLinkError(!code);
+    } catch {
+      setInviteLinkError(true);
+    } finally {
+      setRetryingInviteLink(false);
+    }
+  };
+
   const handleCreate = async () => {
-    if (!selectedRoute) return;
+    if (isCreatingRef.current) return;
+
+    if (!friendsLoadedRef.current) {
+      setAlertModal({
+        visible: true,
+        type: 'notice',
+        title: 'Đang tải danh sách bạn bè',
+        message: 'Vui lòng chờ tải xong danh sách bạn bè hoặc nhấn Thử lại trước khi tạo chuyến đi.',
+      });
+      return;
+    }
 
     const acceptedSet = acceptedFriendIdsRef.current;
     const validSelectedIds = Array.from(
       new Set(
-        selectedFriends.filter((id) => UUID_REGEX.test(id) && id !== currentUserId)
+        selectedFriends.filter((id) => UUID_REGEX.test(id) && !isSameId(id, currentUserId))
       )
     );
-    const validInvitedIds =
-      acceptedSet.size > 0
-        ? validSelectedIds.filter((id) => acceptedSet.has(id))
-        : validSelectedIds;
-    const extraGroupInviteIds =
-      acceptedSet.size > 0
-        ? validSelectedIds.filter((id) => !acceptedSet.has(id))
-        : [];
+    const validInvitedIds = validSelectedIds
+      .filter((id) => acceptedSet.has(id.toLowerCase()))
+      .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    const extraGroupInviteIds = validSelectedIds.filter((id) => !acceptedSet.has(id.toLowerCase()));
 
     if (validInvitedIds.length === 0) {
       setAlertModal({
@@ -490,8 +579,8 @@ const CreateTripScreen = () => {
         title: 'Chưa chọn bạn bè hợp lệ',
         message:
           extraGroupInviteIds.length > 0
-            ? 'Cần chọn ít nhất 1 bạn bè đã kết bạn để khởi tạo chuyến đi mới (các thành viên khác trong nhóm sẽ được gửi lời mời tự động ngay sau đó).'
-            : 'Chuyến đi cần có ít nhất 1 bạn bè đã kết bạn cùng tham gia. Vui lòng chọn ít nhất 1 bạn từ danh sách.',
+            ? 'Cần chọn ít nhất 1 bạn bè đã kết bạn để khởi tạo chuyến đi mới (các thành viên khác trong nhóm sẽ được gửi lời mời ngay sau đó).'
+            : 'Chuyến đi cần có ít nhất 1 bạn bè đã kết bạn cùng tham gia. Vui lòng kết bạn hoặc chọn ít nhất 1 bạn từ danh sách.',
       });
       return;
     }
@@ -506,11 +595,14 @@ const CreateTripScreen = () => {
       return;
     }
 
+    isCreatingRef.current = true;
     setIsCreating(true);
     try {
-      const realDist = selectedRoute.distanceM
-        ? Math.round((selectedRoute.distanceM / 1000) * 10) / 10
-        : (parseFloat(selectedRoute.distance) || selectedRoute.distanceKm || 0);
+      const realDist = selectedRoute
+        ? selectedRoute.distanceM
+          ? Math.round((selectedRoute.distanceM / 1000) * 10) / 10
+          : (parseFloat(selectedRoute.distance) || selectedRoute.distanceKm || 0)
+        : 0;
 
       const durationNote = stayNights > 0 ? `${stayDays} ngày ${stayNights} đêm` : `${stayDays} ngày`;
       const finalNote = note.trim()
@@ -569,9 +661,9 @@ const CreateTripScreen = () => {
 
       const payload = {
         idempotencyKey: wizardIdempotencyKeyRef.current,
-        name: tripName.trim() || selectedRoute.name,
-        routeId: selectedRoute.id,
-        routeName: selectedRoute.name,
+        name: tripName.trim() || selectedRoute?.name || 'Chuyến đi mới',
+        routeId: selectedRoute?.id || '',
+        routeName: selectedRoute?.name || tripName.trim() || 'Chưa chọn lộ trình',
         distanceKm: realDist,
         startAt: departureDate.toISOString(),
         durationDays: stayDays,
@@ -586,11 +678,34 @@ const CreateTripScreen = () => {
       const trip = await createTrip(payload);
       wizardIdempotencyKeyRef.current = generateUUID();
 
+      const outcomes: Record<string, 'active' | 'invited' | 'failed'> = {};
+      validInvitedIds.forEach((uid) => {
+        outcomes[uid] = 'active';
+      });
+
       if (trip?.id && extraGroupInviteIds.length > 0) {
-        await Promise.allSettled(
+        const inviteResults = await Promise.allSettled(
           extraGroupInviteIds.map((uid) => tripService.inviteTripMember(trip.id, uid))
         );
+        const failedInviteNames: string[] = [];
+        inviteResults.forEach((res, idx) => {
+          const uid = extraGroupInviteIds[idx];
+          if (res.status === 'fulfilled') {
+            outcomes[uid] = 'invited';
+          } else {
+            outcomes[uid] = 'failed';
+            const f = friends.find((item) => item.userId === uid);
+            failedInviteNames.push(f?.username || 'Thành viên');
+          }
+        });
+        if (failedInviteNames.length > 0) {
+          Alert.alert(
+            'Lưu ý gửi lời mời',
+            `Chưa thể gửi lời mời tới: ${failedInviteNames.join(', ')}. Bạn có thể mời lại trong danh sách thành viên.`
+          );
+        }
       }
+      setMemberOutcomeMap(outcomes);
 
       // Tải ảnh bìa lên Backend nếu người dùng đã chọn ảnh từ thư viện
       if (trip?.id && coverPhoto?.uri) {
@@ -611,22 +726,23 @@ const CreateTripScreen = () => {
         }
       }
 
-      // Đồng bộ custom name / stayOverTime khi tạo kèm mainBranch hoặc fallback sang setTripGraph
+      // Đồng bộ custom name / stayOverTime, hoặc fallback setTripGraph, và tự động gán toàn bộ thành viên vào nhánh chính
       if (trip?.id && selectedRoute && wpsToSave.length >= 2) {
+        let graphSaved = false;
+        let mainBranchId: string | undefined;
         try {
-          let graphSaved = false;
           if (mainBranchToSend) {
             graphSaved = true;
-            const needsCustomization = wpsToSave.some(
-              (wp) => (wp.stayMinutes && wp.stayMinutes > 0) || !!wp.name
-            );
-            if (needsCustomization) {
-              const graph = await tripService.getTripGraph(trip.id);
-              const createdStops = graph?.branches?.[0]?.stops || [];
+            const graph = await tripService.getTripGraph(trip.id);
+            const mainBranch = graph?.branches?.[0];
+            mainBranchId = mainBranch?.id;
+            const createdStops = mainBranch?.stops || [];
+            try {
               for (let i = 0; i < Math.min(createdStops.length, wpsToSave.length); i++) {
                 const wp = wpsToSave[i];
                 const st = createdStops[i];
-                const stayMin = Number(wp.stayMinutes || 0);
+                const isEndpoint = i === 0 || i === wpsToSave.length - 1;
+                const stayMin = isEndpoint ? 0 : Number(wp.stayMinutes ?? 0);
                 const desiredName = (wp.name || '').trim();
                 if (st?.destinationId && (stayMin > 0 || (desiredName && desiredName !== st.name))) {
                   await planningService.patchDestination(st.destinationId, {
@@ -635,24 +751,41 @@ const CreateTripScreen = () => {
                   });
                 }
               }
+            } catch (patchErr) {
+              showTripErrorAlert(
+                'Lưu ý điểm dừng',
+                patchErr,
+                'Lộ trình đã được lưu nhưng chưa cập nhật đủ tên hoặc thời gian nghỉ của một số trạm dừng.'
+              );
             }
           } else {
             const destIds: string[] = [];
+            const skippedNames: string[] = [];
             for (let i = 0; i < wpsToSave.length; i++) {
               const wp = wpsToSave[i];
+              const isEndpoint = i === 0 || i === wpsToSave.length - 1;
               const resolved = await resolveLocationIdForWaypoint(wp, resolvedPlaceIds[i]);
               if (resolved?.locationId) {
                 const forked = await planningService.forkLocation(resolved.locationId, {
                   name: wp.name || 'Điểm dừng',
-                  stayOverTime: wp.stayMinutes || 0,
+                  stayOverTime: isEndpoint ? 0 : Number(wp.stayMinutes ?? 0),
                 });
                 destIds.push(forked.destinationId);
+              } else {
+                skippedNames.push(wp.name || `Điểm ${i + 1}`);
               }
             }
             if (destIds.length >= 2) {
-              await tripService.setTripGraph(trip.id, [destIds], [false]);
+              const savedGraph = await tripService.setTripGraph(trip.id, [destIds], [false]);
+              mainBranchId = savedGraph?.branches?.[0]?.id;
               await tripService.computeStoredTravels(trip.id);
               graphSaved = true;
+              if (skippedNames.length > 0) {
+                Alert.alert(
+                  'Lưu ý điểm dừng',
+                  `Lộ trình đã lưu nhưng không xác định được mã bản đồ cho: ${skippedNames.join(', ')}. Bạn có thể bổ sung trong Chi tiết chuyến đi.`
+                );
+              }
             } else {
               Alert.alert(
                 'Lưu ý lộ trình',
@@ -660,6 +793,7 @@ const CreateTripScreen = () => {
               );
             }
           }
+
           if (graphSaved && Array.isArray(selectedRoute.polylineCoords) && selectedRoute.polylineCoords.length >= 2) {
             runtimeTripRouteCache.set(trip.id, {
               origin: selectedRoute.origin,
@@ -669,11 +803,28 @@ const CreateTripScreen = () => {
               legs: selectedRoute.legs || [],
             });
           }
+
+          // Tự động gán Trưởng đoàn và toàn bộ thành viên đã tham gia vào nhánh chính để tracking hoạt động ngay
+          if (graphSaved && mainBranchId) {
+            try {
+              const members = await tripService.getTripMembers(trip.id);
+              await assignUnassignedMembersToBranch(
+                trip.id,
+                mainBranchId,
+                members,
+                new Set([mainBranchId])
+              );
+            } catch {
+              // Pre-flight at StartTrip will retry if needed
+            }
+          }
         } catch (graphErr: unknown) {
           showTripErrorAlert(
             'Lưu ý lộ trình',
             graphErr,
-            'Chuyến đi đã được tạo nhưng chưa thể lưu lộ trình. Bạn có thể mở Chi tiết chuyến đi để thiết lập lại.'
+            graphSaved
+              ? 'Lộ trình chính đã được tạo nhưng chưa đồng bộ xong thông tin chi tiết.'
+              : 'Chuyến đi đã được tạo nhưng chưa thể lưu lộ trình. Bạn có thể mở Chi tiết chuyến đi để thiết lập lại.'
           );
         }
       }
@@ -688,6 +839,7 @@ const CreateTripScreen = () => {
         }
       }
       setCreatedInviteCode(inviteCode);
+      setInviteLinkError(!inviteCode);
       setStep(3);
     } catch (e: unknown) {
       if (isIdempotencyConflictError(e)) {
@@ -700,6 +852,7 @@ const CreateTripScreen = () => {
         message: getTripErrorMessage(e, 'Không thể tạo chuyến đi. Vui lòng thử lại.'),
       });
     } finally {
+      isCreatingRef.current = false;
       setIsCreating(false);
     }
   };
@@ -765,7 +918,7 @@ const CreateTripScreen = () => {
 
             {/* Các điểm dừng */}
             {Array.isArray(cr.stops) && cr.stops.map((s: any, idx: number) => (
-              <View key={s.place_id || idx} style={styles.timelineRow}>
+              <View key={`${s.place_id || 'stop'}_${idx}`} style={styles.timelineRow}>
                 <View style={styles.timelineLeft}>
                   <View style={[styles.timelineDot, { backgroundColor: colors.primary }]} />
                   <View style={styles.timelineLine} />
@@ -775,7 +928,7 @@ const CreateTripScreen = () => {
                     <Text style={[styles.timelineRole, { color: colors.primary }]}>Trạm {idx + 1}</Text>
                     <View style={styles.restTimeBadge}>
                       <Ionicons name="time-outline" size={11} color={colors.primaryDark} />
-                      <Text style={styles.restTimeText}>Nghỉ {s.stayMinutes || 15} phút</Text>
+                      <Text style={styles.restTimeText}>Nghỉ {s.stayMinutes ?? 15} phút</Text>
                     </View>
                   </View>
                   <Text style={styles.timelineName}>{s.name}</Text>
@@ -924,6 +1077,7 @@ const CreateTripScreen = () => {
           style={styles.createRouteBtn}
           onPress={() =>
             navigation.navigate('CreateRoute', {
+              initialTripName: tripName || route.params?.initialTripName,
               initialMembers: route.params?.initialMembers,
             })
           }
@@ -932,6 +1086,19 @@ const CreateTripScreen = () => {
           <Text style={styles.createRouteBtnText} numberOfLines={1} allowFontScaling={false}>
             Tạo lộ trình mới trên bản đồ
           </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.seeMoreBtn, { marginTop: 10 }]}
+          onPress={() => {
+            setSelectedRoute(null);
+            goNext();
+          }}
+        >
+          <Text style={styles.seeMoreBtnText} numberOfLines={1} allowFontScaling={false}>
+            Bỏ qua, chọn lộ trình sau
+          </Text>
+          <Ionicons name="chevron-forward" size={15} color={colors.primary} />
         </TouchableOpacity>
       </>
     );
@@ -1028,6 +1195,7 @@ const CreateTripScreen = () => {
           placeholderTextColor={colors.textMuted}
           value={tripName}
           onChangeText={setTripName}
+          maxLength={255}
           returnKeyType="done"
         />
 
@@ -1059,6 +1227,7 @@ const CreateTripScreen = () => {
         <CustomDateTimePickerModal
           visible={showDatePicker}
           initialDate={departureDate}
+          minDate={pickerMinDate}
           onClose={() => setShowDatePicker(false)}
           onConfirm={(selectedDate) => {
             setDepartureDate(selectedDate);
@@ -1081,7 +1250,11 @@ const CreateTripScreen = () => {
             <View style={styles.stayStepperRow}>
               <TouchableOpacity
                 style={styles.stayStepperBtn}
-                onPress={() => setStayDays(Math.max(1, stayDays - 1))}
+                onPress={() => {
+                  const next = Math.max(1, stayDays - 1);
+                  setStayDays(next);
+                  setStayNights((n) => Math.min(n, next + 1));
+                }}
                 activeOpacity={0.7}
               >
                 <Ionicons name="remove" size={16} color={colors.heading} />
@@ -1089,10 +1262,23 @@ const CreateTripScreen = () => {
               <TextInput
                 style={styles.stayNumberInput}
                 keyboardType="numeric"
-                value={String(stayDays)}
+                value={stayDaysText}
                 onChangeText={(val) => {
-                  const n = parseInt(val.replace(/[^0-9]/g, ''), 10);
-                  setStayDays(isNaN(n) ? 1 : Math.max(1, Math.min(60, n)));
+                  const cleaned = val.replace(/[^0-9]/g, '');
+                  setStayDaysText(cleaned);
+                  const n = parseInt(cleaned, 10);
+                  if (!Number.isNaN(n) && n >= 1) {
+                    const clamped = Math.min(60, n);
+                    setStayDays(clamped);
+                    setStayNights((prevN) => Math.min(prevN, clamped + 1));
+                  }
+                }}
+                onBlur={() => {
+                  const n = parseInt(stayDaysText, 10);
+                  const clamped = Number.isNaN(n) ? 1 : Math.max(1, Math.min(60, n));
+                  setStayDays(clamped);
+                  setStayDaysText(String(clamped));
+                  setStayNights((prevN) => Math.min(prevN, clamped + 1));
                 }}
               />
               <TouchableOpacity
@@ -1119,15 +1305,25 @@ const CreateTripScreen = () => {
               <TextInput
                 style={styles.stayNumberInput}
                 keyboardType="numeric"
-                value={String(stayNights)}
+                value={stayNightsText}
                 onChangeText={(val) => {
-                  const n = parseInt(val.replace(/[^0-9]/g, ''), 10);
-                  setStayNights(isNaN(n) ? 0 : Math.max(0, Math.min(60, n)));
+                  const cleaned = val.replace(/[^0-9]/g, '');
+                  setStayNightsText(cleaned);
+                  const n = parseInt(cleaned, 10);
+                  if (!Number.isNaN(n)) {
+                    setStayNights(Math.max(0, Math.min(stayDays + 1, n)));
+                  }
+                }}
+                onBlur={() => {
+                  const n = parseInt(stayNightsText, 10);
+                  const clamped = Number.isNaN(n) ? 0 : Math.max(0, Math.min(stayDays + 1, n));
+                  setStayNights(clamped);
+                  setStayNightsText(String(clamped));
                 }}
               />
               <TouchableOpacity
                 style={styles.stayStepperBtn}
-                onPress={() => setStayNights(Math.min(60, stayNights + 1))}
+                onPress={() => setStayNights(Math.min(stayDays + 1, stayNights + 1))}
                 activeOpacity={0.7}
               >
                 <Ionicons name="add" size={16} color={colors.heading} />
@@ -1206,6 +1402,7 @@ const CreateTripScreen = () => {
           placeholder="Nhớ mang áo mưa. Góp quỹ 500k/người..."
           placeholderTextColor={colors.textMuted}
           multiline
+          maxLength={3800}
           value={note}
           onChangeText={setNote}
           onFocus={() => {
@@ -1352,7 +1549,7 @@ const CreateTripScreen = () => {
                 <View style={styles.friendInfo}>
                   <Text style={styles.friendName}>@{friend.username}</Text>
                   <Text style={styles.friendUsername}>
-                    {acceptedFriendIdsRef.current.has(friend.userId) ? 'Bạn bè' : 'Thành viên nhóm'}
+                    {acceptedFriendIdsRef.current.has(friend.userId.toLowerCase()) ? 'Bạn bè' : 'Thành viên nhóm'}
                   </Text>
                 </View>
                 <View style={[styles.checkCircle, selected && styles.checkCircleActive]}>
@@ -1382,7 +1579,11 @@ const CreateTripScreen = () => {
           </View>
           <Text style={styles.successTitle}>Tạo chuyến đi thành công!</Text>
           <Text style={styles.successSub}>
-            {tripName.trim() || selectedRoute?.name || 'Chuyến đi'}, {selectedRoute?.distance || 'Chưa tính km'}
+            {tripName.trim() || selectedRoute?.name || 'Chuyến đi'},{' '}
+            {selectedRoute?.distance ||
+              (selectedRoute?.distanceKm
+                ? `${selectedRoute.distanceKm} km`
+                : 'Chưa thiết lập lộ trình')}
           </Text>
         </View>
 
@@ -1427,21 +1628,57 @@ const CreateTripScreen = () => {
               </TouchableOpacity>
             </View>
           </>
+        ) : inviteLinkError ? (
+          <View style={styles.inviteCard}>
+            <Text style={styles.inviteCardLabel}>Chưa tải được mã mời</Text>
+            <TouchableOpacity
+              style={[styles.retryBtn, { marginTop: 10 }]}
+              onPress={handleRetryInviteLink}
+              disabled={retryingInviteLink}
+            >
+              {retryingInviteLink ? (
+                <ActivityIndicator size="small" color="#FFF" />
+              ) : (
+                <Text style={styles.retryBtnText}>Tải lại mã mời</Text>
+              )}
+            </TouchableOpacity>
+          </View>
         ) : null}
 
         {/* Invited members */}
         {invitedFriends.length > 0 && (
           <View style={styles.invitedSection}>
-            <Text style={styles.invitedTitle}>Đã mời ({invitedFriends.length} người)</Text>
-            {invitedFriends.map((f) => (
-              <View key={f.userId} style={styles.invitedRow}>
-                <Avatar uri={f.avatar || null} name={f.username} size="sm" style={styles.invitedAvatar} />
-                <Text style={styles.invitedName}>@{f.username}</Text>
-                <View style={styles.invitedStatus}>
-                  <Text style={styles.invitedStatusText}>Đang chờ xác nhận</Text>
+            <Text style={styles.invitedTitle}>Thành viên chuyến đi ({invitedFriends.length} người)</Text>
+            {invitedFriends.map((f) => {
+              const outcome = memberOutcomeMap[f.userId] || 'invited';
+              const badgeLabel =
+                outcome === 'active'
+                  ? 'Đã tham gia'
+                  : outcome === 'invited'
+                    ? 'Đã gửi lời mời'
+                    : 'Chưa gửi được';
+              const badgeStyle =
+                outcome === 'failed'
+                  ? { backgroundColor: 'rgba(211,47,47,0.12)' }
+                  : outcome === 'active'
+                    ? { backgroundColor: 'rgba(46,125,50,0.12)' }
+                    : null;
+              const badgeTextStyle =
+                outcome === 'failed'
+                  ? { color: colors.danger }
+                  : outcome === 'active'
+                    ? { color: colors.success }
+                    : null;
+              return (
+                <View key={f.userId} style={styles.invitedRow}>
+                  <Avatar uri={f.avatar || null} name={f.username} size="sm" style={styles.invitedAvatar} />
+                  <Text style={styles.invitedName}>@{f.username}</Text>
+                  <View style={[styles.invitedStatus, badgeStyle]}>
+                    <Text style={[styles.invitedStatusText, badgeTextStyle]}>{badgeLabel}</Text>
+                  </View>
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
         )}
 
@@ -1450,7 +1687,15 @@ const CreateTripScreen = () => {
           style={[styles.rosterBtn, { marginBottom: 10 }]}
           onPress={() => {
             if (currentTripId) {
-              navigation.replace('TeamRoster', { tripId: currentTripId });
+              navigation.dispatch(
+                CommonActions.reset({
+                  index: 1,
+                  routes: [
+                    { name: 'Home' },
+                    { name: 'TeamRoster', params: { tripId: currentTripId } },
+                  ],
+                })
+              );
             } else {
               navigation.navigate('Home');
             }
@@ -1551,7 +1796,15 @@ const CreateTripScreen = () => {
     }
     if (step === 3) {
       if (currentTripId) {
-        navigation.replace('TripDetails', { tripId: currentTripId });
+        navigation.dispatch(
+          CommonActions.reset({
+            index: 1,
+            routes: [
+              { name: 'Home' },
+              { name: 'TripDetails', params: { tripId: currentTripId } },
+            ],
+          })
+        );
       } else {
         navigation.navigate('Home');
       }
@@ -1674,13 +1927,14 @@ const CreateTripScreen = () => {
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }}>
               {(() => {
                 const q = allTripsSearch.trim().toLowerCase();
+                const visibleTrips = trips.filter((t: any) => !t.hidden);
                 const filtered = q
-                  ? trips.filter((t: any) =>
+                  ? visibleTrips.filter((t: any) =>
                     String(t.name || '').toLowerCase().includes(q) ||
                     String(t.routeName || '').toLowerCase().includes(q) ||
                     String(t.note || '').toLowerCase().includes(q)
                   )
-                  : trips;
+                  : visibleTrips;
                 if (filtered.length === 0) {
                   return (
                     <View style={styles.modalEmptyWrap}>

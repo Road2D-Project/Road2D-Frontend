@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import tripService from '../services/api/tripService';
 import { registerOnForceLogout } from '../services/api';
 import { getTripErrorMessage } from '../utils/tripError';
+import { isSameId } from '../utils/idUtils';
 import type { CreateTripPayload, Trip } from '../types';
 
 export interface TripState {
@@ -39,11 +40,17 @@ export interface TripState {
  */
 function normalizeTripStatus(rawStatus?: string): Trip['status'] {
   const s = (rawStatus || 'PLANNING').toString().toUpperCase();
-  if (s === 'ACTIVE' || s === 'STAY') return 'ACTIVE';
+  if (s === 'STAY') return 'STAY';
+  if (s === 'ACTIVE') return 'ACTIVE';
   if (s === 'COMPLETED') return 'COMPLETED';
   if (s === 'LOCKED') return 'LOCKED';
   if (s === 'CANCELLED') return 'CANCELLED';
   return 'PLANNING';
+}
+
+function isLiveTripStatus(rawStatus?: string): boolean {
+  const s = normalizeTripStatus(rawStatus);
+  return s === 'ACTIVE' || s === 'STAY';
 }
 
 /**
@@ -56,7 +63,7 @@ function sortTrips(trips: Trip[]): Trip[] {
   return [...trips].sort((a, b) => {
     const getPriority = (status?: string) => {
       const s = normalizeTripStatus(status);
-      if (s === 'ACTIVE') return 1;
+      if (s === 'ACTIVE' || s === 'STAY') return 1;
       if (s === 'PLANNING' || s === 'LOCKED') return 2;
       if (s === 'COMPLETED') return 3;
       return 4;
@@ -121,7 +128,7 @@ export const useTripStore = create<TripState>()((set, get) => ({
       // 3. Sắp xếp: ACTIVE lên đầu, PLANNING ở giữa, COMPLETED ở cuối
       const sorted = sortTrips(mappedTrips);
 
-      const activeTrip = sorted.find((t) => normalizeTripStatus(t.status) === 'ACTIVE');
+      const activeTrip = sorted.find((t) => isLiveTripStatus(t.status));
       const activeTripId = activeTrip ? activeTrip.id : null;
       const completedTripIds = sorted
         .filter((t) => normalizeTripStatus(t.status) === 'COMPLETED')
@@ -153,13 +160,13 @@ export const useTripStore = create<TripState>()((set, get) => ({
         };
 
         set((s) => {
-          const exists = s.trips.some((t) => t.id === id);
+          const exists = s.trips.some((t) => isSameId(t.id, id));
           const newTrips = exists
-            ? s.trips.map((t) => (t.id === id ? normalizedTrip : t))
+            ? s.trips.map((t) => (isSameId(t.id, id) ? normalizedTrip : t))
             : [normalizedTrip, ...s.trips];
 
           const sorted = sortTrips(newTrips);
-          const activeTrip = sorted.find((t) => normalizeTripStatus(t.status) === 'ACTIVE');
+          const activeTrip = sorted.find((t) => isLiveTripStatus(t.status));
 
           return {
             trips: sorted,
@@ -185,7 +192,8 @@ export const useTripStore = create<TripState>()((set, get) => ({
       status: normalizeTripStatus(trip.status),
     };
     set((s) => {
-      const sorted = sortTrips([normalizedTrip, ...s.trips]);
+      const deduped = s.trips.filter((t) => !isSameId(t.id, normalizedTrip.id));
+      const sorted = sortTrips([normalizedTrip, ...deduped]);
       return {
         trips: sorted,
         currentTripId: trip.id,
@@ -228,7 +236,7 @@ export const useTripStore = create<TripState>()((set, get) => ({
     // Ràng buộc quy định: Mỗi thời điểm chỉ được phép CÓ DUY NHẤT 1 chuyến đi đang hoạt động
     const currentTrips = get().trips;
     const existingActive = currentTrips.find(
-      (t) => (normalizeTripStatus(t.status) === 'ACTIVE' || normalizeTripStatus(t.status) === 'STAY') && t.id !== id
+      (t) => isLiveTripStatus(t.status) && !isSameId(t.id, id)
     );
     if (existingActive) {
       throw new Error(
@@ -333,10 +341,7 @@ export const selectUpcomingTrips = (s: TripState) =>
   });
 
 export const selectActiveTrip = (s: TripState) =>
-  s.trips.find((t) => {
-    const st = normalizeTripStatus(t.status);
-    return st === 'ACTIVE';
-  });
+  s.trips.find((t) => isLiveTripStatus(t.status));
 
 export const selectPastTrips = (s: TripState) =>
   s.trips.filter((t) => {

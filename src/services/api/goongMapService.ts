@@ -15,8 +15,16 @@ function getPlaygroundKeyOrThrow(): string {
   return key;
 }
 
+const SYNTHETIC_PLACE_PREFIXES = ['pin_', 'loc_', 'origin_', 'dest_', 'stop_', 'custom_'];
+
+export function isSyntheticPlaceId(placeId?: string | null): boolean {
+  const trimmed = (placeId || '').trim().toLowerCase();
+  if (!trimmed) return true;
+  return SYNTHETIC_PLACE_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
 const goongHttp = axios.create({
-  timeout: 3500, // Tìm kiếm nhanh trong 3.5s, không để người dùng chờ lâu
+  timeout: 8000, // Timeout 8s phù hợp mạng di động thực tế
 });
 
 export interface PlacePrediction {
@@ -243,10 +251,21 @@ export const goongMapService = {
       const r = res.data?.result;
       if (!r) return null;
 
+      const lat = r.geometry?.location?.lat;
+      const lng = r.geometry?.location?.lng;
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng)
+      ) {
+        return null;
+      }
+
       const detail: PlaceDetail = {
         place_id: placeId,
-        lat: r.geometry?.location?.lat ?? 0,
-        lng: r.geometry?.location?.lng ?? 0,
+        lat,
+        lng,
         name: r.name ?? r.formatted_address ?? '',
         address: r.formatted_address ?? '',
       };

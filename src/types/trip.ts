@@ -61,7 +61,6 @@ export type MemberStatus = 'normal' | 'lost' | 'no_signal' | 'lost_and_no_signal
 
 /** Trạng thái lái xe realtime (utils/enum/DriveStatus.go) */
 export type DriveStatus =
-  | 'ON_ROUTE'
   | 'OnROUTE'
   | 'DEVIATED'
   | 'STOP'

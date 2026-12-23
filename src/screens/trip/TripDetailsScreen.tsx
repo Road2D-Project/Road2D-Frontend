@@ -22,10 +22,16 @@ import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/nativ
 import QRCode from 'react-native-qrcode-svg';
 import * as ImagePicker from 'expo-image-picker';
 import { LoadingScreen, ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
+import { showToast } from '../../store/useToastStore';
 
 import type { TripDetailsScreenNavigationProp, TripDetailsRouteProp } from '../../types/navigation';
 import type { Trip } from '../../types';
-import tripService, { BackendTravelResponse, BackendStopResponse } from '../../services/api/tripService';
+import tripService, {
+  BackendTravelResponse,
+  BackendStopResponse,
+  assignUnassignedMembersToBranch,
+} from '../../services/api/tripService';
 import planningService from '../../services/api/planningService';
 import chatService from '../../services/api/chatService';
 import { decodePolyline } from '../../services/api/goongMapService';
@@ -611,7 +617,7 @@ const TripDetailsScreen = () => {
       );
       setTrip((prev) => (prev ? { ...prev, coverImage: url } : null));
       useTripStore.getState().fetchTrips();
-      Alert.alert('Thành công', 'Đã cập nhật ảnh bìa chuyến đi.');
+      showToast('Đã cập nhật ảnh bìa chuyến đi');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể tải ảnh bìa', err, 'Không thể tải ảnh bìa lên lúc này.');
     } finally {
@@ -636,7 +642,7 @@ const TripDetailsScreen = () => {
               await tripService.deleteTripImage(trip.id);
               setTrip((prev) => (prev ? { ...prev, coverImage: undefined } : null));
               useTripStore.getState().fetchTrips();
-              Alert.alert('Thành công', 'Đã xoá ảnh bìa chuyến đi.');
+              showToast('Đã xoá ảnh bìa chuyến đi');
             } catch (err: unknown) {
               showTripErrorAlert('Lỗi xoá ảnh bìa', err, 'Không thể xoá ảnh bìa lúc này.');
             } finally {
@@ -681,7 +687,7 @@ const TripDetailsScreen = () => {
       const newToken = await tripService.createOrRotateInviteLink(trip.id, true);
       if (newToken) {
         setTrip((prev) => (prev ? { ...prev, inviteCode: newToken } : null));
-        Alert.alert('Đã làm mới mã mời', `Mã mời mới của chuyến đi: ${newToken}`);
+        showToast('Đã làm mới mã mời chuyến đi');
       }
     } catch (err: unknown) {
       showTripErrorAlert('Lỗi làm mới mã mời', err, 'Không thể làm mới mã mời.');
@@ -717,6 +723,7 @@ const TripDetailsScreen = () => {
     try {
       await tripService.respondJoinRequest(tripId, userId, action);
       setJoinRequests((prev) => prev.filter((r) => r.userId !== userId));
+      showToast(action === 'accept' ? 'Đã duyệt yêu cầu tham gia' : 'Đã từ chối yêu cầu');
       fetchTripDetail();
     } catch (err: unknown) {
       showTripErrorAlert(
@@ -736,7 +743,7 @@ const TripDetailsScreen = () => {
       await tripService.assignMemberToBranch(trip.id, currentUserId, targetBranchId);
       await fetchTripDetail();
       setGraphRefreshKey((k) => k + 1);
-      Alert.alert('Đã chọn nhánh', 'Nhánh di chuyển của bạn đã được cập nhật.');
+      showToast('Đã cập nhật nhánh di chuyển');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể đổi nhánh', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -763,6 +770,7 @@ const TripDetailsScreen = () => {
       }
       await fetchTripDetail();
       setGraphRefreshKey((k) => k + 1);
+      showToast('Đã đổi thứ tự điểm dừng');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể sắp xếp lại', err, 'Không thể đổi thứ tự điểm dừng.');
     } finally {
@@ -793,6 +801,7 @@ const TripDetailsScreen = () => {
       setEditingStop(null);
       await fetchTripDetail();
       setGraphRefreshKey((k) => k + 1);
+      showToast('Đã cập nhật điểm dừng');
     } catch (err: unknown) {
       showTripErrorAlert('Không thể cập nhật điểm dừng', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -832,6 +841,7 @@ const TripDetailsScreen = () => {
               }
               await fetchTripDetail();
               setGraphRefreshKey((k) => k + 1);
+              showToast('Đã xoá điểm dừng');
             } catch (err: unknown) {
               showTripErrorAlert('Không thể xoá điểm dừng', err, 'Vui lòng thử lại sau.');
             } finally {
@@ -904,14 +914,25 @@ const TripDetailsScreen = () => {
     }
   }, [trip?.id]);
 
-  // Tạo chuyến đi về: đảo ngược điểm đầu, điểm cuối, các trạm dừng thực tế từ mainWaypoints và clone thành viên
+  // Tạo chuyến đi về: đảo ngược điểm đầu, điểm cuối, các trạm dừng thực tế (giữ nguyên stayOverTime từ mainStops) và clone thành viên
   const handleCreateReturnTrip = async () => {
     if (!trip) return;
 
     const rawWaypoints =
-      mainWaypoints.length >= 2
-        ? mainWaypoints
-        : trip.waypoints || (trip as any).route?.waypoints || [];
+      mainStops.length >= 2
+        ? mainStops.map((s) => ({
+          id: s.destinationId,
+          place_id: s.destinationId,
+          locationId: (s as { locationId?: string }).locationId,
+          name: s.name,
+          address: s.name,
+          lat: s.lat,
+          lng: s.lng,
+          stayMinutes: typeof s.stayOverTime === 'number' ? s.stayOverTime : 15,
+        }))
+        : mainWaypoints.length >= 2
+          ? mainWaypoints
+          : trip.waypoints || (trip as any).route?.waypoints || [];
     let originDetail = null;
     let destDetail = null;
     let stopWaypoints: any[] = [];
@@ -940,7 +961,7 @@ const TripDetailsScreen = () => {
         lng: oldStart.lng,
       };
 
-      // Đảo ngược thứ tự các trạm dừng ở giữa
+      // Đảo ngược thứ tự các trạm dừng ở giữa (giữ đúng stayMinutes thật)
       if (rawWaypoints.length > 2) {
         const intermediateStops = rawWaypoints.slice(1, -1);
         stopWaypoints = [...intermediateStops].reverse().map((w: any, idx: number) => ({
@@ -950,7 +971,7 @@ const TripDetailsScreen = () => {
           address: w.address || w.name || '',
           lat: w.lat,
           lng: w.lng,
-          stayMinutes: w.stayMinutes || 15,
+          stayMinutes: typeof w.stayMinutes === 'number' ? w.stayMinutes : 15,
         }));
       }
     } else {
@@ -1028,6 +1049,53 @@ const TripDetailsScreen = () => {
       onConfirm: async () => {
         setIsActionLoading(true);
         try {
+          // Pre-flight check bắt buộc trước khi kích hoạt chuyến (vì Backend khoá route & roster sau khi ACTIVE)
+          let graph = await tripService.getTripGraph(trip.id);
+          const freshMembers = await tripService.getTripMembers(trip.id);
+          const mainBranch = graph?.branches?.[0];
+          if (!graph || !mainBranch || !Array.isArray(mainBranch.stops) || mainBranch.stops.length < 2) {
+            setConfirmModal({
+              visible: true,
+              type: 'error',
+              title: 'Chưa có lộ trình hợp lệ',
+              message:
+                'Chuyến đi chưa có đủ điểm xuất phát và điểm đến trên tuyến chính. Vui lòng thiết lập lộ trình trước khi xuất phát.',
+              confirmText: 'Đã hiểu',
+            });
+            return;
+          }
+
+          // Kiểm tra xem mọi chặng trên các nhánh có đủ polyline đã tính chưa; nếu thiếu thì tự động tính trước khi start
+          const branchesList = graph.branches;
+          const needsCompute = branchesList.some((b) => {
+            const stopCount = Array.isArray(b.stops) ? b.stops.length : 0;
+            if (stopCount < 2) return false;
+            const hopCount = stopCount - 1;
+            if (!Array.isArray(b.travels) || b.travels.length < hopCount) return true;
+            for (let i = 0; i < hopCount; i++) {
+              if (!b.travels[i]?.polyline) return true;
+            }
+            return false;
+          });
+
+          if (needsCompute) {
+            await tripService.computeStoredTravels(trip.id);
+            const refreshedGraph = await tripService.getTripGraph(trip.id);
+            if (refreshedGraph?.branches?.length) {
+              graph = refreshedGraph;
+            }
+          }
+
+          // Tự động gán toàn bộ thành viên chưa có nhánh (hoặc trỏ vào UUID cũ) về nhánh chính trước khi khoá roster
+          const targetMainBranchId = graph?.branches?.[0]?.id || mainBranch.id;
+          const validBranchIds = new Set((graph?.branches || branchesList).map((b) => b.id).filter(Boolean));
+          await assignUnassignedMembersToBranch(
+            trip.id,
+            targetMainBranchId,
+            freshMembers,
+            validBranchIds
+          );
+
           await updateTripStatus(trip.id, 'ACTIVE');
           setTrip((prev) => (prev ? { ...prev, status: 'ACTIVE' } : null));
           setConfirmModal((prev) => ({ ...prev, visible: false }));
@@ -1634,6 +1702,7 @@ const TripDetailsScreen = () => {
                   coords: b.coords || [],
                 }))}
                 interactive={true}
+                showFocusRouteButton
                 variant="default"
               />
               <View style={styles.branchMapOverlayTag}>
@@ -2392,6 +2461,7 @@ const TripDetailsScreen = () => {
             )}
           </View>
         </View>
+        <AppToast inModal active={showNoticeModal} />
       </Modal>
 
       {/* ── Modal Xin tham gia chuyến đi công khai (POST /v1/trips/:id/join) ── */}

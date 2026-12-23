@@ -73,12 +73,22 @@ export interface ListConversationLinksResponse {
   nextCursor?: string;
 }
 
+export interface PollVoter {
+  userId: string;
+  name?: string;
+  username?: string;
+  nickname?: string;
+  avatarUrl?: string | null;
+  votedAt?: string;
+}
+
 export interface PollOption {
   id: string;
   kind?: string;
   label: string;
   position?: number;
   voteCount: number;
+  voters?: PollVoter[];
 }
 
 export interface PollResult {

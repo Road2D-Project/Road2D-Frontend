@@ -318,10 +318,13 @@ const authService = {
    * Refresh access token.
    * POST /auth/user/refresh
    */
-  refreshToken: async (refreshToken: string): Promise<{ access_token: string }> => {
+  refreshToken: async (
+    refreshToken: string
+  ): Promise<{ access_token: string; refresh_token?: string }> => {
     const response = await apiClient.post<any>('/auth/user/refresh', { refreshToken });
     return {
       access_token: response.data?.accessToken || response.data?.access_token || '',
+      refresh_token: response.data?.refreshToken || response.data?.refresh_token || undefined,
     };
   },
 

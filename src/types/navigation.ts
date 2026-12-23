@@ -33,6 +33,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { CompositeNavigationProp, RouteProp } from '@react-navigation/native';
 import type { PostItem } from '../services/api/socialService';
+import type { ExploreComboTrip } from '../services/api/exploreService';
 
 // ─────────────────────────────────────────────
 // Root Stack (NativeStack)
@@ -93,7 +94,7 @@ export type RootStackParamList = {
 // ─────────────────────────────────────────────
 export type TabParamList = {
   TabHome: undefined;
-  TabMap: undefined;
+  TabMap: { previewCombo?: ExploreComboTrip; previewNonce?: number } | undefined;
   TabCommunity: undefined;
   TabChat: undefined;
   TabProfile: undefined;
@@ -159,3 +160,4 @@ export type ScanQRRouteProp = RouteProp<RootStackParamList, 'ScanQR'>;
 export type CreateBranchRouteProp = RouteProp<RootStackParamList, 'CreateBranch'>;
 export type NotificationRouteProp = RouteProp<RootStackParamList, 'Notification'>;
 export type FriendsRouteProp = RouteProp<RootStackParamList, 'Friends'>;
+export type ExploreMapRouteProp = RouteProp<TabParamList, 'TabMap'>;

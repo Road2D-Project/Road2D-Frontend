@@ -20,7 +20,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { ListLoadingState } from '../../components/common/LoadingScreen';
+import { AppToast } from '../../components/common/AppToast';
 import { Avatar } from '../../components/ui/Avatar';
+import { showToast } from '../../store/useToastStore';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList, TeamRosterRouteProp } from '../../types/navigation';
@@ -193,6 +195,7 @@ const TeamRosterScreen = () => {
           useTripStore.getState().removeTripMember(tripId, memberToKick.userId);
           // 3. Đóng modal ngay khi xong để người dùng nhìn thấy danh sách và số lượng mới ngay
           setConfirmModal((prev) => ({ ...prev, visible: false }));
+          showToast('Đã xoá thành viên khỏi đoàn');
         } catch (err: unknown) {
           setConfirmModal({
             visible: true,
@@ -219,10 +222,15 @@ const TeamRosterScreen = () => {
       setShowNicknameModal(false);
       setNicknameTargetMember(null);
       await fetchMembers();
+      let syncFailed = false;
       try {
         await useTripStore.getState().fetchTrips();
       } catch (syncErr: unknown) {
+        syncFailed = true;
         showTripErrorAlert('Đã lưu biệt danh', syncErr, 'Đã đổi biệt danh nhưng chưa thể đồng bộ danh sách chuyến đi.');
+      }
+      if (!syncFailed) {
+        showToast('Đã cập nhật biệt danh');
       }
     } catch (err: unknown) {
       showTripErrorAlert('Không thể đổi biệt danh', err, 'Không thể cập nhật biệt danh.');
@@ -258,7 +266,7 @@ const TeamRosterScreen = () => {
     setInvitingUserIds((prev) => [...prev, friend.userId]);
     try {
       await tripService.inviteTripMember(tripId, friend.userId);
-      Alert.alert('Đã gửi lời mời', `Đã mời @${friend.username} tham gia chuyến đi.`);
+      showToast(`Đã gửi lời mời tới @${friend.username}`);
       setFriendsList((prev) => prev.filter((f) => f.userId !== friend.userId));
       await fetchMembers();
     } catch (err: unknown) {
@@ -746,6 +754,7 @@ const TeamRosterScreen = () => {
             </TouchableOpacity>
           </View>
         </View>
+        <AppToast inModal active={showInviteModal} />
       </Modal>
     </SafeAreaView>
   );

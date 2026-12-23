@@ -19,6 +19,7 @@ import type { NotificationScreenNavigationProp } from '../../types/navigation';
 import tripService, { TripInvitationItem } from '../../services/api/tripService';
 import friendService, { FriendRequestItem } from '../../services/api/friendService';
 import { useTripStore } from '../../store/useTripStore';
+import { showToast } from '../../store/useToastStore';
 import {
   copyOrShareErrorReport,
   getApiErrorMessage,
@@ -111,6 +112,8 @@ const NotificationScreen = () => {
           },
           { text: 'Đóng' },
         ]);
+      } else {
+        showToast('Đã từ chối lời mời chuyến đi');
       }
     } catch (err: unknown) {
       showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời chuyến đi.');
@@ -125,6 +128,11 @@ const NotificationScreen = () => {
     try {
       await friendService.respondFriendRequest(req.userId, action);
       setFriendRequests((prev) => prev.filter((item) => item.userId !== req.userId));
+      showToast(
+        action === 'accept'
+          ? 'Đã chấp nhận lời mời kết bạn'
+          : 'Đã từ chối lời mời kết bạn'
+      );
     } catch (err: unknown) {
       showErrorAlert('Không thể phản hồi lời mời', err, 'Không thể phản hồi lời mời kết bạn.');
     } finally {

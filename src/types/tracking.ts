@@ -155,6 +155,62 @@ export interface TrackingOnLeaveFrame {
   payload: string;
 }
 
+/**
+ * Snapshot redirect payload from module/tracking/model/TripCheckpoint.go.
+ * Backend serializes origin & target using PascalCase (no JSON tags).
+ */
+export interface TrackingSnapshotRedirect {
+  generation?: number;
+  reason?: RedirectReason | string;
+  retries?: number;
+  hop?: number;
+  origin?: { Lat?: number; Lng?: number; lat?: number; lng?: number };
+  target?: {
+    DestinationID?: string;
+    Name?: string;
+    Latitude?: number;
+    Longitude?: number;
+    Order?: number;
+    destinationId?: string;
+    name?: string;
+    lat?: number;
+    lng?: number;
+  };
+  polyline?: string;
+  distanceM?: number;
+  durationS?: number;
+  requestedAt?: string;
+  retryAt?: string;
+  pending?: boolean;
+  failed?: boolean;
+}
+
+export interface TrackingSnapshotRider {
+  trackingStatus: DriveStatus | string;
+  branchId?: string;
+  hopIndex?: number;
+  lat?: number;
+  lng?: number;
+  lives?: number;
+  immuneUntil?: string;
+  connectionStatus?: ConnectionStatus | string;
+  observedAt?: string;
+  awaitingFreshPosition?: boolean;
+  redirect?: TrackingSnapshotRedirect;
+}
+
+export interface TrackingSnapshotPayload {
+  tripId: string;
+  revision?: number;
+  status: 'active' | 'stay' | 'completed' | string;
+  riders?: Record<string, TrackingSnapshotRider>;
+}
+
+export interface TrackingSnapshotFrame {
+  type: 'tracking.snapshot';
+  payload: TrackingSnapshotPayload;
+}
+
 export type TrackingInboundFrame =
   | RiderPositionFrame
   | OffRouteFrame
@@ -165,7 +221,8 @@ export type TrackingInboundFrame =
   | PresenceFrame
   | SystemErrorFrame
   | TrackingSuccessFrame
-  | TrackingOnLeaveFrame;
+  | TrackingOnLeaveFrame
+  | TrackingSnapshotFrame;
 
 /**
  * Outbound client-to-server payload for "tracking.position"
@@ -190,6 +247,10 @@ export type TrackingOutboundFrame =
   | {
       type: 'tracking.userStayPublic';
       payload: boolean;
+    }
+  | {
+      type: 'tracking.resync';
+      payload: Record<string, never>;
     };
 
 export type MemberStatus = 'normal' | 'lost' | 'no_signal' | 'lost_and_no_signal';

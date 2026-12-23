@@ -28,6 +28,7 @@ import { ResilientImage } from '../../components/common/ResilientImage';
 import { Avatar } from '../../components/ui/Avatar';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTripStore } from '../../store/useTripStore';
+import { showToast } from '../../store/useToastStore';
 import { isSameId, isLeaderRole, normalizeTripStatus } from '../../utils/idUtils';
 import {
   encodeLocationMessage,
@@ -41,6 +42,8 @@ import chatService, {
   ChatMessageAsset,
   ConversationSummary,
   PollItem,
+  PollOption,
+  PollVoter,
   buildChatWsUrl,
 } from '../../services/api/chatService';
 import tripService from '../../services/api/tripService';
@@ -88,6 +91,7 @@ const ConversationScreen = () => {
   const { chatId, chatName, tripId: initialTripId, memberCount: initialMemberCount } = route.params;
 
   const currentUserId = useAuthStore((s) => s.user?.id || '');
+  const currentUser = useAuthStore((s) => s.user);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const lastTypingEmitRef = useRef(0);
 
@@ -129,6 +133,11 @@ const ConversationScreen = () => {
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
   const [pollDurationHours, setPollDurationHours] = useState<number>(24);
   const [creatingPoll, setCreatingPoll] = useState(false);
+  const [voterModalData, setVoterModalData] = useState<{
+    pollQuestion: string;
+    option: PollOption;
+    voters: PollVoter[];
+  } | null>(null);
 
   // Share Location Modal state
   const [locationModalVisible, setLocationModalVisible] = useState(false);
@@ -302,7 +311,7 @@ const ConversationScreen = () => {
           .then((list) => {
             const map: Record<string, TripMember> = {};
             list.forEach((m) => {
-              if (m.userId) map[m.userId] = m;
+              if (m.userId) map[m.userId.toLowerCase()] = m;
             });
             setMembersByUserId(map);
           })
@@ -451,6 +460,7 @@ const ConversationScreen = () => {
         setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
         setEditingMsg(null);
         setInputText('');
+        showToast('Đã chỉnh sửa tin nhắn');
       } else {
         const signature = JSON.stringify({
           text: trimmed,
@@ -551,6 +561,7 @@ const ConversationScreen = () => {
                 m.id === msg.id ? { ...m, text: undefined, assets: [], deletedAt: new Date().toISOString() } : m
               )
             );
+            showToast('Đã thu hồi tin nhắn');
           } catch (err: unknown) {
             showErrorAlert('Không thể thu hồi', err, 'Vui lòng thử lại.');
           }
@@ -560,7 +571,7 @@ const ConversationScreen = () => {
   };
 
   const handleVoteOption = async (poll: PollItem, optionId: string) => {
-    if (!poll.canVote || poll.status !== 'open' || busyPollId) return;
+    if (!poll.canVote || poll.status !== 'open' || poll.isExpired || busyPollId) return;
     setBusyPollId(poll.id);
     try {
       const updated =
@@ -598,6 +609,7 @@ const ConversationScreen = () => {
               setMessages((prev) =>
                 prev.map((m) => (m.poll?.id === updated.id ? { ...m, poll: updated } : m))
               );
+              showToast(mode === 'close' ? 'Đã chốt bình chọn' : 'Đã huỷ bình chọn');
             } catch (err: unknown) {
               showErrorAlert('Lỗi cập nhật bình chọn', err, 'Vui lòng thử lại.');
             } finally {
@@ -651,6 +663,7 @@ const ConversationScreen = () => {
       setPollOptions(['', '']);
       await loadConversationData(true);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+      showToast('Đã tạo cuộc bình chọn');
     } catch (err: unknown) {
       showErrorAlert('Không thể tạo bình chọn', err, 'Vui lòng thử lại sau.');
     } finally {
@@ -750,51 +763,180 @@ const ConversationScreen = () => {
     return map;
   }, [messages]);
 
-  const renderPollBubble = (poll: PollItem) => {
+  const getOptionVoters = useCallback(
+    (poll: PollItem, opt: PollOption): PollVoter[] => {
+      if (Array.isArray(opt.voters) && opt.voters.length > 0) {
+        const sorted = [...opt.voters].sort((a, b) => {
+          const ta = a.votedAt ? Date.parse(a.votedAt) : 0;
+          const tb = b.votedAt ? Date.parse(b.votedAt) : 0;
+          return tb - ta;
+        });
+        return sorted.map((v) => {
+          const member = v.userId ? membersByUserId[v.userId.toLowerCase()] : undefined;
+          const isMe = Boolean(v.userId && isSameId(v.userId, currentUserId));
+          return {
+            userId: v.userId,
+            name:
+              v.nickname ||
+              v.name ||
+              member?.nickname ||
+              member?.name ||
+              (isMe ? currentUser?.name || currentUser?.username : undefined) ||
+              v.username ||
+              'Thành viên',
+            username: v.username || member?.username,
+            avatarUrl:
+              v.avatarUrl ||
+              member?.avatar ||
+              (isMe ? currentUser?.avatar : undefined) ||
+              null,
+            votedAt: v.votedAt,
+          };
+        });
+      }
+
+      if (poll.viewerOptionId === opt.id && currentUserId) {
+        const meMember = membersByUserId[currentUserId.toLowerCase()];
+        return [
+          {
+            userId: currentUserId,
+            name:
+              meMember?.nickname ||
+              meMember?.name ||
+              currentUser?.name ||
+              currentUser?.username ||
+              'Bạn',
+            username: meMember?.username || currentUser?.username,
+            avatarUrl: meMember?.avatar || currentUser?.avatar || null,
+          },
+        ];
+      }
+
+      return [];
+    },
+    [membersByUserId, currentUserId, currentUser]
+  );
+
+  const renderPollCard = (poll: PollItem, senderName: string, createdTime: string) => {
     const isOpen = poll.status === 'open' && !poll.isExpired;
+    const statusLabel =
+      poll.status === 'cancelled' ? 'Đã huỷ' : isOpen ? 'Đang mở' : 'Đã đóng';
+
     return (
-      <View style={styles.pollCard}>
-        <View style={styles.pollHeaderRow}>
-          <Ionicons name="stats-chart" size={15} color={colors.primary} style={{ marginRight: 6 }} />
-          <Text style={styles.pollStatusBadge}>
-            {poll.status === 'cancelled' ? 'Đã huỷ' : isOpen ? 'Đang mở' : 'Đã đóng'}
-          </Text>
-        </View>
-        <Text style={styles.pollQuestion}>{poll.question}</Text>
-
-        {poll.options.map((opt) => {
-          const total = Math.max(1, poll.totalVotes || 0);
-          const pct = poll.totalVotes > 0 ? Math.round((opt.voteCount / total) * 100) : 0;
-          const isPicked = poll.viewerOptionId === opt.id;
-          return (
-            <TouchableOpacity
-              key={opt.id}
-              style={[styles.pollOptionBtn, isPicked && styles.pollOptionBtnPicked]}
-              disabled={!isOpen || !poll.canVote || busyPollId === poll.id}
-              onPress={() => handleVoteOption(poll, opt.id)}
-              activeOpacity={0.8}
-            >
-              <View style={[styles.pollProgressFill, { width: `${pct}%` }]} />
-              <Text style={[styles.pollOptionLabel, isPicked && { fontWeight: '700' }]} numberOfLines={2}>
-                {opt.label}
-              </Text>
-              <Text style={styles.pollOptionCount}>{opt.voteCount}</Text>
-            </TouchableOpacity>
-          );
-        })}
-
-        <View style={styles.pollFooterRow}>
-          <Text style={styles.pollTotalText}>{poll.totalVotes} lượt bình chọn</Text>
-          {isOpen && poll.canManage && (
-            <View style={{ flexDirection: 'row', gap: 12 }}>
-              <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'close')}>
-                <Text style={styles.pollManageLink}>Chốt</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'cancel')}>
-                <Text style={[styles.pollManageLink, { color: colors.danger }]}>Huỷ</Text>
-              </TouchableOpacity>
+      <View style={styles.pollOuterWrap}>
+        <View style={styles.pollCard}>
+          <View style={styles.pollHeaderRow}>
+            <View style={styles.pollHeaderLeft}>
+              <Ionicons name="stats-chart" size={16} color={colors.primary} style={{ marginRight: 6 }} />
+              <Text style={styles.pollStatusBadge}>{statusLabel}</Text>
             </View>
-          )}
+            <Text style={styles.pollHeaderMeta} numberOfLines={1}>
+              {senderName}, {formatMsgTime(createdTime)}
+            </Text>
+          </View>
+
+          <Text style={styles.pollQuestion}>{poll.question}</Text>
+
+          {poll.options.map((opt) => {
+            const total = Math.max(1, poll.totalVotes || 0);
+            const pct = poll.totalVotes > 0 ? Math.round((opt.voteCount / total) * 100) : 0;
+            const isPicked = poll.viewerOptionId === opt.id;
+            const resolvedVoters = getOptionVoters(poll, opt);
+            const previewVoters = resolvedVoters.slice(0, 4);
+            const extraCount = Math.max(0, (opt.voteCount || 0) - previewVoters.length);
+            const canVoteOption = isOpen && poll.canVote && busyPollId !== poll.id;
+
+            return (
+              <View key={opt.id} style={styles.pollOptionBtn}>
+                <View style={[styles.pollProgressFill, { width: `${pct}%` }]} />
+
+                {/* Vùng trái: dấu tròn radio + nội dung phương án để bấm bình chọn */}
+                <TouchableOpacity
+                  style={styles.pollOptionVoteArea}
+                  disabled={!canVoteOption}
+                  onPress={() => handleVoteOption(poll, opt.id)}
+                  activeOpacity={0.75}
+                >
+                  <View style={[styles.pollRadioOuter, isPicked && styles.pollRadioOuterPicked]}>
+                    {isPicked ? <View style={styles.pollRadioInnerDot} /> : null}
+                  </View>
+                  <Text
+                    style={[styles.pollOptionLabel, isPicked && styles.pollOptionLabelPicked]}
+                    numberOfLines={2}
+                  >
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Vùng phải: tối đa 4 avatar người chọn mới nhất + mũi tên xem danh sách (không text) */}
+                <TouchableOpacity
+                  style={styles.pollOptionVotersArea}
+                  activeOpacity={0.7}
+                  onPress={() =>
+                    setVoterModalData({
+                      pollQuestion: poll.question,
+                      option: opt,
+                      voters: resolvedVoters,
+                    })
+                  }
+                  hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
+                  accessibilityLabel={`Xem người đã bình chọn ${opt.label}`}
+                >
+                  {previewVoters.length > 0 && (
+                    <View style={styles.pollAvatarStack}>
+                      {previewVoters.map((voter, vIdx) => (
+                        <View
+                          key={`${opt.id}_${voter.userId}_${vIdx}`}
+                          style={[
+                            styles.pollVoterAvatarWrap,
+                            vIdx > 0 && { marginLeft: -7 },
+                          ]}
+                        >
+                          <Avatar
+                            uri={voter.avatarUrl || null}
+                            name={voter.name || 'Thành viên'}
+                            size="xs"
+                          />
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                  {extraCount > 0 && (
+                    <View
+                      style={[
+                        styles.pollExtraCountPill,
+                        previewVoters.length > 0 && { marginLeft: -6 },
+                      ]}
+                    >
+                      <Text style={styles.pollExtraCountText}>
+                        {previewVoters.length > 0 ? `+${extraCount}` : `${extraCount}`}
+                      </Text>
+                    </View>
+                  )}
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={colors.textSecondary}
+                    style={{ marginLeft: 4 }}
+                  />
+                </TouchableOpacity>
+              </View>
+            );
+          })}
+
+          <View style={styles.pollFooterRow}>
+            <Text style={styles.pollTotalText}>{poll.totalVotes} lượt bình chọn</Text>
+            {isOpen && poll.canManage && (
+              <View style={{ flexDirection: 'row', gap: 14 }}>
+                <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'close')}>
+                  <Text style={styles.pollManageLink}>Chốt</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => handleCloseOrCancelPoll(poll, 'cancel')}>
+                  <Text style={[styles.pollManageLink, { color: colors.danger }]}>Huỷ</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
         </View>
       </View>
     );
@@ -826,7 +968,6 @@ const ConversationScreen = () => {
                 onPress={() =>
                   setPreviewAsset({
                     url: asset.url,
-                    assetName: asset.assetName,
                     contentType: asset.contentType,
                     subtitle,
                   })
@@ -839,7 +980,7 @@ const ConversationScreen = () => {
                   style={{ marginRight: 8 }}
                 />
                 <Text style={[styles.msgAudioLabel, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
-                  {asset.assetName || 'Đoạn âm thanh'}
+                  Đoạn âm thanh
                 </Text>
               </TouchableOpacity>
             );
@@ -858,7 +999,6 @@ const ConversationScreen = () => {
                 setPreviewAsset({
                   url: asset.url,
                   assetId: asset.assetId,
-                  assetName: asset.assetName,
                   contentType: asset.contentType,
                   subtitle,
                 })
@@ -868,7 +1008,7 @@ const ConversationScreen = () => {
                 <View style={styles.msgVideoTile}>
                   <Ionicons name="play-circle" size={34} color="#FFFFFF" />
                   <Text style={styles.msgVideoLabel} numberOfLines={1}>
-                    {asset.assetName || 'Video'}
+                    Video
                   </Text>
                 </View>
               ) : (
@@ -902,6 +1042,14 @@ const ConversationScreen = () => {
         setActionMsg(msg);
       }
     };
+
+    if (!isDeleted && msg.kind === 'poll' && msg.poll) {
+      return (
+        <View key={msg.id}>
+          {renderPollCard(msg.poll, senderName, msg.createdTime)}
+        </View>
+      );
+    }
 
     if (hasMedia && msg.kind !== 'poll') {
       return (
@@ -1021,8 +1169,6 @@ const ConversationScreen = () => {
             <Text style={[styles.deletedText, isMe && { color: 'rgba(255,255,255,0.78)' }]}>
               Tin nhắn đã bị thu hồi
             </Text>
-          ) : msg.kind === 'poll' && msg.poll ? (
-            renderPollBubble(msg.poll)
           ) : hasText ? (
             (() => {
               const sharedLoc = parseLocationMessage(msg.text);
@@ -1570,6 +1716,86 @@ const ConversationScreen = () => {
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* Modal danh sách người đã bình chọn 1 phương án */}
+      <Modal
+        visible={Boolean(voterModalData)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setVoterModalData(null)}
+      >
+        <View style={styles.voterModalOverlay}>
+          <View style={styles.voterModalCard}>
+            <View style={styles.pollModalHeader}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={styles.sheetTitle} numberOfLines={2}>
+                  {voterModalData?.option.label || 'Danh sách bình chọn'}
+                </Text>
+                <Text style={styles.voterModalSubtitle}>
+                  {voterModalData?.option.voteCount ?? 0} lượt bình chọn
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setVoterModalData(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={{ maxHeight: 340, marginTop: 8 }}
+            >
+              {voterModalData && voterModalData.voters.length > 0 ? (
+                voterModalData.voters.map((voter, idx) => (
+                  <View key={`${voter.userId}_${idx}`} style={styles.voterRow}>
+                    <Avatar
+                      uri={voter.avatarUrl || null}
+                      name={voter.name || 'Thành viên'}
+                      size="sm"
+                    />
+                    <View style={styles.voterInfo}>
+                      <Text style={styles.voterName} numberOfLines={1}>
+                        {voter.name || 'Thành viên'}
+                      </Text>
+                      {voter.votedAt ? (
+                        <Text style={styles.voterTime} numberOfLines={1}>
+                          {formatMsgTime(voter.votedAt)}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                ))
+              ) : null}
+
+              {voterModalData && (voterModalData.option.voteCount || 0) === 0 ? (
+                <View style={styles.voterEmptyWrap}>
+                  <Ionicons name="people-outline" size={30} color={colors.textMuted} />
+                  <Text style={styles.voterEmptyText}>
+                    Chưa có thành viên nào chọn phương án này.
+                  </Text>
+                </View>
+              ) : null}
+
+              {voterModalData &&
+                (voterModalData.option.voteCount || 0) > voterModalData.voters.length ? (
+                <View style={styles.voterNoticeBox}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={16}
+                    color={colors.textSecondary}
+                    style={{ marginRight: 6 }}
+                  />
+                  <Text style={styles.voterNoticeText}>
+                    Còn {(voterModalData.option.voteCount || 0) - voterModalData.voters.length} lượt bình chọn khác chưa có chi tiết thành viên từ máy chủ.
+                  </Text>
+                </View>
+              ) : null}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* Modal Chia sẻ vị trí */}
       <Modal
         visible={locationModalVisible}
@@ -2009,47 +2235,64 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-end',
   },
   msgTimeMe: { color: 'rgba(255,255,255,0.78)' },
+  pollOuterWrap: {
+    width: '100%',
+    alignItems: 'center',
+    marginVertical: 12,
+    paddingHorizontal: 6,
+  },
   pollCard: {
-    minWidth: 215,
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
+    width: '96%',
+    maxWidth: 420,
+    backgroundColor: colors.card,
+    borderRadius: 18,
+    padding: 16,
+    shadowColor: '#3E2723',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    elevation: 3,
   },
   pollHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 5,
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  pollHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pollHeaderMeta: {
+    fontSize: 11.5,
+    color: colors.textMuted,
+    marginLeft: 8,
+    flexShrink: 1,
   },
   pollStatusBadge: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: colors.primary,
   },
   pollQuestion: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
+    lineHeight: 22,
     color: colors.heading,
-    marginBottom: 8,
+    marginBottom: 12,
   },
   pollOptionBtn: {
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: colors.card,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginBottom: 6,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    minHeight: 48,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    marginBottom: 8,
     overflow: 'hidden',
-  },
-  pollOptionBtnPicked: {
-    borderColor: colors.primary,
   },
   pollProgressFill: {
     position: 'absolute',
@@ -2058,31 +2301,164 @@ const styles = StyleSheet.create({
     bottom: 0,
     backgroundColor: 'rgba(205, 133, 84, 0.16)',
   },
-  pollOptionLabel: {
-    fontSize: 13,
-    color: colors.textPrimary,
+  pollOptionVoteArea: {
     flex: 1,
-    marginRight: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 12,
   },
-  pollOptionCount: {
-    fontSize: 12,
+  pollRadioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  pollRadioOuterPicked: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
+  },
+  pollRadioInnerDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#FFFFFF',
+  },
+  pollOptionLabel: {
+    fontSize: 14.5,
+    color: colors.textPrimary,
+    fontWeight: '500',
+    flex: 1,
+  },
+  pollOptionLabelPicked: {
     fontWeight: '700',
-    color: colors.primary,
+    color: colors.heading,
+  },
+  pollOptionVotersArea: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 8,
+    paddingRight: 10,
+    paddingVertical: 12,
+  },
+  pollAvatarStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pollVoterAvatarWrap: {
+    width: 27,
+    height: 27,
+    borderRadius: 13.5,
+    borderWidth: 1.5,
+    borderColor: colors.card,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  pollExtraCountPill: {
+    minWidth: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.borderLight,
+    borderWidth: 1.5,
+    borderColor: colors.card,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pollExtraCountText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.heading,
   },
   pollFooterRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 2,
+    marginTop: 6,
   },
   pollTotalText: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     color: colors.textSecondary,
+    fontWeight: '500',
   },
   pollManageLink: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     color: colors.primary,
+  },
+  voterModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  voterModalCard: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: colors.card,
+    borderRadius: 20,
+    padding: 18,
+    overflow: 'hidden',
+  },
+  voterModalSubtitle: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  voterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  voterInfo: {
+    flex: 1,
+    marginLeft: 10,
+  },
+  voterName: {
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: colors.heading,
+  },
+  voterTime: {
+    fontSize: 12,
+    color: colors.textMuted,
+    marginTop: 1,
+  },
+  voterEmptyWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 24,
+    gap: 8,
+  },
+  voterEmptyText: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    textAlign: 'center',
+  },
+  voterNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 10,
+  },
+  voterNoticeText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.textSecondary,
   },
   typingBanner: {
     paddingHorizontal: 16,

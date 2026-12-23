@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TextInput,
   TouchableOpacity,
-  Image,
   ScrollView,
   Platform,
   ActivityIndicator,
@@ -23,8 +22,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import type { ExploreMapScreenNavigationProp } from '../../types/navigation';
+import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
+import type { ExploreMapScreenNavigationProp, ExploreMapRouteProp } from '../../types/navigation';
 import { colors } from '../../theme/colors';
 import { SharedGoongMap, MapWaypoint } from '../../components/map/SharedGoongMap';
 import { CardScrimGradient, TerracottaCoverGradient } from '../../components/common/SvgGradientOverlay';
@@ -376,6 +375,7 @@ const ComboCard = React.memo(
 
 const ExploreMapScreen = () => {
   const navigation = useNavigation<ExploreMapScreenNavigationProp>();
+  const route = useRoute<ExploreMapRouteProp>();
   const mapRef = useRef<any>(null);
   const sheetScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const isMountedRef = useRef(true);
@@ -549,6 +549,7 @@ const ExploreMapScreen = () => {
   const [selectedCombo, setSelectedCombo] = useState<ExploreComboTrip | null>(null);
   const [spotlightComboId, setSpotlightComboId] = useState<string | null>(null);
   const [previewRouteCoords, setPreviewRouteCoords] = useState<[number, number][]>([]);
+  const [previewRouteComboId, setPreviewRouteComboId] = useState<string | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -556,8 +557,30 @@ const ExploreMapScreen = () => {
   const didAutoSpotlightThisFocusRef = useRef(false);
   const userDismissedSpotlightRef = useRef(false);
   const lastSpotlightIdRef = useRef<string | null>(null);
+  const handledPreviewNonceRef = useRef<number | null>(null);
+  const pinnedIncomingComboRef = useRef<ExploreComboTrip | null>(null);
   const combosCountRef = useRef(0);
   combosCountRef.current = combos.length;
+
+  const mergePinnedIncomingCombo = useCallback(
+    (items: ExploreComboTrip[], pinned: ExploreComboTrip | null): ExploreComboTrip[] => {
+      if (!pinned) return items;
+      const pinnedPostId = pinned.postId?.toLowerCase();
+      const pinnedTripId = pinned.tripId?.toLowerCase();
+      const filtered = items.filter((item) => {
+        if (item.id === pinned.id) return false;
+        if (pinnedPostId && item.postId && item.postId.toLowerCase() === pinnedPostId) {
+          return false;
+        }
+        if (pinnedTripId && item.tripId && item.tripId.toLowerCase() === pinnedTripId) {
+          return false;
+        }
+        return true;
+      });
+      return [pinned, ...filtered];
+    },
+    []
+  );
 
   // Keyboard tracking
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -585,7 +608,8 @@ const ExploreMapScreen = () => {
     try {
       const result = await exploreService.fetchExploreCombos();
       if (!isMountedRef.current) return;
-      setCombos(result.items);
+      const pinned = pinnedIncomingComboRef.current;
+      setCombos(mergePinnedIncomingCombo(result.items, pinned));
       setLoadingCombos(false);
       setRefreshing(false);
 
@@ -594,7 +618,13 @@ const ExploreMapScreen = () => {
         void exploreService
           .enrichAllMissingCombos(result.items, (batchMap) => {
             if (!isMountedRef.current) return;
-            setCombos((prev) => prev.map((item) => batchMap.get(item.id) ?? item));
+            const currentPinnedId = pinnedIncomingComboRef.current?.id;
+            setCombos((prev) =>
+              prev.map((item) => {
+                if (currentPinnedId && item.id === currentPinnedId) return item;
+                return batchMap.get(item.id) ?? item;
+              })
+            );
           })
           .catch(() => {
             // Giữ nguyên danh sách đã hiển thị
@@ -603,7 +633,7 @@ const ExploreMapScreen = () => {
     } catch (err: unknown) {
       if (!isMountedRef.current) return;
       if (combosCountRef.current === 0) {
-        setCombos([]);
+        setCombos(pinnedIncomingComboRef.current ? [pinnedIncomingComboRef.current] : []);
         setLoadErrorMsg(
           getTripErrorMessage(err, 'Không thể tải danh sách lộ trình lúc này.')
         );
@@ -611,18 +641,25 @@ const ExploreMapScreen = () => {
       setLoadingCombos(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [mergePinnedIncomingCombo]);
 
   useFocusEffect(
     useCallback(() => {
       isMountedRef.current = true;
-      didAutoSpotlightThisFocusRef.current = false;
-      userDismissedSpotlightRef.current = false;
+      const incoming = route.params?.previewCombo;
+      const incomingNonce = route.params?.previewNonce ?? null;
+      const hasUnhandledIncoming =
+        Boolean(incoming) && incomingNonce !== handledPreviewNonceRef.current;
+      if (!hasUnhandledIncoming) {
+        pinnedIncomingComboRef.current = null;
+        didAutoSpotlightThisFocusRef.current = false;
+        userDismissedSpotlightRef.current = false;
+      }
       loadExploreData(false);
       return () => {
         isMountedRef.current = false;
       };
-    }, [loadExploreData])
+    }, [loadExploreData, route.params?.previewCombo, route.params?.previewNonce])
   );
 
   const handleSearchChange = (text: string) => {
@@ -644,15 +681,20 @@ const ExploreMapScreen = () => {
     async (
       combo: ExploreComboTrip,
       collapseToMiddle = true,
-      silentIfNoCoords = false
+      silentIfNoCoords = false,
+      skipPrivateEnrich = false
     ) => {
       const reqSeq = ++previewRequestSeqRef.current;
       Keyboard.dismiss();
       setOpenDropdown(null);
+      if (previewRouteComboId && previewRouteComboId !== combo.id) {
+        setPreviewRouteCoords([]);
+        setPreviewRouteComboId(null);
+      }
       setPreviewLoadingId(combo.id);
 
       let workingCombo = combo;
-      if (combo.tripId && UUID_REGEX.test(combo.tripId)) {
+      if (!skipPrivateEnrich && combo.tripId && UUID_REGEX.test(combo.tripId)) {
         try {
           const detailed = await exploreService.enrichComboDetail(combo);
           if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
@@ -694,6 +736,7 @@ const ExploreMapScreen = () => {
 
       if (orderedPts.length < 2) {
         setPreviewRouteCoords([]);
+        setPreviewRouteComboId(null);
         setPreviewLoadingId(null);
         if (!silentIfNoCoords) {
           Alert.alert(
@@ -727,6 +770,7 @@ const ExploreMapScreen = () => {
 
       if (!isMountedRef.current || reqSeq !== previewRequestSeqRef.current) return;
       setPreviewRouteCoords(coords);
+      setPreviewRouteComboId(combo.id);
       setPreviewLoadingId(null);
 
       if (
@@ -765,19 +809,24 @@ const ExploreMapScreen = () => {
     async (combo: ExploreComboTrip) => {
       Keyboard.dismiss();
       setOpenDropdown(null);
+      if (selectedCombo?.id !== combo.id) {
+        setPreviewRouteCoords([]);
+        setPreviewRouteComboId(null);
+      }
       setSelectedCombo(combo);
       setDetailModalVisible(true);
 
-      setLoadingDetail(Boolean(combo.tripId && UUID_REGEX.test(combo.tripId)));
+      const isSharedPost = combo.id.startsWith('shared_post_');
+      setLoadingDetail(Boolean(!isSharedPost && combo.tripId && UUID_REGEX.test(combo.tripId)));
       try {
-        await handlePreviewOnMap(combo, false, true);
+        await handlePreviewOnMap(combo, false, true, isSharedPost);
       } finally {
         if (isMountedRef.current) {
           setLoadingDetail(false);
         }
       }
     },
-    [handlePreviewOnMap]
+    [handlePreviewOnMap, selectedCombo?.id]
   );
 
   const handleApplyComboToCreateTrip = useCallback(
@@ -846,18 +895,23 @@ const ExploreMapScreen = () => {
           stayMinutes: s.stayMinutes ?? 15,
         }));
 
+      const matchingPreviewCoords =
+        previewRouteComboId === combo.id && previewRouteCoords.length >= 2
+          ? previewRouteCoords
+          : undefined;
+
       const customRoute = {
         id: `combo_${combo.id}`,
         name: combo.title,
         distanceKm: combo.distanceKm,
         distance: combo.distanceKm > 0 ? `${combo.distanceKm} km` : 'Chưa tính',
-        duration: formatDurationBadge(combo.days, combo.nights),
+        duration: '',
         stopsCount: stopPoints.length,
         origin: originPoint,
         destination: destinationPoint,
         stops: stopPoints,
         waypoints: [originPoint, ...stopPoints, destinationPoint],
-        polylineCoords: previewRouteCoords.length >= 2 ? previewRouteCoords : undefined,
+        polylineCoords: matchingPreviewCoords,
         stayDays: combo.days,
         stayNights: combo.nights,
         isCustomRoute: true,
@@ -869,7 +923,7 @@ const ExploreMapScreen = () => {
         initialTripName: combo.title,
       });
     },
-    [navigation, previewRouteCoords]
+    [navigation, previewRouteCoords, previewRouteComboId]
   );
 
   const eligibleCombosForMap = useMemo(() => {
@@ -881,6 +935,45 @@ const ExploreMapScreen = () => {
         isValidExploreCoord(c.destination.lat, c.destination.lng)
     );
   }, [combos]);
+
+  // Nhận lộ trình chia sẻ chuyển từ Cộng đồng sang để preview trực tiếp trên bản đồ & focus ngay dưới "Khám phá lộ trình"
+  useEffect(() => {
+    const incoming = route.params?.previewCombo;
+    if (!incoming) return;
+    const nonce = route.params?.previewNonce ?? -1;
+    if (handledPreviewNonceRef.current === nonce) return;
+
+    handledPreviewNonceRef.current = nonce;
+    pinnedIncomingComboRef.current = incoming;
+    didAutoSpotlightThisFocusRef.current = true;
+    userDismissedSpotlightRef.current = false;
+    setSpotlightComboId(null);
+    setSearchQuery('');
+    setSourceFilter('all');
+    setDurationFilter('all');
+    setDistanceSortFilter('top_rated');
+    setOpenDropdown(null);
+    setSelectedCombo(incoming);
+    setCombos((prev) => mergePinnedIncomingCombo(prev, incoming));
+    snapSheetTo('peek');
+    sheetScrollRef.current?.scrollTo({ y: 0, animated: true });
+    const scrollTimer = setTimeout(() => {
+      if (isMountedRef.current) {
+        sheetScrollRef.current?.scrollTo({ y: 0, animated: true });
+      }
+    }, 120);
+    void handlePreviewOnMap(incoming, true, false, true);
+
+    return () => {
+      clearTimeout(scrollTimer);
+    };
+  }, [
+    route.params?.previewCombo,
+    route.params?.previewNonce,
+    handlePreviewOnMap,
+    snapSheetTo,
+    mergePinnedIncomingCombo,
+  ]);
 
   // Mỗi lần vào Khám phá sẽ chọn ngẫu nhiên 1 cung đường nổi bật trong nhóm hàng đầu
   useEffect(() => {
@@ -983,6 +1076,11 @@ const ExploreMapScreen = () => {
       if (idx > 0) {
         const [picked] = sorted.splice(idx, 1);
         sorted.unshift(picked);
+      } else if (
+        idx === -1 &&
+        pinnedIncomingComboRef.current?.id === selectedCombo.id
+      ) {
+        sorted.unshift(selectedCombo);
       }
     }
     return sorted;
@@ -1148,14 +1246,15 @@ const ExploreMapScreen = () => {
                     <Ionicons name="shuffle-outline" size={15} color={colors.heading} />
                   </TouchableOpacity>
                 ) : null}
-                {previewRouteCoords.length >= 2 ? (
+                {previewRouteCoords.length >= 2 || mapWaypoints.length >= 1 ? (
                   <TouchableOpacity
                     style={styles.mapUtilMiniBtn}
                     onPress={() => {
                       mapRef.current?.postMessage(
                         JSON.stringify({
-                          type: 'FOCUS_BRANCH',
-                          coords: previewRouteCoords,
+                          type: 'FIT_ALL_ROUTES',
+                          routeCoords: previewRouteCoords,
+                          waypoints: mapWaypoints,
                           padding: {
                             top: 164,
                             bottom: Math.round(sheetPeekHeight + 28),
@@ -1167,7 +1266,7 @@ const ExploreMapScreen = () => {
                       );
                     }}
                     hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    accessibilityLabel="Căn giữa lộ trình"
+                    accessibilityLabel="Căn giữa toàn bộ lộ trình"
                   >
                     <Ionicons name="scan-outline" size={15} color={colors.heading} />
                   </TouchableOpacity>
@@ -1175,10 +1274,12 @@ const ExploreMapScreen = () => {
                 <TouchableOpacity
                   style={styles.spotlightCloseBtn}
                   onPress={() => {
+                    pinnedIncomingComboRef.current = null;
                     userDismissedSpotlightRef.current = true;
                     setSpotlightComboId(null);
                     setSelectedCombo(null);
                     setPreviewRouteCoords([]);
+                    setPreviewRouteComboId(null);
                   }}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityLabel="Đóng gợi ý"
